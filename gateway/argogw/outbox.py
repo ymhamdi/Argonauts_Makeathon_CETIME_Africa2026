@@ -61,6 +61,8 @@ class OutboxWorker:
             "neo4j_site": self._neo4j_site,
             "hedera_config": self._hedera_config,
             "neo4j_config": self._neo4j_config,
+            "hedera_key": self._hedera_key,
+            "neo4j_key": self._neo4j_key,
         }
 
     # ------------------------------------------------------------------ loop
@@ -137,3 +139,19 @@ class OutboxWorker:
         c = dict(self.store.config(h))
         c["network"] = self.network
         self._need_graph().write_config(c)
+
+    def _hedera_key(self, h: str) -> None:
+        k = self.store.key_entry(h)
+        if k["state"] == "anchored":
+            return
+        res = self._need_anchor().submit(k["entry"].encode())
+        with self.store.tx():
+            self.store.update_key_entry(h, state="anchored", hedera_topic=res.topic, hedera_seq=res.seq,
+                                        hedera_tx=res.tx_id)
+            self.store.enqueue("neo4j_key", h, self._now)
+
+    def _neo4j_key(self, h: str) -> None:
+        k = self.store.key_entry(h)
+        anchor = ({"topic": k["hedera_topic"], "seq": k["hedera_seq"], "tx": k["hedera_tx"],
+                   "network": self.network} if k["hedera_tx"] else None)
+        self._need_graph().write_key(json.loads(k["entry"]), h, anchor)

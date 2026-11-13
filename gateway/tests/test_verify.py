@@ -121,7 +121,9 @@ def test_twin_readings_do_not_affect_real_roots(anchored_db, tmp_path):
 
 def test_redirected_hedera_pointer_detected(anchored_db, tmp_path):
     db, anchor, ring = anchored_db
-    copy = _tamper(db, tmp_path, "UPDATE batches SET hedera_seq = 2 WHERE hedera_seq = 3")
+    # site2's batch now points at site1's Hedera message
+    copy = _tamper(db, tmp_path, "UPDATE batches SET hedera_seq = (SELECT hedera_seq FROM batches WHERE batch_id=?) "
+                   "WHERE batch_id=?", (f"site1:{int(T0)}", f"site2:{int(T0)}"))
     assert run(copy, anchor, ring).verdict == "TAMPERED"
 
 

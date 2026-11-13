@@ -67,6 +67,9 @@ class FakeGraph:
     def write_config(self, cfg):
         self._check(); self.configs[cfg["hash"]] = dict(cfg)
 
+    def write_key(self, entry, h, anchor):
+        self._check(); self.keys[entry["kid"]] = {"entry": entry, "hash": h, "anchor": anchor}
+
 
 class Devices:
     def __init__(self, tmp: Path):

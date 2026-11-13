@@ -8,6 +8,7 @@
 | `esp32/` | ESP-IDF component `argonauts_sign` (libsodium, `sign_packet()`, seq in NVS) + README for firmware |
 | `tools/fake_device.py` | fake ESP32 over MQTT+TLS, incl. `--attack badsig|replay|wrongkey|foreign` |
 | `verify.py` | independent audit: raw signed data → records → Merkle root vs. Hedera mirror node → **UNTOUCHED / TAMPERED** |
+| `argosec/registry.py` | key registry: (kid, pubkey, site, machines, date) anchored on Hedera as `type: config, kind: key`; `verify.py --keys` checks `devices.json` against it |
 
 ## Audit
 
@@ -38,6 +39,7 @@ Exit codes: 0 UNTOUCHED, 2 TAMPERED, 3 nothing anchored yet, 4 Hedera unreachabl
 | Editing the laptop DB afterwards | Merkle root anchored on Hedera + `verify.py` |
 | Deleting / moving readings | root and record count change → mismatch with Hedera |
 | Posting fake roots to the topic | topic submit key = operator key |
+| Swapping a device public key in `devices.json` | key registry on Hedera + `verify.py --keys` |
 | Sniffing / MITM on WiFi | TLS (dev CA) on MQTT / NATS / WebSocket |
 | Dashboard compromise | dashboard user is read-only (`deny >`) |
 

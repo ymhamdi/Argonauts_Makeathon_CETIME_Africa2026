@@ -93,8 +93,10 @@ def test_each_site_has_its_own_hash_chain(settings, devices):
 
 
 def test_outbox_retries_when_hedera_and_neo4j_down(settings, devices):
-    anchor, graph = FakeAnchor(fail=4), FakeGraph(down=True)
+    anchor, graph = FakeAnchor(), FakeGraph(down=True)
     gw = Gateway(settings, anchor, graph, now=T0)
+    gw.outbox_step(T0)            # config + key registry anchored while Hedera is up
+    anchor.fail = 4               # then Hedera goes down: 2 batches x 2 attempts fail
     feed(gw, devices, T0, twin=False)
     gw.tick(T0 + 66)
 

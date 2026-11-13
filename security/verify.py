@@ -5,6 +5,7 @@ them with the roots anchored on Hedera (mirror node REST API).
     python security/verify.py --machine heater_1 --from 2026-11-13T10:00 --to 2026-11-13T12:00
     python security/verify.py                      # every anchored batch
     python security/verify.py --tamper-demo        # edit one value in a COPY of the DB -> TAMPERED
+    python security/verify.py --keys               # devices.json == key registry on Hedera?
 
 Trusted inputs: the signed raw bodies, security/devices.json, site.json, the Hedera
 topic id from infra/.env, and Hedera itself. Roots, topic ids and records stored in
@@ -36,6 +37,7 @@ from argosec.records import period_start, rebuild_period, record_bytes, record_l
 from argosec.siteconfig import load_site, machine_index  # noqa: E402
 
 Fetch = Callable[[str, int], dict]
+ListFetch = Callable[[str], list]
 
 
 class HederaUnavailable(Exception):
@@ -59,6 +61,62 @@ def mirror_fetcher(mirror_url: str, timeout: float = 10.0) -> Fetch:
         msg["_consensus_timestamp"] = j.get("consensus_timestamp")
         return msg
     return fetch
+
+
+def mirror_list_fetcher(mirror_url: str, timeout: float = 10.0) -> ListFetch:
+    """All JSON messages of a topic, in consensus order (follows mirror-node paging)."""
+    base = mirror_url.rstrip("/")
+
+    def fetch_all(topic: str) -> list[dict]:
+        url: str | None = f"{base}/api/v1/topics/{topic}/messages?order=asc&limit=100"
+        out = []
+        while url:
+            try:
+                r = httpx.get(url, timeout=timeout)
+            except httpx.HTTPError as e:
+                raise HederaUnavailable(f"mirror node unreachable: {type(e).__name__}") from None
+            if r.status_code != 200:
+                raise HederaUnavailable(f"mirror node HTTP {r.status_code}")
+            j = r.json()
+            for m in j.get("messages", []):
+                try:
+                    msg = json.loads(base64.b64decode(m["message"]))
+                except (ValueError, KeyError, TypeError):
+                    continue  # not one of ours
+                if isinstance(msg, dict):
+                    msg["_seq"] = m.get("sequence_number")
+                    msg["_consensus_timestamp"] = m.get("consensus_timestamp")
+                    out.append(msg)
+            nxt = (j.get("links") or {}).get("next")
+            url = f"{base}{nxt}" if nxt else None
+        return out
+    return fetch_all
+
+
+def verify_keys(devices_path: Path, dep: dict, topic: str, list_fetch: ListFetch) -> int:
+    """--keys: every active device's key must be the latest one registered on Hedera."""
+    from argosec.registry import check_registry, registry_entries
+
+    entries = registry_entries(devices_path, dep)
+    msgs = list_fetch(topic)
+    when = {m["kid"]: (m.get("_seq"), m.get("_consensus_timestamp")) for m in msgs
+            if m.get("type") == "config" and m.get("kind") == "key"}
+    res = check_registry(entries, msgs)
+    print(f"key registry on topic {topic} ({len(msgs)} messages)")
+    for e in entries:
+        st = res[e["kid"]]
+        tag = "[OK      ]" if st == "registered" else "[MISSING ]" if st == "not_registered" else "[MISMATCH]"
+        seq, ts = when.get(e["kid"], (None, None))
+        extra = f"  Hedera #{seq} (consensus {ts})" if st == "registered" else f"  {st}"
+        print(f"{tag} {e['kid']:9} {e['site']}/{e['source']:9} {e['pubkey'][:16]}...{extra}")
+    if any(v.startswith("mismatch") for v in res.values()):
+        print("\nRESULT: KEY MISMATCH (devices.json differs from the registered keys)")
+        return 2
+    if any(v == "not_registered" for v in res.values()):
+        print("\nRESULT: NOT REGISTERED YET (start the gateway: it anchors the registry)")
+        return 3
+    print("\nRESULT: ALL KEYS REGISTERED")
+    return 0
 
 
 # --------------------------------------------------------------------------- verify
@@ -309,7 +367,7 @@ def tamper_copy(src: Path, dst: Path, machine: str | None, site: dict) -> str:
 
 
 # --------------------------------------------------------------------------- CLI
-def main(argv=None, fetch: Fetch | None = None) -> int:
+def main(argv=None, fetch: Fetch | None = None, list_fetch: ListFetch | None = None) -> int:
     env = load_env()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--machine")
@@ -321,11 +379,19 @@ def main(argv=None, fetch: Fetch | None = None) -> int:
     ap.add_argument("--topic", default=env.get("HEDERA_TOPIC_ID"))
     ap.add_argument("--mirror", default=env.get("HEDERA_MIRROR_URL", "https://testnet.mirrornode.hedera.com"))
     ap.add_argument("--tamper-demo", action="store_true")
+    ap.add_argument("--keys", action="store_true", help="check devices.json against the key registry on Hedera")
     a = ap.parse_args(argv)
 
     if not a.topic:
         print("HEDERA_TOPIC_ID not set (infra/.env or --topic)", file=sys.stderr)
         return 4
+    if a.keys:
+        try:
+            return verify_keys(repo_path(a.devices), load_site(repo_path(a.site)), a.topic,
+                               list_fetch or mirror_list_fetcher(a.mirror))
+        except HederaUnavailable as e:
+            print(f"cannot verify: {e}", file=sys.stderr)
+            return 4
     db_path = repo_path(a.db)
     if not db_path.exists():
         print(f"no gateway database at {db_path}", file=sys.stderr)

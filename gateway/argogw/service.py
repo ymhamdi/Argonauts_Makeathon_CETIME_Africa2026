@@ -15,6 +15,7 @@ from typing import Any
 
 from argosec.envelope import EnvelopeError
 from argosec.keys import Keyring
+from argosec.registry import entry_bytes, entry_hash, registry_entries
 from argosec.siteconfig import load_site, machine_index, site_hash, validate_site
 
 from .aggregator import Aggregator
@@ -76,6 +77,23 @@ class Gateway:
             self.store.enqueue("hedera_config", h, now)
         log.info("deployment %s (%s) config %s period %ss%s", self.dep["deployment"], ", ".join(self.sites),
                  h[:16], s.period_s, " (DEV MODE)" if s.dev else "")
+        self.register_keys(now)
+
+    def register_keys(self, now: float) -> list[str]:
+        """Key registry: queue every new (kid, pubkey, site, machines, date) entry for
+        Hedera + Neo4j. Idempotent: an unchanged key is not anchored again; a rotated
+        key or a new binding produces a new entry."""
+        new = []
+        with self.store.tx():
+            for e in registry_entries(self.s.devices_path, self.dep):
+                h = entry_hash(e)
+                if self.store.upsert_key_entry(hash=h, kid=e["kid"], entry=entry_bytes(e).decode(), now=now):
+                    self.store.enqueue("hedera_key", h, now)
+                    self.store.enqueue("neo4j_key", h, now)
+                    new.append(e["kid"])
+        if new:
+            log.info("key registry: queued %s", ", ".join(new))
+        return new
 
     def subject(self, site: str, *parts: str) -> str:
         return ".".join(("argonauts", site, *parts))

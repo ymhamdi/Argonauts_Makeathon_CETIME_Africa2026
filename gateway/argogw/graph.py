@@ -6,6 +6,7 @@
 (:Machine)-[:HAS_RECORD]->(:Record)<-[:CONTAINS {index}]-(:Batch)-[:PREV]->(:Batch)
 (:Batch)-[:ANCHORED_IN]->(:HederaTx)<-[:ANCHORED_IN]-(:Config)
 (:Deployment)-[:HAS_CONFIG]->(:Config)
+(:Device {kid, pubkey})-[:SIGNS_FOR]->(:Machine), (:Device)-[:REGISTERED_IN {hash}]->(:HederaTx)
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ CONSTRAINTS = [
     "CREATE CONSTRAINT batch_id IF NOT EXISTS FOR (n:Batch) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT hederatx_id IF NOT EXISTS FOR (n:HederaTx) REQUIRE n.tx_id IS UNIQUE",
     "CREATE CONSTRAINT config_hash IF NOT EXISTS FOR (n:Config) REQUIRE n.hash IS UNIQUE",
+    "CREATE CONSTRAINT device_kid IF NOT EXISTS FOR (n:Device) REQUIRE n.kid IS UNIQUE",
 ]
 
 Q_SITE = """
@@ -96,12 +98,30 @@ SET t.topic = $topic, t.seq = $seq, t.network = $network
 MERGE (c)-[:ANCHORED_IN]->(t)
 """
 
+Q_KEY = """
+MERGE (d:Device {kid: $kid})
+SET d.pubkey = $pubkey, d.alg = $alg, d.site = $site, d.source = $source, d.created = $date,
+    d.registry_hash = $hash
+WITH d
+UNWIND $machines AS mid
+MATCH (m:Machine {id: mid})
+MERGE (d)-[:SIGNS_FOR]->(m)
+"""
+Q_KEY_ANCHOR = """
+MERGE (d:Device {kid: $kid})
+MERGE (t:HederaTx {tx_id: $tx_id})
+SET t.topic = $topic, t.seq = $seq, t.network = $network
+MERGE (d)-[r:REGISTERED_IN {hash: $hash}]->(t)
+SET r.pubkey = $pubkey
+"""
+
 
 class Graph(Protocol):
     def write_site(self, site: dict[str, Any]) -> None: ...
     def write_batch(self, batch: dict[str, Any], records: list[dict[str, Any]]) -> None: ...
     def write_anchor(self, batch_id: str, topic: str, seq: int, tx_id: str, network: str) -> None: ...
     def write_config(self, cfg: dict[str, Any]) -> None: ...
+    def write_key(self, entry: dict[str, Any], h: str, anchor: dict[str, Any] | None) -> None: ...
 
 
 def record_props(rec: dict[str, Any], leaf: str) -> dict[str, Any]:
@@ -167,3 +187,10 @@ class Neo4jGraph:
         if cfg.get("hedera_tx"):
             self._run(Q_CONFIG_ANCHOR, hash=cfg["hash"], tx_id=cfg["hedera_tx"], topic=cfg["hedera_topic"],
                       seq=cfg["hedera_seq"], network=cfg.get("network", "testnet"))
+
+    def write_key(self, entry: dict[str, Any], h: str, anchor: dict[str, Any] | None) -> None:
+        self._run(Q_KEY, kid=entry["kid"], pubkey=entry["pubkey"], alg=entry["alg"], site=entry["site"],
+                  source=entry["source"], date=entry["date"], machines=entry["machines"], hash=h)
+        if anchor:
+            self._run(Q_KEY_ANCHOR, kid=entry["kid"], hash=h, pubkey=entry["pubkey"], tx_id=anchor["tx"],
+                      topic=anchor["topic"], seq=anchor["seq"], network=anchor["network"])
