@@ -5,7 +5,8 @@
 | `argosec/` | Python library used by the gateway and the verifier: `envelope` (Ed25519 sign/verify), `merkle`, `records` (canonical 15-min record), `siteconfig` (site.json checks + hash), `keys`, `envfile` |
 | `keytool.py` | per-device Ed25519 keys: `gen`, `gen --rotate`, `list`, `nvs` (ESP32 provisioning CSV), `revoke` |
 | `devices.json` | **public** keys (committed). Private keys: `keys/<kid>.key` (gitignored, never printed) |
-| `esp32/` | ESP-IDF component `argonauts_sign` (libsodium, `sign_packet()`, seq in NVS) + README for firmware |
+| `../firmware/esp32/sign_packet/` | ESP-IDF component `argonauts_sign` (libsodium, `sign_packet()`, seq + source in NVS), C ↔ Python test vectors, README for Haffouz |
+| `tools/sim_nodes.py`, `tools/demo_overclaim.py` | dev mode: the 3 nodes simulated (signed, MQTT/TLS); site1 over-claim demo |
 | `tools/fake_device.py` | fake ESP32 over MQTT+TLS, incl. `--attack badsig|replay|wrongkey|foreign` |
 | `verify.py` | independent audit: raw signed data → records → Merkle root vs. Hedera mirror node → **UNTOUCHED / TAMPERED** |
 | `argosec/registry.py` | key registry: (kid, pubkey, site, machines, date) anchored on Hedera as `type: config, kind: key`; `verify.py --keys` checks `devices.json` against it |

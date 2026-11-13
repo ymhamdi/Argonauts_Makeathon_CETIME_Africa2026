@@ -1,0 +1,9 @@
+# host-test build outputs / simulated NVS (never commit a seed)
+host_test/host_sign
+host_test/host_sign.exe
+host_test/host_vectors
+host_test/host_vectors.exe
+host_test/*.pdb
+host_test/nvs.txt
+*.nvs.csv
+*-nvs.bin

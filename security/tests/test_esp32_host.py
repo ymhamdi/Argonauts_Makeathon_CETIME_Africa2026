@@ -1,6 +1,6 @@
 """Cross-check the ESP32 C signer against the Python verifier.
 
-Build the host binary first (see security/esp32/host_test/build.sh), then:
+Build the host binary first (see firmware/esp32/sign_packet/host_test/build.sh), then:
     ARGO_HOST_SIGN=/path/to/host_sign pytest security/tests/test_esp32_host.py
 Skipped when ARGO_HOST_SIGN is not set.
 """
