@@ -26,6 +26,7 @@ from .ingest import Ingestor
 from .liveness import Liveness
 from .outbox import OutboxWorker, proof_status, settlement_status
 from .settle import Settler
+from .twin import TwinMonitor
 from .store import Store
 
 log = logging.getLogger("argogw.service")
@@ -66,6 +67,7 @@ class Gateway:
         self.settler = Settler(self.store, self.dep, s.period_s, s.settlement_margin_pct)
         self.aggregator = Aggregator(self.store, self.dep, s.period_s, s.close_grace_s, self.settler)
         self.liveness = Liveness(list(self.machines), s.heartbeat_timeout_s, now)
+        self.twin = TwinMonitor(self.dep, s.twin_freshness_s)
         self.anchor, self.graph = anchor, graph
         self.worker = OutboxWorker(self.store, anchor, graph, self.dep, s.hedera_network)
         self.rejected: dict[str, int] = {}
@@ -112,10 +114,17 @@ class Gateway:
             site = parts[1] if len(parts) > 1 and parts[1] in self.sites else self.sites[0]
             return [(self.subject(site, "security", "reject"),
                      _j({"kid": e.kid, "subject": subject, "reason": e.reason, "ts": int(now * 1000)}))]
+        out: list[Pub] = []
         if self.liveness.seen(acc.machine, now):
             log.info("%s online", acc.machine)
-            return [self._status(acc.machine, now)]
-        return []
+            out.append(self._status(acc.machine, now))
+        if acc.kind == "telemetry":
+            for a in self.twin.observe(acc.machine, acc.verified.values, acc.verified.ts, int(now * 1000)):
+                log.warning("twin divergence %s: %s.%s twin %.3f vs measured %.3f (threshold %s %s)", a["state"],
+                            a["machine"], a["variable"], a["simulated"], a["measured"], a["threshold"], a["unit"])
+                for site in dict.fromkeys((a["site"], a["twin_site"])):
+                    out.append((self.subject(site, "alert"), _j(a)))
+        return out
 
     # ------------------------------------------------------------------ periodic
     def tick(self, now: float | None = None) -> list[Pub]:
