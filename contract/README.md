@@ -2,60 +2,89 @@
 
 This folder is the agreement between firmware, gateway (trust layer), control and
 dashboard. Anything here changes for everybody: **open a PR and ping the team before
-editing.** Owner of the first draft: trust layer (`mayssam/trust-layer`).
+editing.** Owner of the draft: trust layer (`mayssam/multi-node`). Section B2 of the
+handover ("Final decisions") wins over anything older.
 
 | File | What |
 |---|---|
-| `site.example.json` | The rig: machines, ESP32 that signs for each, params, variables, links. **Passes** the config check. |
-| `site.invalid.example.json` | Same rig, but `chiller_1` needs 75 °C from a 55 °C tank. **Fails** the config check (live demo). |
-| `site.schema.json` | JSON Schema for site files (structure only). |
+| `site.example.json` | The 3-node Makeathon deployment (v2): sites, machines, the ESP32 that signs each machine, pipes. **Passes** the config check. |
+| `site.invalid.example.json` | Demo 5: `chiller_1` needs 75 °C but `pipe_12` delivers 55 °C from `tank_hot_1`. **Fails**. |
+| `site.invalid-pipe.example.json` | Virtual `pipe_13` carries heat into a *cold* port of site3. **Fails** (carrier mismatch). |
+| `site.schema.json` | JSON Schema (structure). Semantic rules: `security/argosec/siteconfig.py`. |
 | `envelope.schema.json` | Signed message envelope + body. |
 
-## 1. Transport
+The exact JSON the dashboard receives, with examples: [`docs/dashboard-api.md`](../docs/dashboard-api.md).
+
+## 1. The three nodes
+
+| Site | Source | Hardware | Device (kid) | Machines |
+|---|---|---|---|---|
+| `site1` | `measured` | STM32 + ESP32 | `esp32-01` | `heater_1`, `tank_hot_1`, `pump_1`, `meter_out_1` (pipe outlet meter) |
+| `site2` | `measured` | STM32 + ESP32 | `esp32-02` | `chiller_1` (Peltier emulating an absorption chiller), `tank_cold_1`, `pump_2`, `meter_in_2` (pipe inlet meter) |
+| `site3` | `simulated` | ESP32-S3, wireless only, no pipe | `esp32-03` | `twin_heater_1`, `twin_tank_hot_1`, `twin_chiller_1`, `twin_tank_cold_1`, `meter_in_3` (each `twin_of` a real machine) |
+
+Pipes (between sites, declared in `site.json`):
+
+| Pipe | From → to | Carrier | Kind | Settles as |
+|---|---|---|---|---|
+| `pipe_12` | `site1.out` (meter `meter_out_1`) → `site2.in` (meter `meter_in_2`) | heat | physical | `settlement` |
+| `pipe_13` | `site1.out` → `site3.in` (meter `meter_in_3`) | heat | virtual (no water, for ADMM later) | `settlement_sim` only |
+
+Rules enforced by the config check (`python -m argogw.config_check <file>`): machine ids
+unique across sites; **one kid = one site**; links stay inside a site; ports name a
+machine + `heat_meter` of their own site; a pipe's carrier equals both ports' carrier;
+temperatures compatible across links and pipes (`T_out ≥ T_in_min`, `≤ T_in_max` for
+cold); `physical` pipes only between measured sites, anything touching a simulated site
+is `virtual`; `twin_of` only inside simulated sites, pointing at a measured machine.
+
+## 2. Transport
 
 ESP32 → MQTT 3.1.1 over TLS (port 8883) → the NATS server (MQTT enabled, JetStream on).
 Laptop programs use NATS (TLS, port 4222). NATS maps MQTT topics to subjects by
 replacing `/` with `.`:
 
 ```
-MQTT  argonauts/site1/<machine>/telemetry   ==   NATS  argonauts.site1.<machine>.telemetry
+MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machine>.telemetry
 ```
 
-Machine ids (from `site.example.json`): `heater_1`, `tank_hot_1`, `pump_1`, `chiller_1`, `tank_cold_1`.
-
-## 2. Subjects
+## 3. Subjects
 
 | Subject (NATS) | Producer | Payload | Notes |
 |---|---|---|---|
-| `argonauts.site1.<machine>.telemetry` | ESP32 (MQTT, QoS 1) | signed envelope | every 5 s |
-| `argonauts.site1.<machine>.heartbeat` | ESP32 (MQTT, QoS 0/1) | signed envelope, `values: {}` | every 5 s; machine is **offline after 15 s** without one |
-| `argonauts.site1.<machine>.setpoint` | controller | owned by control team | ESP32 may only subscribe to its own machines' setpoints |
-| `argonauts.site1.<machine>.record` | gateway | record message (§5) | **new** — one per machine per closed period |
-| `argonauts.site1.<machine>.status` | gateway | status message (§6) | **new** — on change and every 30 s |
-| `argonauts.site1.proof.status` | gateway | proof status (§7) | **new** — every state change of a batch |
-| `argonauts.site1.security.reject` | gateway | reject notice (§8) | **new** — every rejected envelope (demo / dashboard) |
+| `argonauts.<site>.<machine>.telemetry` | ESP32 (MQTT, QoS 1) | signed envelope | every 5 s |
+| `argonauts.<site>.<machine>.heartbeat` | ESP32 (MQTT, QoS 0/1) | signed envelope, `values: {}` | every 5 s; machine **offline after 15 s** without one |
+| `argonauts.<site>.<machine>.setpoint` | controller | owned by control team | an ESP32 may only subscribe to its own machines' setpoints |
+| `argonauts.<site>.<machine>.record` | gateway | record (§6) | measured sites only; one per machine per closed period |
+| `argonauts.<site>.<machine>.status` | gateway | online/offline (§7) | on change and every 30 s |
+| `argonauts.<site>.proof.status` | gateway | proof status (§8) | `kind: batch` or `kind: settlement` |
+| `argonauts.<site>.settlement` | gateway | settlement (§9) | measured sites, real pipes |
+| `argonauts.<site>.settlement_sim` | gateway | settlement (§9), `type: settlement_sim` | simulated sites only (twin / virtual pipes) |
+| `argonauts.<site>.alert` | gateway | alert (§10) | `settlement_mismatch`, `twin_divergence` |
+| `argonauts.<site>.security.reject` | gateway | reject notice (§11) | every rejected envelope |
 
-### Who may do what (enforced by NATS, see `infra/nats/`)
+### Who may do what (enforced by NATS, generated by `infra/gen_auth.py`)
 
 | User | Connection | Publish | Subscribe |
 |---|---|---|---|
-| `esp32-01`, `esp32-02`, … | MQTT only | own machines' `.telemetry`, `.heartbeat` | own machines' `.setpoint` |
-| `gateway` | NATS | `*.record`, `*.status`, `proof.status`, `security.reject` | `*.telemetry`, `*.heartbeat` |
-| `controller` | NATS | `*.setpoint` | `*.telemetry`, `*.record`, `*.status`, `proof.status` |
-| `dashboard` | NATS / WebSocket | **nothing** | `argonauts.site1.>` |
+| `esp32-01`, `esp32-02`, `esp32-03` | MQTT only | its own machines' `.telemetry`, `.heartbeat` (its own site only, no wildcards) | its own machines' `.setpoint` |
+| `gateway` | NATS | per site: `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (measured) / `settlement_sim` (simulated) | per site: `*.telemetry`, `*.heartbeat` |
+| `controller` | NATS | per site: `*.setpoint` | per site: `*.telemetry`, `*.record`, `*.status`, `proof.status`, settlements, `alert` |
+| `dashboard` | NATS / WebSocket | **nothing** | `argonauts.>` |
 
-"Own machines" = the machines whose `device` field in `site.json` is that ESP32's kid.
-
-## 3. Signed envelope (`envelope.schema.json`)
+## 4. Signed envelope (`envelope.schema.json`)
 
 ```json
-{"v":1,"kid":"esp32-01","body":"{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":42,\"ts\":1763028000123,\"values\":{\"T_out\":54.2,\"P_el\":301.5}}","sig":"<base64>"}
+{"v":1,"kid":"esp32-01","body":"{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":42,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"T_out\":54.2,\"P_el\":301.5}}","sig":"<base64>"}
 ```
 
 * `body` is a **string**. `sig` = Ed25519 over the exact UTF-8 bytes of `body`
   (standard base64, padded, 64-byte signature). Never re-serialise `body`.
-* `kid` must equal `body.device`; `body.machine` must equal the subject's `<machine>`
-  and `site.json` must map that machine to that device.
+* `kid` must equal `body.device`; `body.machine` must equal the subject's `<machine>`,
+  the subject's `<site>` must be that machine's site, and `site.json` must map that
+  machine to that device (**per-kid machine binding**).
+* `source` is **inside the signed body** and must equal the site's `source`:
+  `measured` for site1/site2, `simulated` for the twin. The ESP32 reads it from NVS
+  (provisioned per board), so a twin can never sign `measured`.
 * `seq` strictly increases per device across **all** its messages (telemetry and
   heartbeats share one counter), survives reboots (NVS). Gaps are normal.
 * `ts` = Unix **milliseconds**, SNTP-synced. The gateway rejects |ts − now| > 5 min.
@@ -63,19 +92,20 @@ Machine ids (from `site.example.json`): `heater_1`, `tank_hot_1`, `pump_1`, `chi
 
 Gateway rejects (and reports on `security.reject`) with reasons:
 `malformed`, `unknown_kid`, `bad_sig`, `kid_mismatch`, `machine_not_allowed`,
-`subject_mismatch`, `replay`, `clock_skew`, `late`.
+`subject_mismatch`, `source_mismatch`, `replay`, `clock_skew`, `late`.
 
-## 4. Raw data, records, batches
+## 5. Raw data, records, batches
 
-* Raw 5 s readings stay on the laptop (SQLite) **with their original body + sig**, so
-  they can be re-verified later.
+* Raw 5 s readings stay on the laptop (SQLite) **with their original body + sig**.
 * Every period (15 min; 1 min in dev mode, `ARGONAUTS_DEV=1`), aligned to Unix time,
-  the gateway builds one **record** per machine that had readings. Window assignment
-  uses the signed `ts`.
-* All records of the same period form one **batch** → Merkle tree → root anchored on
-  Hedera. Neo4j gets the records + proof chain. Hedera only gets the fingerprint.
+  the gateway builds one **record** per machine of each **measured** site.
+* All records of one site and period form one **batch** → Merkle tree → root anchored
+  on Hedera. Each site has its own batch chain (`prev`).
+* **Simulated data never enters real records**: twin readings are stored (signed) and
+  used only for twin-divergence alerts and `settlement_sim`. The record builder refuses
+  any `simulated` row, and the verifier flags one found among real data.
 
-## 5. Record (`argonauts.site1.<machine>.record`)
+## 6. Record (`argonauts.<site>.<machine>.record`)
 
 Canonical JSON (keys sorted, no spaces, floats rounded to 6 decimals):
 
@@ -86,37 +116,96 @@ Canonical JSON (keys sorted, no spaces, floats rounded to 6 decimals):
  "site":"site1","v":1}
 ```
 
-* `kwh`: every variable with unit `W`, integrated with the trapezoid rule over `ts`.
-* `raw_digest` = SHA-256( SHA-256(body₁) ‖ SHA-256(body₂) ‖ … ) in `seq` order: a
-  fingerprint of the exact signed raw readings.
+* `kwh`: every variable with unit `W`, trapezoid rule over `ts` (no energy across gaps > 30 s).
+* `raw_digest` = SHA-256( SHA-256(body₁) ‖ SHA-256(body₂) ‖ … ) in `seq` order.
 
-NATS message: `{"record": <record>, "leaf": "<hex>", "batch": "<batch id>", "index": i}`.
+NATS message: `{"record": <record>, "leaf": "<hex>", "batch": "site1:<start>", "index": i}`.
 
-## 6. Status (`argonauts.site1.<machine>.status`)
+## 7. Status (`argonauts.<site>.<machine>.status`)
 
 `{"machine":"heater_1","online":true,"last_seen":1763028000123,"ts":1763028001000}`
 
-## 7. Proof status (`argonauts.site1.proof.status`)
+## 8. Proof status (`argonauts.<site>.proof.status`)
 
+Batch:
 ```json
-{"batch":"site1:1763028000","root":"<hex>","n":5,"state":"anchored",
+{"kind":"batch","site":"site1","batch":"site1:1763028000","root":"<hex>","n":4,"state":"anchored",
  "hedera":{"topic":"0.0.123","seq":17,"tx":"0.0.456@1763028901.000000000"},
  "neo4j":"written","attempts":1,"ts":1763028901500}
 ```
+`state`: `pending` → `anchored`, or `retrying` (outbox). `neo4j`: `pending` | `written`.
 
-`state`: `pending` → `anchored`, or `retrying` (outbox; Hedera or Neo4j down).
-`neo4j`: `pending` | `written`.
+Settlement (published to the sites of the pipe; `settlement_sim` only to the twin site):
+```json
+{"kind":"settlement","type":"settlement","id":"pipe_12:1763028000","pipe":"pipe_12","from":"site1","to":"site2",
+ "status":"mismatch","mismatch":true,"state":"flagged","sha256":"<hex>","hedera":null,
+ "neo4j":"written","attempts":0,"ts":1763028901500}
+```
+`state`: `pending` → `anchored` (status `ok`), `retrying`, or **`flagged`** (status
+`mismatch`: never anchored as a settlement, flagged in Neo4j and in an alert).
 
-## 8. Reject notice (`argonauts.site1.security.reject`)
+## 9. Settlement (`argonauts.<site>.settlement` / `.settlement_sim`)
 
-`{"kid":"esp32-01","subject":"argonauts.site1.heater_1.telemetry","reason":"replay","ts":...}`
+Per pipe and period. Each side signs its own meter (`flow` L/min, `T_supply`,
+`T_return` °C). The gateway computes, from the **signed raw readings**,
 
-## 9. Merkle tree and Hedera messages
+    Q [W] = m_dot · c_p · (T_supply − T_return),   m_dot = flow/60 · rho   (c_p 4186 J/kg·K, rho 1 kg/L, from meter params)
+
+integrated over the period (trapezoid, no energy across gaps > 30 s) → `E_sent` (from
+meter) and `E_received` (to meter), and `loss_pct = (E_sent − E_received) / E_sent · 100`.
+
+`status = ok` iff `−margin ≤ loss_pct ≤ tolerance`, with `tolerance = expected_loss_pct
++ margin` unless the pipe sets `tolerance_pct`, and `margin = SETTLEMENT_MARGIN_PCT`
+(default 5). Otherwise `mismatch` (e.g. site1 over-claims what it sent, or site2
+claims to have received more than was sent). A meter with no readings → `mismatch`.
+
+```json
+{"settlement":{"v":1,"type":"settlement","id":"pipe_12:1763028000","pipe":"pipe_12","kind":"physical",
+  "carrier":"heat","period_start":1763028000,"period_end":1763028060,
+  "sent":{"site":"site1","meter":"meter_out_1","source":"measured","n":12,"seq_first":1,"seq_last":23,
+          "raw_digest":"<hex>","kwh":0.0127},
+  "received":{"site":"site2","meter":"meter_in_2","source":"measured","n":12,"seq_first":2,"seq_last":24,
+              "raw_digest":"<hex>","kwh":0.0121},
+  "e_sent_kwh":0.0127,"e_received_kwh":0.0121,"loss_pct":4.72,"expected_loss_pct":5.0,
+  "tolerance_pct":10.0,"margin_pct":5.0,"status":"ok","reason":null,"lambda":null},
+ "sha256":"<hex of canonical settlement>","state":"pending"}
+```
+
+`lambda` is the ADMM price, `null` until ADMM runs. Twin / virtual pipes produce the
+same JSON with `"type":"settlement_sim"`, only on `argonauts.site3.settlement_sim`, and
+are never mixed with real settlements (separate Hedera type, separate Neo4j label).
+
+## 10. Alerts (`argonauts.<site>.alert`)
+
+```json
+{"type":"settlement_mismatch","severity":"critical","settlement":"pipe_12:1763028000",
+ "settlement_type":"settlement","pipe":"pipe_12","from":"site1","to":"site2","period_start":1763028000,
+ "e_sent_kwh":0.0165,"e_received_kwh":0.0121,"loss_pct":26.7,"tolerance_pct":10.0,
+ "reason":"loss 26.7 % outside [-5.0, 10.0] %","ts":1763028066000}
+```
+`severity` is `info` for `settlement_sim`.
+
+```json
+{"type":"twin_divergence","state":"raised","severity":"warning","site":"site1","machine":"heater_1",
+ "twin_site":"site3","twin":"twin_heater_1","variable":"T_out","unit":"degC",
+ "measured":54.9,"simulated":58.3,"diff":3.4,"threshold":2.0,"ts":1763028001000}
+```
+Published on the measured machine's site **and** the twin's site, once when the
+difference goes above the threshold (`raised`) and once when it is back (`cleared`).
+Thresholds per unit: `divergence_thresholds` of the twin site. Values are compared only
+when both are fresh (≤ 15 s apart).
+
+## 11. Reject notice (`argonauts.<site>.security.reject`)
+
+`{"kid":"esp32-03","subject":"argonauts.site3.twin_heater_1.telemetry","reason":"source_mismatch","ts":...}`
+
+## 12. Merkle tree and Hedera messages (one topic, ≤ 1024 B per message)
 
 * Leaf = SHA-256(`0x00` ‖ canonical record bytes); node = SHA-256(`0x01` ‖ left ‖ right).
-  Leaves ordered by machine id. An odd node at the end of a level is **promoted**
-  unchanged (never duplicated).
-* Hedera topic message for a batch (≤ 1024 B, one chunk):
-  `{"v":1,"type":"batch","site":"site1","batch":"site1:<start>","start":<s>,"end":<s>,"n":5,"root":"<hex>","prev":"<hex|null>"}`
-  `prev` = root of the previous batch → the batches form a hash chain.
-* Config anchor: `{"v":1,"type":"config","site":"site1","sha256":"<hex of canonical site.json>"}`.
+  Leaves ordered by machine id. An odd node is **promoted** unchanged (never duplicated).
+* Batch: `{"v":1,"type":"batch","site":"site1","batch":"site1:<start>","start":<s>,"end":<s>,"n":4,"root":"<hex>","prev":"<hex|null>"}`
+* Settlement (status ok only): `{"v":1,"type":"settlement","id":"pipe_12:<start>","pipe":"pipe_12","start":<s>,"end":<s>,"sent_kwh":…,"received_kwh":…,"lambda":null,"sha256":"<hex>"}`
+  (`"type":"settlement_sim"` for the twin).
+* Config (deployment file): `{"v":1,"type":"config","kind":"site","deployment":"argonauts-makeathon","sha256":"<hex>"}`
+* Key registry (one per device, at commissioning and after every key change):
+  `{"v":1,"type":"config","kind":"key","kid":"esp32-01","alg":"ed25519","pubkey":"<b64>","site":"site1","source":"measured","machines":["heater_1",…],"date":"2026-11-13T09:29:56+00:00"}`

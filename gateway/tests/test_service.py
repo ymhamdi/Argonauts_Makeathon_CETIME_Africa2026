@@ -5,18 +5,24 @@ import pytest
 from argogw.config import PERIOD_DEV_S, PERIOD_PROD_S, Settings
 from argogw.outbox import backoff
 from argogw.service import Gateway
+from argogw.store import SchemaError, Store
 from argosec.merkle import merkle_proof, merkle_root, verify_proof
 from argosec.records import record_leaf
 from gwfakes import T0, FakeAnchor, FakeGraph, tsubj
 
+S1, S2 = f"site1:{int(T0)}", f"site2:{int(T0)}"
 
-def feed(gw, devices, start, seconds=60, step=5):
-    """Telemetry + heartbeat for heater_1 (esp32-01) and chiller_1 (esp32-02)."""
+
+def feed(gw, devices, start, seconds=60, step=5, twin=True):
+    """Telemetry + heartbeat for heater_1 (site1), chiller_1 (site2) and the twin of heater_1 (site3)."""
     out = []
+    machines = [("esp32-01", "heater_1", {"T_out": 55.0, "P_el": 300.0}),
+                ("esp32-02", "chiller_1", {"T_hot_in": 50.0, "T_cold_out": 12.0, "P_el": 60.0})]
+    if twin:
+        machines.append(("esp32-03", "twin_heater_1", {"T_out": 55.2, "P_el": 298.0}))
     for i in range(0, seconds, step):
         t = start + i
-        for kid, m, vals in (("esp32-01", "heater_1", {"T_out": 55.0, "P_el": 300.0}),
-                             ("esp32-02", "chiller_1", {"T_hot_in": 50.0, "T_cold_out": 12.0, "P_el": 60.0})):
+        for kid, m, vals in machines:
             out += gw.on_message(tsubj(m), devices.env(kid, m, t, vals), now=t)
             out += gw.on_message(tsubj(m, "heartbeat"), devices.env(kid, m, t), now=t)
     return out
@@ -32,41 +38,47 @@ def test_dev_mode_period():
     assert Settings.from_env(env={"ARGONAUTS_DEV": "1"}).period_s == 60
 
 
-def test_period_closes_into_merkle_batch_and_anchors(settings, devices):
+def test_one_batch_per_measured_site_and_twin_never_batched(settings, devices):
     anchor, graph = FakeAnchor(), FakeGraph()
     gw = Gateway(settings, anchor, graph, now=T0)
     pubs = feed(gw, devices, T0)
-    assert "argonauts.site1.heater_1.status" in subjects(pubs)       # came online
+    assert {"argonauts.site1.heater_1.status", "argonauts.site2.chiller_1.status",
+            "argonauts.site3.twin_heater_1.status"} <= set(subjects(pubs))
 
     pubs = gw.tick(T0 + 64)                                           # within 5 s grace: nothing closes
     assert not any(s.endswith(".record") for s in subjects(pubs))
-    assert gw.store.batch("site1:%d" % T0) is None
     pubs = gw.tick(T0 + 66)
-    recs = [json.loads(p) for s, p in pubs if s.endswith(".record")]
-    assert [r["record"]["machine"] for r in recs] == ["chiller_1", "heater_1"]
-    heater = recs[1]["record"]
-    assert heater["n"] == 12 and heater["avg"]["P_el"] == 300.0
-    assert heater["kwh"]["P_el"] == pytest.approx(300 * 55 / 3600 / 1000, abs=1e-6)  # 11 x 5 s, 6-decimal canonical
+    recs = {s: json.loads(p) for s, p in pubs if s.endswith(".record")}
+    assert set(recs) == {"argonauts.site1.heater_1.record", "argonauts.site2.chiller_1.record"}
+    heater = recs["argonauts.site1.heater_1.record"]
+    assert heater["batch"] == S1 and heater["record"]["site"] == "site1"
+    assert heater["record"]["n"] == 12 and heater["record"]["avg"]["P_el"] == 300.0
+    assert heater["record"]["kwh"]["P_el"] == pytest.approx(300 * 55 / 3600 / 1000, abs=1e-6)
+    # the twin is stored (signed, simulated) but is in no batch
+    assert gw.store.db.execute("SELECT COUNT(*) FROM readings WHERE source='simulated'").fetchone()[0] == 12
+    assert [r["site"] for r in gw.store.db.execute("SELECT site FROM batches ORDER BY site")] == ["site1", "site2"]
+    assert gw.store.db.execute("SELECT COUNT(*) FROM records WHERE machine LIKE 'twin_%'").fetchone()[0] == 0
 
-    leaves = [record_leaf(r["record"]) for r in recs]
-    root = merkle_root(leaves)
-    proof = json.loads([p for s, p in pubs if s.endswith("proof.status")][0])
-    assert proof["root"] == root.hex() and proof["state"] == "pending"
-    assert verify_proof(leaves[1], merkle_proof(leaves, 1), root)
+    proofs = {s: json.loads(p) for s, p in pubs if s.endswith("proof.status")}
+    assert set(proofs) == {"argonauts.site1.proof.status", "argonauts.site2.proof.status"}
+    p1 = proofs["argonauts.site1.proof.status"]
+    leaf = record_leaf(heater["record"])
+    assert p1["kind"] == "batch" and p1["site"] == "site1" and p1["state"] == "pending"
+    assert p1["root"] == merkle_root([leaf]).hex()
+    assert verify_proof(leaf, merkle_proof([leaf], 0), bytes.fromhex(p1["root"]))
 
     pubs = gw.outbox_step(T0 + 67)
-    st = json.loads(pubs[-1][1])
+    states = {json.loads(p)["batch"]: json.loads(p)["state"] for s, p in pubs if s.endswith("proof.status")}
+    assert states == {S1: "anchored", S2: "anchored"}
     msgs = [json.loads(m) for m in anchor.messages]
-    batch_msg = next(m for m in msgs if m["type"] == "batch")
-    assert batch_msg["root"] == root.hex() and batch_msg["prev"] is None
-    assert st["state"] == "anchored" and st["hedera"]["topic"] == "0.0.4242"
-    assert any(m["type"] == "config" for m in msgs)                   # running config anchored
+    assert sorted(m["site"] for m in msgs if m["type"] == "batch") == ["site1", "site2"]
+    assert any(m["type"] == "config" and m["kind"] == "site" for m in msgs)  # running config anchored
     gw.outbox_step(T0 + 68)
-    assert f"site1:{int(T0)}" in graph.batches and f"site1:{int(T0)}" in graph.anchors
-    assert json.loads(gw._proof(f"site1:{int(T0)}", T0 + 68)[1])["neo4j"] == "written"
+    assert S1 in graph.batches and S2 in graph.anchors
+    assert json.loads(gw._proof(S1, T0 + 68)[1])["neo4j"] == "written"
 
 
-def test_batches_form_a_hash_chain(settings, devices):
+def test_each_site_has_its_own_hash_chain(settings, devices):
     anchor = FakeAnchor()
     gw = Gateway(settings, anchor, FakeGraph(), now=T0)
     feed(gw, devices, T0)
@@ -75,34 +87,36 @@ def test_batches_form_a_hash_chain(settings, devices):
     gw.tick(T0 + 126)
     gw.outbox_step(T0 + 127)
     b = [json.loads(m) for m in anchor.messages if json.loads(m)["type"] == "batch"]
-    assert len(b) == 2 and b[1]["prev"] == b[0]["root"]
+    by_site = {s: [m for m in b if m["site"] == s] for s in ("site1", "site2")}
+    for s, chain in by_site.items():
+        assert len(chain) == 2 and chain[0]["prev"] is None and chain[1]["prev"] == chain[0]["root"], s
 
 
 def test_outbox_retries_when_hedera_and_neo4j_down(settings, devices):
-    anchor, graph = FakeAnchor(fail=2), FakeGraph(down=True)
+    anchor, graph = FakeAnchor(fail=4), FakeGraph(down=True)
     gw = Gateway(settings, anchor, graph, now=T0)
-    feed(gw, devices, T0)
+    feed(gw, devices, T0, twin=False)
     gw.tick(T0 + 66)
-    bid = f"site1:{int(T0)}"
 
-    st = json.loads(gw.outbox_step(T0 + 67)[-1][1])
-    assert st["state"] == "retrying" and st["neo4j"] == "pending"
-    item = gw.store.db.execute("SELECT * FROM outbox WHERE kind='hedera_batch'").fetchone()
+    pubs = gw.outbox_step(T0 + 67)
+    st = {json.loads(p)["batch"]: json.loads(p) for _, p in pubs}
+    assert st[S1]["state"] == "retrying" and st[S1]["neo4j"] == "pending"
+    item = gw.store.db.execute("SELECT * FROM outbox WHERE kind='hedera_batch' AND ref=?", (S1,)).fetchone()
     assert item["attempts"] == 1 and item["next_at"] == pytest.approx(T0 + 67 + backoff(1))
     assert "unreachable" in item["last_error"]
 
     assert gw.outbox_step(T0 + 68) == []                    # not due yet: no hammering
-    gw.outbox_step(T0 + 67 + backoff(1))                    # 2nd attempt fails too
-    gw.outbox_step(T0 + 300)                                # 3rd succeeds
-    assert gw.store.batch(bid)["state"] == "anchored"
+    gw.outbox_step(T0 + 67 + backoff(1))
+    gw.outbox_step(T0 + 300)
+    assert gw.store.batch(S1)["state"] == "anchored" and gw.store.batch(S2)["state"] == "anchored"
     assert graph.batches == {}                              # neo4j still down: still queued
 
     graph.down = False
     for t in (T0 + 600, T0 + 601):
         gw.outbox_step(t)
-    assert bid in graph.batches and bid in graph.anchors
+    assert {S1, S2} <= set(graph.batches) and {S1, S2} <= set(graph.anchors)
     assert gw.store.pending_outbox() == []
-    st = json.loads(gw._proof(bid, T0 + 602)[1])
+    st = json.loads(gw._proof(S1, T0 + 602)[1])
     assert st == {**st, "state": "anchored", "neo4j": "written"}
 
 
@@ -115,27 +129,33 @@ def test_outbox_survives_restart(settings, devices):
     anchor = FakeAnchor()
     gw2 = Gateway(settings, anchor, FakeGraph(), now=T0 + 1000)
     gw2.outbox_step(T0 + 1000)
-    assert gw2.store.batch(f"site1:{int(T0)}")["state"] == "anchored"
+    assert gw2.store.batch(S1)["state"] == "anchored"
 
 
 def test_offline_after_15s_without_heartbeat(settings, devices):
     gw = Gateway(settings, FakeAnchor(), FakeGraph(), now=T0)
     gw.on_message(tsubj("heater_1", "heartbeat"), devices.env("esp32-01", "heater_1", T0), now=T0)
-    assert gw.liveness.online["heater_1"]
+    gw.on_message(tsubj("twin_heater_1", "heartbeat"), devices.env("esp32-03", "twin_heater_1", T0), now=T0)
+    assert gw.liveness.online["heater_1"] and gw.liveness.online["twin_heater_1"]
     early = [json.loads(p) for s, p in gw.tick(T0 + 14.9) if s == "argonauts.site1.heater_1.status"]
     assert all(st["online"] for st in early)
     pubs = gw.tick(T0 + 15.1)
-    st = [json.loads(p) for s, p in pubs if s == "argonauts.site1.heater_1.status"]
-    assert st and st[0]["online"] is False
+    st = {s: json.loads(p) for s, p in pubs if s.endswith(".status")}
+    assert st["argonauts.site1.heater_1.status"]["online"] is False
+    assert st["argonauts.site3.twin_heater_1.status"]["online"] is False
 
 
-def test_rejects_published(settings, devices):
+def test_rejects_published_on_the_site_of_the_subject(settings, devices):
     gw = Gateway(settings, FakeAnchor(), FakeGraph(), now=T0)
-    raw = devices.env("esp32-01", "heater_1", T0, {"T_out": 1})
-    gw.on_message(tsubj("heater_1"), raw, now=T0)
-    pubs = gw.on_message(tsubj("heater_1"), raw, now=T0)
-    assert pubs[0][0] == "argonauts.site1.security.reject"
-    assert json.loads(pubs[0][1])["reason"] == "replay" and gw.rejected == {"replay": 1}
+    raw = devices.env("esp32-02", "chiller_1", T0, {"P_el": 1})
+    gw.on_message(tsubj("chiller_1"), raw, now=T0)
+    pubs = gw.on_message(tsubj("chiller_1"), raw, now=T0)
+    assert pubs[0][0] == "argonauts.site2.security.reject"
+    assert json.loads(pubs[0][1])["reason"] == "replay"
+    lie = devices.env("esp32-03", "twin_heater_1", T0, {"T_out": 55.0}, source="measured")
+    pubs = gw.on_message(tsubj("twin_heater_1"), lie, now=T0)
+    assert pubs[0][0] == "argonauts.site3.security.reject"
+    assert gw.rejected == {"replay": 1, "source_mismatch": 1}
 
 
 def test_refuses_to_start_with_invalid_site(settings):
@@ -143,3 +163,13 @@ def test_refuses_to_start_with_invalid_site(settings):
     settings.site_path = CONTRACT_DIR / "site.invalid.example.json"
     with pytest.raises(SystemExit, match="chiller_1"):
         Gateway(settings, FakeAnchor(), FakeGraph(), now=T0)
+
+
+def test_refuses_a_single_site_v1_database(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE readings (id INTEGER PRIMARY KEY, kid TEXT, machine TEXT)")
+    c.close()
+    with pytest.raises(SchemaError, match="single-site"):
+        Store(db)

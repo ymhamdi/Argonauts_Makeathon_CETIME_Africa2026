@@ -1,34 +1,57 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://argonauts/contract/site.schema.json",
-  "title": "ARGONAUTS site configuration",
-  "description": "Structural schema. Semantic rules (carrier match, temperature compatibility, unique ids, known devices) are enforced by gateway/argogw/config_check.py.",
+  "title": "ARGONAUTS deployment configuration (v2: several sites, pipes, digital twin)",
+  "description": "Structural schema. Semantic rules (unique ids, carrier match, temperature compatibility, per-kid machine binding, twin/virtual rules, heat-meter variables, known devices) are enforced by security/argosec/siteconfig.py (python -m argogw.config_check).",
   "type": "object",
-  "required": ["version", "site", "carriers", "machines", "links"],
+  "required": ["version", "deployment", "carriers", "sites", "pipes"],
   "additionalProperties": false,
   "properties": {
-    "version": { "type": "integer", "const": 1 },
-    "site": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+    "version": { "type": "integer", "const": 2 },
+    "deployment": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
     "description": { "type": "string" },
     "carriers": {
       "type": "array",
-      "items": { "enum": ["heat", "cold", "elec"] },
+      "items": { "$ref": "#/$defs/carrier" },
       "uniqueItems": true,
       "minItems": 1
     },
-    "machines": {
+    "sites": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/machine" }
+      "items": { "$ref": "#/$defs/site" }
     },
-    "links": {
+    "pipes": {
       "type": "array",
-      "items": { "$ref": "#/$defs/link" }
+      "items": { "$ref": "#/$defs/pipe" }
     }
   },
   "$defs": {
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
     "carrier": { "enum": ["heat", "cold", "elec"] },
+    "source": {
+      "enum": ["measured", "simulated"],
+      "description": "measured = real sensors (records, settlements). simulated = digital twin (never in real records; settles only to settlement_sim)."
+    },
+    "site": {
+      "type": "object",
+      "required": ["id", "source", "machines", "links", "ports"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string" },
+        "source": { "$ref": "#/$defs/source" },
+        "hardware": { "type": "string" },
+        "divergence_thresholds": {
+          "type": "object",
+          "description": "Twin sites only: unit -> max |twin - measured| before a twin_divergence alert.",
+          "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
+        },
+        "machines": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/machine" } },
+        "links": { "type": "array", "items": { "$ref": "#/$defs/link" } },
+        "ports": { "type": "array", "items": { "$ref": "#/$defs/port" } }
+      }
+    },
     "port_in": {
       "type": "object",
       "required": ["carrier"],
@@ -54,7 +77,7 @@
       "additionalProperties": false,
       "properties": {
         "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
-        "unit": { "type": "string", "description": "Variables with unit \"W\" are integrated to kWh in 15-min records." }
+        "unit": { "type": "string", "description": "Variables with unit \"W\" are integrated to kWh in records." }
       }
     },
     "machine": {
@@ -62,10 +85,11 @@
       "required": ["id", "type", "device", "params", "inputs", "outputs", "variables"],
       "additionalProperties": false,
       "properties": {
-        "id": { "$ref": "#/$defs/id" },
-        "type": { "type": "string" },
+        "id": { "$ref": "#/$defs/id", "description": "Unique across the whole deployment." },
+        "type": { "type": "string", "description": "heat_meter machines need variables flow (L/min), T_supply, T_return (degC)." },
         "emulates": { "type": "string" },
-        "device": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "kid of the ESP32 allowed to sign this machine's telemetry." },
+        "twin_of": { "$ref": "#/$defs/id", "description": "Twin sites only: the measured machine this one mirrors." },
+        "device": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "kid of the ESP32 allowed to sign this machine's telemetry. A kid signs for one site only." },
         "params": { "type": "object", "additionalProperties": { "type": ["number", "string", "boolean"] } },
         "inputs": { "type": "array", "items": { "$ref": "#/$defs/port_in" } },
         "outputs": { "type": "array", "items": { "$ref": "#/$defs/port_out" } },
@@ -76,10 +100,44 @@
       "type": "object",
       "required": ["from", "to", "carrier"],
       "additionalProperties": false,
+      "description": "Inside one site. Between sites use a pipe.",
       "properties": {
         "from": { "$ref": "#/$defs/id" },
         "to": { "$ref": "#/$defs/id" },
         "carrier": { "$ref": "#/$defs/carrier" }
+      }
+    },
+    "port": {
+      "type": "object",
+      "required": ["id", "direction", "carrier", "machine", "meter"],
+      "additionalProperties": false,
+      "description": "Where a pipe leaves or enters a site, and the heat meter that measures it.",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "direction": { "enum": ["in", "out"] },
+        "carrier": { "$ref": "#/$defs/carrier" },
+        "machine": { "$ref": "#/$defs/id", "description": "out: the machine that delivers into the pipe; in: the machine the pipe feeds." },
+        "meter": { "$ref": "#/$defs/id", "description": "heat_meter machine of the same site." }
+      }
+    },
+    "pipe": {
+      "type": "object",
+      "required": ["id", "from", "to", "carrier", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "from": { "type": "string", "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$", "description": "<site>.<out port>" },
+        "to": { "type": "string", "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$", "description": "<site>.<in port>" },
+        "carrier": { "$ref": "#/$defs/carrier" },
+        "kind": {
+          "enum": ["physical", "virtual"],
+          "description": "physical: real water between two measured sites, settles as `settlement`. virtual: touches a twin site, no water flows, settles only as `settlement_sim` (ADMM later)."
+        },
+        "expected_loss_pct": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
+        "tolerance_pct": {
+          "type": "number", "minimum": 0,
+          "description": "Max accepted (E_sent - E_received)/E_sent in %. Default: expected_loss_pct + SETTLEMENT_MARGIN_PCT (5)."
+        }
       }
     }
   }

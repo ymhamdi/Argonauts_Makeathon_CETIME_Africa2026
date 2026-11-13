@@ -1,7 +1,11 @@
 import pytest
 
 from argosec.envelope import make_body
-from argosec.records import Reading, build_record, period_start, record_bytes, record_leaf
+from argosec.records import (NotRealDataError, Reading, build_record, period_start, rebuild_period,
+                             record_bytes, record_leaf)
+from argosec.siteconfig import CONTRACT_DIR, load_site
+
+DEP = load_site(CONTRACT_DIR / "site.example.json")
 
 
 def readings(n=4, p=360.0, dt_ms=5000, start_ms=1763028000000, seq0=10):
@@ -51,3 +55,23 @@ def test_period_alignment():
     assert period_start(1763028899999, 900) == 1763028000
     assert period_start(1763028900000, 900) == 1763028900
     assert period_start(1763028059999, 60) == 1763028000
+
+
+def _row(kid, machine, seq, source, ts=1763028000000):
+    return {"kid": kid, "machine": machine, "seq": seq, "ts": ts,
+            "body": make_body(kid, machine, seq, ts, {"P_el": 300.0, "T_out": 55.0}, source)}
+
+
+def test_rebuild_period_builds_real_records_per_site():
+    recs = rebuild_period([_row("esp32-01", "heater_1", 1, "measured")], DEP, "site1", 1763028000, 60)
+    assert [(r["site"], r["machine"]) for r in recs] == [("site1", "heater_1")]
+
+
+def test_simulated_reading_can_never_enter_a_real_record():
+    with pytest.raises(NotRealDataError, match="source 'simulated'"):
+        rebuild_period([_row("esp32-01", "heater_1", 1, "measured"), _row("esp32-01", "heater_1", 2, "simulated")],
+                       DEP, "site1", 1763028000, 60)
+    with pytest.raises(NotRealDataError, match="twin_heater_1 is not a machine of site1"):
+        rebuild_period([_row("esp32-03", "twin_heater_1", 1, "measured")], DEP, "site1", 1763028000, 60)
+    with pytest.raises(NotRealDataError, match="simulated site"):
+        rebuild_period([_row("esp32-03", "twin_heater_1", 1, "simulated")], DEP, "site3", 1763028000, 60)

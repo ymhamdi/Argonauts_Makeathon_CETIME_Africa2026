@@ -29,11 +29,15 @@ refuses to generate permissions from an invalid site file.
 
 | User | Connection | Publish | Subscribe |
 |---|---|---|---|
-| `esp32-01` | MQTT only | `argonauts.site1.{heater_1,tank_hot_1,pump_1}.{telemetry,heartbeat}` | `argonauts.site1.{heater_1,tank_hot_1,pump_1}.setpoint` |
-| `esp32-02` | MQTT only | `argonauts.site1.{chiller_1,tank_cold_1}.{telemetry,heartbeat}` | `argonauts.site1.{chiller_1,tank_cold_1}.setpoint` |
-| `gateway` | NATS | `*.record`, `*.status`, `proof.status`, `security.reject` | `*.telemetry`, `*.heartbeat` |
-| `controller` | NATS | `*.setpoint` | `*.telemetry`, `*.record`, `*.status`, `proof.status` |
-| `dashboard` | NATS, WebSocket | **deny `>`** | `argonauts.site1.>` |
+| `esp32-01` | MQTT only | `argonauts.site1.{heater_1,tank_hot_1,pump_1,meter_out_1}.{telemetry,heartbeat}` | `argonauts.site1.{…same machines…}.setpoint` |
+| `esp32-02` | MQTT only | `argonauts.site2.{chiller_1,tank_cold_1,pump_2,meter_in_2}.{telemetry,heartbeat}` | `argonauts.site2.{…}.setpoint` |
+| `esp32-03` (twin) | MQTT only | `argonauts.site3.{twin_*,meter_in_3}.{telemetry,heartbeat}` | `argonauts.site3.{…}.setpoint` |
+| `gateway` | NATS | per site: `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (site1/2) / `settlement_sim` (site3) | per site: `*.telemetry`, `*.heartbeat` |
+| `controller` | NATS | per site: `*.setpoint` | per site: `*.telemetry`, `*.record`, `*.status`, `proof.status`, settlements, `alert` |
+| `dashboard` | NATS, WebSocket | **deny `>`** | `argonauts.>` |
+
+Every device list is explicit (no wildcards): a device can only publish its own
+machines of its own site, so the twin board cannot publish as a real node.
 
 Passwords live only in `infra/.env`; `auth.conf` holds bcrypt hashes only.
 Both files and every `*.key` are gitignored (`infra/.gitignore`).

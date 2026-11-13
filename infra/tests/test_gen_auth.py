@@ -8,17 +8,35 @@ from argosec.envfile import parse_env  # noqa: E402
 from argosec.siteconfig import CONTRACT_DIR, load_site  # noqa: E402
 
 
-def test_least_privilege():
+SITE1 = ("heater_1", "meter_out_1", "pump_1", "tank_hot_1")
+SITE3 = ("meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tank_cold_1", "twin_tank_hot_1")
+
+
+def test_least_privilege_per_device():
     p = gen_auth.permissions(load_site(CONTRACT_DIR / "site.example.json"))
-    e1 = p["esp32-01"]
-    assert e1["types"] == ["MQTT"]
-    assert sorted(e1["pub"]) == sorted(
-        f"argonauts.site1.{m}.{k}" for m in ("heater_1", "pump_1", "tank_hot_1") for k in ("telemetry", "heartbeat"))
-    assert sorted(e1["sub"]) == sorted(f"argonauts.site1.{m}.setpoint" for m in ("heater_1", "pump_1", "tank_hot_1"))
-    assert not any("chiller_1" in s for s in e1["pub"] + e1["sub"])
-    assert not any("*" in s or ">" in s for s in e1["pub"] + e1["sub"])
-    assert p["dashboard"]["pub"] == []
-    assert "argonauts.site1.*.setpoint" not in p["gateway"]["pub"]
+    assert set(p) == {"gateway", "controller", "dashboard", "esp32-01", "esp32-02", "esp32-03"}
+    e1, e3 = p["esp32-01"], p["esp32-03"]
+    assert e1["types"] == e3["types"] == ["MQTT"]
+    assert sorted(e1["pub"]) == sorted(f"argonauts.site1.{m}.{k}" for m in SITE1 for k in ("telemetry", "heartbeat"))
+    assert sorted(e1["sub"]) == sorted(f"argonauts.site1.{m}.setpoint" for m in SITE1)
+    assert sorted(e3["pub"]) == sorted(f"argonauts.site3.{m}.{k}" for m in SITE3 for k in ("telemetry", "heartbeat"))
+    for kid, own in (("esp32-01", "site1"), ("esp32-02", "site2"), ("esp32-03", "site3")):
+        subjects = p[kid]["pub"] + p[kid]["sub"]
+        assert all(s.startswith(f"argonauts.{own}.") for s in subjects), kid
+        assert not any("*" in s or ">" in s for s in subjects), kid
+
+
+def test_service_users():
+    p = gen_auth.permissions(load_site(CONTRACT_DIR / "site.example.json"))
+    assert p["dashboard"]["pub"] == [] and p["dashboard"]["sub"] == ["argonauts.>"]
+    gw = p["gateway"]["pub"]
+    assert not any(s.endswith(".setpoint") for s in gw)
+    assert "argonauts.site1.settlement" in gw and "argonauts.site2.settlement" in gw
+    assert "argonauts.site3.settlement_sim" in gw and "argonauts.site3.settlement" not in gw
+    assert all(f"argonauts.{s}.alert" in gw for s in ("site1", "site2", "site3"))
+    assert sorted(p["gateway"]["sub"]) == sorted(f"argonauts.site{i}.*.{k}" for i in (1, 2, 3)
+                                                 for k in ("telemetry", "heartbeat"))
+    assert p["controller"]["pub"] == [f"argonauts.site{i}.*.setpoint" for i in (1, 2, 3)]
 
 
 def test_end_to_end_writes_hashes_not_passwords(tmp_path, capsys):
@@ -29,12 +47,12 @@ def test_end_to_end_writes_hashes_not_passwords(tmp_path, capsys):
     values = parse_env(env.read_text())
     assert values["NATS_PASS_GATEWAY"] == "keepme-123"
     pw = [values[k] for k in values if k.startswith("NATS_PASS_")]
-    assert len(pw) == 5 and all(pw)
+    assert len(pw) == 6 and all(pw)
     conf = out.read_text()
     printed = capsys.readouterr().out
     for secret in pw:
         assert secret not in conf and secret not in printed
-    assert conf.count("$2b$") == 5
+    assert conf.count("$2b$") == 6
     assert 'publish: { deny: [">"] }' in conf  # dashboard
 
 

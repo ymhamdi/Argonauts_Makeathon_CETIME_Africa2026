@@ -24,8 +24,9 @@ def backoff(attempts: int) -> float:
 
 
 def config_message(cfg) -> bytes:
-    return json.dumps({"v": 1, "type": "config", "site": cfg["site"], "sha256": cfg["hash"]},
-                      separators=(",", ":")).encode()
+    """Hedera message for a deployment config (site.json) fingerprint."""
+    return json.dumps({"v": 1, "type": "config", "kind": "site", "deployment": cfg["site"],
+                       "sha256": cfg["hash"]}, separators=(",", ":")).encode()
 
 
 def proof_status(store: Store, batch_id: str, now: float | None = None) -> dict[str, Any]:
@@ -35,6 +36,7 @@ def proof_status(store: Store, batch_id: str, now: float | None = None) -> dict[
         "SELECT COUNT(*) FROM outbox WHERE done_at IS NULL AND ref=? AND kind LIKE 'neo4j_%'",
         (batch_id,)).fetchone()[0]
     return {
+        "kind": "batch", "site": b["site"],
         "batch": batch_id, "root": b["root"], "n": b["n"], "state": b["state"],
         "hedera": ({"topic": b["hedera_topic"], "seq": b["hedera_seq"], "tx": b["hedera_tx"]}
                    if b["hedera_tx"] else None),
@@ -62,11 +64,12 @@ class OutboxWorker:
         }
 
     # ------------------------------------------------------------------ loop
-    def run_due(self, now: float | None = None) -> list[str]:
-        """Process due items once. Returns batch ids whose proof status changed."""
+    def run_due(self, now: float | None = None) -> list[tuple[str, str]]:
+        """Process due items once. Returns (kind, id) whose proof status changed,
+        kind = "batch" | "settlement"."""
         now = time.time() if now is None else now
         self._now = now
-        changed: list[str] = []
+        changed: list[tuple[str, str]] = []
         for item in self.store.due(now):
             kind, ref = item["kind"], item["ref"]
             try:
@@ -79,11 +82,11 @@ class OutboxWorker:
                             kind, ref, attempts, backoff(attempts), err)
                 if kind == "hedera_batch":
                     self.store.update_batch(ref, state="retrying", attempts=attempts)
-                    changed.append(ref)
+                    changed.append(("batch", ref))
                 continue
             self.store.outbox_done(item["id"], now)
             if kind in ("hedera_batch", "neo4j_batch", "neo4j_anchor"):
-                changed.append(ref)
+                changed.append(("batch", ref))
         return list(dict.fromkeys(changed))
 
     # ------------------------------------------------------------------ handlers

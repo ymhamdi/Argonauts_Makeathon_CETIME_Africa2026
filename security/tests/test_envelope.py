@@ -37,7 +37,7 @@ def test_sign_verify_roundtrip(k1, ring):
 
 def test_signature_is_over_exact_body_bytes(k1, ring):
     # Body with odd float formatting / key order still verifies: we never re-serialise.
-    body = '{"values":{"T_out":5.42e1,"P_el":301.50000},"ts":1763028000123,"seq":7,"machine":"heater_1","device":"esp32-01"}'
+    body = '{"values":{"T_out":5.42e1,"P_el":301.50000},"source":"measured","ts":1763028000123,"seq":7,"machine":"heater_1","device":"esp32-01"}'
     v = verify_envelope(sign_envelope(body, "esp32-01", k1), ring)
     assert v.body_str == body and v.values["T_out"] == 54.2
 
@@ -75,7 +75,7 @@ def test_garbage_sig(k1, ring):
 
 
 def test_nan_value_rejected_even_if_signed(k1, ring):
-    body = '{"device":"esp32-01","machine":"heater_1","seq":1,"ts":1,"values":{"T_out":NaN}}'
+    body = '{"device":"esp32-01","machine":"heater_1","seq":1,"ts":1,"source":"measured","values":{"T_out":NaN}}'
     assert reason(sign_envelope(body, "esp32-01", k1), ring) == "malformed"
 
 

@@ -2,8 +2,8 @@
 """Generate infra/nats/auth.conf (gitignored) from site.json + infra/.env.
 
 * one NATS user per ESP32 kid (MQTT connections only), allowed to publish ONLY the
-  telemetry/heartbeat of the machines site.json assigns to it and to subscribe ONLY
-  to their setpoints
+  telemetry/heartbeat of the machines site.json assigns to it (all in its own site)
+  and to subscribe ONLY to their setpoints
 * gateway / controller / dashboard users (dashboard is read-only)
 * empty NATS_PASS_* entries in infra/.env are filled with random passwords; auth.conf
   only contains bcrypt hashes. Passwords are never printed.
@@ -36,33 +36,45 @@ def env_key(user: str) -> str:
     return "NATS_PASS_" + user.upper().replace("-", "_")
 
 
-def permissions(site: dict) -> dict[str, dict]:
-    """user -> {types, pub, sub}. Pure function (tested)."""
-    s = f"argonauts.{site['site']}"
+def permissions(dep: dict) -> dict[str, dict]:
+    """user -> {types, pub, sub}. Pure function (tested).
+
+    Subjects are argonauts.<site>.<machine>.<kind>; every list is explicit per site, so a
+    device can only ever touch its own site's machines."""
+    sites = [s["id"] for s in dep["sites"]]
+    source = {s["id"]: s["source"] for s in dep["sites"]}
+    settle = {s: ("settlement" if source[s] == "measured" else "settlement_sim") for s in sites}
+    machine_site = device_site_of_machine(dep)
     users: dict[str, dict] = {
         "gateway": {
             "types": ["STANDARD"],
-            "pub": [f"{s}.*.record", f"{s}.*.status", f"{s}.proof.status", f"{s}.security.reject"],
-            "sub": [f"{s}.*.telemetry", f"{s}.*.heartbeat"],
+            "pub": [f"argonauts.{s}.{x}" for s in sites
+                    for x in ("*.record", "*.status", "proof.status", "security.reject", settle[s], "alert")],
+            "sub": [f"argonauts.{s}.*.{k}" for s in sites for k in ("telemetry", "heartbeat")],
         },
         "controller": {
             "types": ["STANDARD"],
-            "pub": [f"{s}.*.setpoint"],
-            "sub": [f"{s}.*.telemetry", f"{s}.*.record", f"{s}.*.status", f"{s}.proof.status"],
+            "pub": [f"argonauts.{s}.*.setpoint" for s in sites],
+            "sub": [f"argonauts.{s}.{x}" for s in sites
+                    for x in ("*.telemetry", "*.record", "*.status", "proof.status", settle[s], "alert")],
         },
         "dashboard": {
             "types": ["STANDARD", "WEBSOCKET"],
             "pub": [],          # read-only: explicit deny of everything below
-            "sub": [f"{s}.>"],
+            "sub": ["argonauts.>"],
         },
     }
-    for kid, machines in device_machines(site).items():
+    for kid, machines in device_machines(dep).items():
         users[kid] = {
             "types": ["MQTT"],
-            "pub": [f"{s}.{m}.{k}" for m in machines for k in ("telemetry", "heartbeat")],
-            "sub": [f"{s}.{m}.setpoint" for m in machines],
+            "pub": [f"argonauts.{machine_site[m]}.{m}.{k}" for m in machines for k in ("telemetry", "heartbeat")],
+            "sub": [f"argonauts.{machine_site[m]}.{m}.setpoint" for m in machines],
         }
     return users
+
+
+def device_site_of_machine(dep: dict) -> dict[str, str]:
+    return {m["id"]: s["id"] for s in dep["sites"] for m in s["machines"]}
 
 
 def _q(items: list[str]) -> str:
@@ -124,7 +136,7 @@ def main(argv=None) -> int:
     fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(render(perms, hashes))
-    print(f"wrote {a.out} for site {site['site']} ({site_path.name})")
+    print(f"wrote {a.out} for {site['deployment']}: {', '.join(s['id'] for s in site['sites'])} ({site_path.name})")
     for user, p in perms.items():
         state = "new password in .env" if env_key(user) in new else "password from .env"
         print(f"  {user:11} {','.join(p['types']):18} pub={len(p['pub'])} sub={len(p['sub'])}  ({state})")

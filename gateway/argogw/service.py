@@ -15,7 +15,7 @@ from typing import Any
 
 from argosec.envelope import EnvelopeError
 from argosec.keys import Keyring
-from argosec.siteconfig import load_site, site_hash, validate_site
+from argosec.siteconfig import load_site, machine_index, site_hash, validate_site
 
 from .aggregator import Aggregator
 from .anchor import Anchor, HederaAnchor
@@ -52,29 +52,33 @@ class Gateway:
                  now: float | None = None):
         now = time.time() if now is None else now
         self.s = s
-        self.site = load_site(s.site_path)
+        self.dep = load_site(s.site_path)
         self.keyring = Keyring.from_devices_json(s.devices_path)
-        errors = validate_site(self.site, known_kids=self.keyring.keys.keys())
+        errors = validate_site(self.dep, known_kids=self.keyring.keys.keys())
         if errors:
             raise SystemExit("refusing to start, invalid site config:\n  " + "\n  ".join(errors))
-        self.prefix = f"argonauts.{self.site['site']}"
+        self.sites = [x["id"] for x in self.dep["sites"]]
+        self.machines = machine_index(self.dep)
         self.store = Store(s.db_path)
-        self.ingestor = Ingestor(self.store, self.keyring, self.site, s.period_s, s.max_skew_s)
-        self.aggregator = Aggregator(self.store, self.site, s.period_s, s.close_grace_s)
-        self.liveness = Liveness([m["id"] for m in self.site["machines"]], s.heartbeat_timeout_s, now)
+        self.ingestor = Ingestor(self.store, self.keyring, self.dep, s.period_s, s.max_skew_s)
+        self.aggregator = Aggregator(self.store, self.dep, s.period_s, s.close_grace_s)
+        self.liveness = Liveness(list(self.machines), s.heartbeat_timeout_s, now)
         self.anchor, self.graph = anchor, graph
-        self.worker = OutboxWorker(self.store, anchor, graph, self.site, s.hedera_network)
+        self.worker = OutboxWorker(self.store, anchor, graph, self.dep, s.hedera_network)
         self.rejected: dict[str, int] = {}
         self._last_status_push = 0.0
         # the running config is fingerprinted and anchored too
-        h = site_hash(self.site)
+        h = site_hash(self.dep)
         with self.store.tx():
-            self.store.upsert_config(hash=h, site=self.site["site"], path=s.site_path, valid=True)
-            self.store.enqueue("neo4j_site", self.site["site"], now)
+            self.store.upsert_config(hash=h, site=self.dep["deployment"], path=s.site_path, valid=True)
+            self.store.enqueue("neo4j_site", self.dep["deployment"], now)
             self.store.enqueue("neo4j_config", h, now)
             self.store.enqueue("hedera_config", h, now)
-        log.info("site %s config %s period %ss%s", self.site["site"], h[:16], s.period_s,
-                 " (DEV MODE)" if s.dev else "")
+        log.info("deployment %s (%s) config %s period %ss%s", self.dep["deployment"], ", ".join(self.sites),
+                 h[:16], s.period_s, " (DEV MODE)" if s.dev else "")
+
+    def subject(self, site: str, *parts: str) -> str:
+        return ".".join(("argonauts", site, *parts))
 
     # ------------------------------------------------------------------ inbound
     def on_message(self, subject: str, data: bytes, now: float | None = None) -> list[Pub]:
@@ -84,7 +88,9 @@ class Gateway:
         except EnvelopeError as e:
             self.rejected[e.reason] = self.rejected.get(e.reason, 0) + 1
             log.warning("REJECT %s kid=%s subject=%s %s", e.reason, e.kid, subject, e.detail)
-            return [(f"{self.prefix}.security.reject",
+            parts = subject.split(".")
+            site = parts[1] if len(parts) > 1 and parts[1] in self.sites else self.sites[0]
+            return [(self.subject(site, "security", "reject"),
                      _j({"kid": e.kid, "subject": subject, "reason": e.reason, "ts": int(now * 1000)}))]
         if self.liveness.seen(acc.machine, now):
             log.info("%s online", acc.machine)
@@ -103,20 +109,28 @@ class Gateway:
             out += [self._status(m, now) for m in self.liveness.online]
         for b in self.aggregator.close_due(now):
             for i, rec in enumerate(b.records):
-                out.append((f"{self.prefix}.{rec['machine']}.record",
+                out.append((self.subject(b.site, rec["machine"], "record"),
                             _j({"record": rec, "leaf": b.leaves[i], "batch": b.batch_id, "index": i})))
             out.append(self._proof(b.batch_id, now))
         return out
 
     def outbox_step(self, now: float | None = None) -> list[Pub]:
-        changed = self.worker.run_due(now)
-        return [self._proof(bid, now) for bid in changed]
+        return self._changed(self.worker.run_due(now), now)
+
+    def _changed(self, changed: list[tuple[str, str]], now: float | None) -> list[Pub]:
+        out: list[Pub] = []
+        for kind, ref in changed:
+            if kind == "batch":
+                out.append(self._proof(ref, now))
+        return out
 
     def _status(self, machine: str, now: float) -> Pub:
-        return (f"{self.prefix}.{machine}.status", _j(self.liveness.status(machine, now)))
+        site = self.machines[machine]["site"]
+        return (self.subject(site, machine, "status"), _j(self.liveness.status(machine, now)))
 
     def _proof(self, batch_id: str, now: float | None) -> Pub:
-        return (f"{self.prefix}.proof.status", _j(proof_status(self.store, batch_id, now)))
+        st = proof_status(self.store, batch_id, now)
+        return (self.subject(st["site"], "proof", "status"), _j(st))
 
     # ------------------------------------------------------------------ NATS shell
     async def run(self, stop: asyncio.Event | None = None) -> None:
@@ -145,21 +159,22 @@ class Gateway:
             except Exception:  # noqa: BLE001 - never let one message kill the subscription
                 log.exception("internal error on %s", msg.subject)
 
-        await nc.subscribe(f"{self.prefix}.*.telemetry", cb=on_msg)
-        await nc.subscribe(f"{self.prefix}.*.heartbeat", cb=on_msg)
+        for site in self.sites:
+            await nc.subscribe(self.subject(site, "*", "telemetry"), cb=on_msg)
+            await nc.subscribe(self.subject(site, "*", "heartbeat"), cb=on_msg)
 
         # Outbox runs on ONE dedicated thread that owns its own SQLite connection
         # (Hedera/Neo4j calls block; sqlite3 connections are bound to their thread).
         loop = asyncio.get_running_loop()
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="outbox")
         side = await loop.run_in_executor(pool, Store, self.s.db_path)
-        side_worker = OutboxWorker(side, self.anchor, self.graph, self.site, self.s.hedera_network)
+        side_worker = OutboxWorker(side, self.anchor, self.graph, self.dep, self.s.hedera_network)
 
         async def outbox_loop():
             while not stop.is_set():
                 try:
                     changed = await loop.run_in_executor(pool, side_worker.run_due)
-                    await publish([self._proof(b, None) for b in changed])
+                    await publish(self._changed(changed, None))
                 except Exception:  # noqa: BLE001
                     log.exception("outbox loop")
                 await asyncio.sleep(2)

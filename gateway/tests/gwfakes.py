@@ -9,8 +9,12 @@ from nacl.signing import SigningKey
 
 from argogw.anchor import AnchorResult
 from argosec.envelope import make_body, sign_envelope
+from argosec.siteconfig import CONTRACT_DIR, load_site, machine_index
 
 T0 = 1763028000.0  # aligned to 15 min and 1 min
+DEP = load_site(CONTRACT_DIR / "site.example.json")
+MACHINES = machine_index(DEP)
+KIDS = ("esp32-01", "esp32-02", "esp32-03")
 
 
 class FakeAnchor:
@@ -43,6 +47,8 @@ class FakeGraph:
         self.batches: dict[str, dict] = {}
         self.anchors: dict[str, dict] = {}
         self.configs: dict[str, dict] = {}
+        self.settlements: dict[str, dict] = {}
+        self.keys: dict[str, dict] = {}
         self.sites = 0
 
     def _check(self):
@@ -64,21 +70,27 @@ class FakeGraph:
 
 class Devices:
     def __init__(self, tmp: Path):
-        self.keys = {kid: SigningKey.generate() for kid in ("esp32-01", "esp32-02")}
+        self.keys = {kid: SigningKey.generate() for kid in KIDS}
         self.path = tmp / "devices.json"
         self.path.write_text(json.dumps({"version": 1, "devices": {
-            kid: {"alg": "ed25519", "pubkey": base64.b64encode(bytes(k.verify_key)).decode()}
+            kid: {"alg": "ed25519", "pubkey": base64.b64encode(bytes(k.verify_key)).decode(),
+                  "created": "2026-11-13T09:00:00+00:00", "revoked": False}
             for kid, k in self.keys.items()}}))
         self.seq = {kid: 0 for kid in self.keys}
 
-    def env(self, kid: str, machine: str, ts: float, values=None, seq: int | None = None, key=None) -> bytes:
+    def env(self, kid: str, machine: str, ts: float, values=None, seq: int | None = None, key=None,
+            source: str | None = None) -> bytes:
+        """Signed envelope; `source` defaults to the source of the machine's site."""
         if seq is None:
             self.seq[kid] += 1
             seq = self.seq[kid]
-        body = make_body(kid, machine, seq, int(ts * 1000), {} if values is None else values)
+        if source is None:
+            source = MACHINES.get(machine, {}).get("source", "measured")
+        body = make_body(kid, machine, seq, int(ts * 1000), {} if values is None else values, source)
         return sign_envelope(body, kid, key or self.keys[kid])
 
 
 
-def tsubj(machine: str, kind: str = "telemetry") -> str:
-    return f"argonauts.site1.{machine}.{kind}"
+def tsubj(machine: str, kind: str = "telemetry", site: str | None = None) -> str:
+    """argonauts.<site of machine>.<machine>.<kind> (override `site` to test mismatches)."""
+    return f"argonauts.{site or MACHINES[machine]['site']}.{machine}.{kind}"

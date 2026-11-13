@@ -1,8 +1,11 @@
 """Neo4j proof graph. Every write is a MERGE, so outbox retries are idempotent.
 
-(:Site)-[:HAS_MACHINE]->(:Machine)-[:FEEDS {carrier}]->(:Machine)
+(:Deployment)-[:HAS_SITE]->(:Site {source})-[:HAS_MACHINE]->(:Machine)-[:FEEDS {carrier}]->(:Machine)
+(:Machine meter)-[:PIPE {id, carrier, kind}]->(:Machine meter)     (between sites)
+(:Machine twin)-[:TWIN_OF]->(:Machine)                             (site3 -> site1/2)
 (:Machine)-[:HAS_RECORD]->(:Record)<-[:CONTAINS {index}]-(:Batch)-[:PREV]->(:Batch)
 (:Batch)-[:ANCHORED_IN]->(:HederaTx)<-[:ANCHORED_IN]-(:Config)
+(:Deployment)-[:HAS_CONFIG]->(:Config)
 """
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ from typing import Any, Protocol
 log = logging.getLogger("argogw.graph")
 
 CONSTRAINTS = [
+    "CREATE CONSTRAINT deployment_id IF NOT EXISTS FOR (n:Deployment) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT site_id IF NOT EXISTS FOR (n:Site) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT machine_id IF NOT EXISTS FOR (n:Machine) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT record_id IF NOT EXISTS FOR (n:Record) REQUIRE n.id IS UNIQUE",
@@ -22,13 +26,31 @@ CONSTRAINTS = [
 ]
 
 Q_SITE = """
-MERGE (s:Site {id: $site})
-WITH s
-UNWIND $machines AS m
-MERGE (x:Machine {id: m.id})
-SET x.type = m.type, x.device = m.device, x.site = $site,
-    x.params = m.params, x.variables = m.variables
-MERGE (s)-[:HAS_MACHINE]->(x)
+MERGE (d:Deployment {id: $deployment})
+WITH d
+UNWIND $sites AS s
+MERGE (x:Site {id: s.id})
+SET x.source = s.source, x.name = s.name, x.hardware = s.hardware
+MERGE (d)-[:HAS_SITE]->(x)
+WITH x, s
+UNWIND s.machines AS m
+MERGE (y:Machine {id: m.id})
+SET y.type = m.type, y.device = m.device, y.site = s.id, y.source = s.source,
+    y.params = m.params, y.variables = m.variables
+MERGE (x)-[:HAS_MACHINE]->(y)
+"""
+Q_PIPES = """
+UNWIND $pipes AS p
+MATCH (a:Machine {id: p.from_meter}), (b:Machine {id: p.to_meter})
+MERGE (a)-[r:PIPE {id: p.id}]->(b)
+SET r.carrier = p.carrier, r.kind = p.kind, r.from_site = p.from_site, r.to_site = p.to_site,
+    r.expected_loss_pct = p.expected_loss_pct, r.tolerance_pct = p.tolerance_pct,
+    r.settles_to = p.settles_to
+"""
+Q_TWINS = """
+UNWIND $twins AS t
+MATCH (a:Machine {id: t.twin}), (b:Machine {id: t.of})
+MERGE (a)-[:TWIN_OF]->(b)
 """
 Q_LINKS = """
 UNWIND $links AS l
@@ -63,9 +85,9 @@ MERGE (b)-[:ANCHORED_IN]->(t)
 """
 Q_CONFIG = """
 MERGE (c:Config {hash: $hash})
-SET c.site = $site, c.valid = $valid, c.path = $path, c.created = $created
-MERGE (s:Site {id: $site})
-MERGE (s)-[:HAS_CONFIG]->(c)
+SET c.deployment = $site, c.valid = $valid, c.path = $path, c.created = $created
+MERGE (d:Deployment {id: $site})
+MERGE (d)-[:HAS_CONFIG]->(c)
 """
 Q_CONFIG_ANCHOR = """
 MERGE (c:Config {hash: $hash})
@@ -113,12 +135,18 @@ class Neo4jGraph:
             self._ready = True
         self.driver.execute_query(query, **params)
 
-    def write_site(self, site: dict[str, Any]) -> None:
-        machines = [{"id": m["id"], "type": m["type"], "device": m["device"],
-                     "params": json.dumps(m["params"], sort_keys=True),
-                     "variables": json.dumps(m["variables"])} for m in site["machines"]]
-        self._run(Q_SITE, site=site["site"], machines=machines)
-        self._run(Q_LINKS, links=site["links"])
+    def write_site(self, dep: dict[str, Any]) -> None:
+        from argosec.siteconfig import pipes, twins
+
+        sites = [{"id": s["id"], "source": s["source"], "name": s.get("name"), "hardware": s.get("hardware"),
+                  "machines": [{"id": m["id"], "type": m["type"], "device": m["device"],
+                                "params": json.dumps(m["params"], sort_keys=True),
+                                "variables": json.dumps(m["variables"])} for m in s["machines"]]}
+                 for s in dep["sites"]]
+        self._run(Q_SITE, deployment=dep["deployment"], sites=sites)
+        self._run(Q_LINKS, links=[link for s in dep["sites"] for link in s["links"]])
+        self._run(Q_PIPES, pipes=[{**p.__dict__, "settles_to": p.settlement_type} for p in pipes(dep)])
+        self._run(Q_TWINS, twins=[{"twin": a, "of": b} for a, b in twins(dep).items()])
 
     def write_batch(self, batch: dict[str, Any], records: list[dict[str, Any]]) -> None:
         recs = [{"id": f"{r['record']['machine']}:{r['record']['period_start']}",

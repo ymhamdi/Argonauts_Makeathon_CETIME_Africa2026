@@ -1,4 +1,4 @@
-"""15-minute records: the leaves of the Merkle tree.
+"""Period records (15 min; 1 min in dev mode): the leaves of the Merkle tree.
 
 build_record() is a pure function of the signed raw readings, so the gateway (live)
 and security/verify.py (audit) produce byte-identical records.
@@ -94,19 +94,37 @@ def build_record(
     return normalise(rec)
 
 
-def rebuild_period(rows: Iterable[Mapping[str, Any]], site: Mapping[str, Any], start: int,
+class NotRealDataError(ValueError):
+    """A simulated reading (or a reading of another site) reached a real record."""
+
+
+def rebuild_period(rows: Iterable[Mapping[str, Any]], dep: Mapping[str, Any], site_id: str, start: int,
                    period_s: int) -> list[dict[str, Any]]:
-    """All records of one period from raw rows (keys: kid, machine, seq, ts, body),
-    sorted by machine id = Merkle leaf order. Used by the gateway and the verifier."""
+    """All REAL records of one site and period from raw rows (keys: kid, machine, seq, ts,
+    body), sorted by machine id = Merkle leaf order. Used by the gateway and the verifier.
+
+    Every row must be a signed `"source":"measured"` reading of a machine of `site_id`;
+    anything else raises NotRealDataError: simulated data never enters real records.
+    """
+    site = next((s for s in dep["sites"] if s["id"] == site_id), None)
+    if site is None:
+        raise ValueError(f"unknown site {site_id!r}")
+    if site["source"] != "measured":
+        raise NotRealDataError(f"{site_id} is a {site['source']} site: it has no real records")
     power = {m["id"]: [v["name"] for v in m["variables"] if v["unit"] == "W"] for m in site["machines"]}
     by_machine: dict[str, list[Reading]] = {}
     kid_of: dict[str, str] = {}
     for r in rows:
-        values = json.loads(r["body"])["values"]
-        by_machine.setdefault(r["machine"], []).append(Reading(r["seq"], r["ts"], r["body"], values))
+        body = json.loads(r["body"])
+        if body.get("source") != "measured":
+            raise NotRealDataError(f"{body.get('machine')} seq {body.get('seq')}: "
+                                   f"source {body.get('source')!r} cannot enter a real record")
+        if r["machine"] not in power or body.get("machine") != r["machine"]:
+            raise NotRealDataError(f"{r['machine']} is not a machine of {site_id}")
+        by_machine.setdefault(r["machine"], []).append(Reading(r["seq"], r["ts"], r["body"], body["values"]))
         kid_of.setdefault(r["machine"], r["kid"])
     return [
-        build_record(site=site["site"], machine=m, device=kid_of[m], start=start, period_s=period_s,
+        build_record(site=site_id, machine=m, device=kid_of[m], start=start, period_s=period_s,
                      readings=by_machine[m], power_vars=power.get(m, ()))
         for m in sorted(by_machine)
     ]

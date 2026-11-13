@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Config check: validate site.json, hash it, anchor the hash on Hedera, write a Config node.
+"""Config check: validate the deployment file (site.json v2: sites, pipes, twin), hash it,
+anchor the hash on Hedera, write a Config node.
 
     python -m argogw.config_check                                   # SITE_JSON from infra/.env
-    python -m argogw.config_check contract/site.invalid.example.json  # live demo: FAILS
+    python -m argogw.config_check contract/site.invalid.example.json       # Demo 5: FAILS (75 degC)
+    python -m argogw.config_check contract/site.invalid-pipe.example.json  # FAILS (pipe carrier)
     python -m argogw.config_check --no-anchor contract/site.example.json
 
 Exit code 0 = valid (anchoring queued/done), 1 = invalid (nothing anchored).
@@ -36,8 +38,8 @@ def check(site_path: Path, devices_path: Path) -> tuple[dict[str, Any] | None, l
 
 def register(store: Store, site: dict, path: Path, h: str) -> None:
     with store.tx():
-        store.upsert_config(hash=h, site=site["site"], path=path, valid=True)
-        store.enqueue("neo4j_site", site["site"])
+        store.upsert_config(hash=h, site=site["deployment"], path=path, valid=True)
+        store.enqueue("neo4j_site", site["deployment"])
         store.enqueue("neo4j_config", h)
         store.enqueue("hedera_config", h)
 

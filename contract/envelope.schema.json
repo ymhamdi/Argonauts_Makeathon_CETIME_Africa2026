@@ -15,12 +15,13 @@
   "$defs": {
     "body": {
       "type": "object",
-      "required": ["device", "machine", "seq", "ts", "values"],
+      "required": ["device", "machine", "seq", "ts", "source", "values"],
       "properties": {
         "device": { "type": "string" },
         "machine": { "type": "string", "description": "Must equal the <machine> token of the subject, and site.json must map this machine to `device`." },
         "seq": { "type": "integer", "minimum": 1, "description": "Strictly increasing per device across ALL its messages (telemetry and heartbeat). Survives reboots (NVS)." },
         "ts": { "type": "integer", "description": "Unix time in milliseconds (device clock, SNTP-synced)." },
+        "source": { "enum": ["measured", "simulated"], "description": "Signed. Must equal the source of the machine's site in site.json: real nodes send measured, the digital twin sends simulated. Simulated data never enters real records." },
         "values": {
           "type": "object",
           "additionalProperties": { "type": ["number", "null"] },

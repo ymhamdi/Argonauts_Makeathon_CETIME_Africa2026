@@ -33,7 +33,7 @@ from argosec.envfile import load_env, repo_path  # noqa: E402
 from argosec.keys import Keyring  # noqa: E402
 from argosec.merkle import merkle_proof, merkle_root, verify_proof  # noqa: E402
 from argosec.records import period_start, rebuild_period, record_bytes, record_leaf  # noqa: E402
-from argosec.siteconfig import load_site  # noqa: E402
+from argosec.siteconfig import load_site, machine_index  # noqa: E402
 
 Fetch = Callable[[str, int], dict]
 
@@ -97,13 +97,25 @@ class Report:
         return "UNTOUCHED" if all(r.ok for r in self.anchored) else "TAMPERED"
 
 
-def _rows_from_signed_bodies(rows, keyring: Keyring, period_s: int, res: BatchResult) -> list[dict]:
-    """Re-verify every raw reading; derive all fields from the SIGNED body only."""
+def _rows_from_signed_bodies(rows, keyring: Keyring, period_s: int, res: BatchResult, dep: dict,
+                             site_id: str) -> list[dict]:
+    """Re-verify every raw reading of `site_id`; derive all fields from the SIGNED body only.
+
+    A row belongs to the site if its signed body (or its DB column, to catch rows that
+    were moved) names a machine of that site. Only signed "measured" readings are
+    returned: a simulated reading among real data is reported as tampering."""
+    idx = machine_index(dep)
     out = []
     for r in rows:
         try:
             body = json.loads(r["body"])
         except ValueError:
+            body = {}
+        body_site = idx.get(body.get("machine"), {}).get("site")
+        col_site = idx.get(r["machine"], {}).get("site")
+        if site_id not in (body_site, col_site):
+            continue
+        if not body:
             res.fail(f"reading id {r['id']}: body is not JSON")
             continue
         kid = body.get("device")
@@ -115,17 +127,24 @@ def _rows_from_signed_bodies(rows, keyring: Keyring, period_s: int, res: BatchRe
                 vk.verify(r["body"].encode("utf-8"), base64.b64decode(r["sig"]))
             except (BadSignatureError, ValueError):
                 res.fail(f"{body.get('machine')} seq {body.get('seq')}: SIGNATURE INVALID (raw value modified)")
-        cols = (r["kid"], r["machine"], r["seq"], r["ts"])
-        if cols != (body.get("device"), body.get("machine"), body.get("seq"), body.get("ts")):
+        cols = (r["kid"], r["machine"], r["seq"], r["ts"], r["site"], r["source"])
+        if cols != (body.get("device"), body.get("machine"), body.get("seq"), body.get("ts"), body_site,
+                    body.get("source")):
             res.fail(f"reading id {r['id']}: DB columns differ from the signed body")
         if period_start(int(body.get("ts", 0)), period_s) != res.start:
             res.fail(f"{body.get('machine')} seq {body.get('seq')}: signed ts is outside this period")
+        if body_site != site_id:
+            continue  # moved here from another site: already reported above
+        if body.get("source") != "measured":
+            res.fail(f"{body.get('machine')} seq {body.get('seq')}: source {body.get('source')!r} "
+                     "found among real data (simulated data never enters real records)")
+            continue
         out.append({"kid": kid, "machine": body.get("machine"), "seq": body.get("seq"),
                     "ts": body.get("ts"), "body": r["body"]})
     return out
 
 
-def verify_batch(db: sqlite3.Connection, b, site, keyring: Keyring, topic: str, fetch: Fetch,
+def verify_batch(db: sqlite3.Connection, b, dep, keyring: Keyring, topic: str, fetch: Fetch,
                  machine: str | None, prev_hedera_root: str | None) -> BatchResult:
     period_s = b["period_end"] - b["period_start"]
     res = BatchResult(b["batch_id"], b["period_start"], b["period_end"])
@@ -137,18 +156,18 @@ def verify_batch(db: sqlite3.Connection, b, site, keyring: Keyring, topic: str, 
 
     rows = db.execute("SELECT * FROM readings WHERE period_start=? ORDER BY machine, seq",
                       (b["period_start"],)).fetchall()
-    signed = _rows_from_signed_bodies(rows, keyring, period_s, res)
+    signed = _rows_from_signed_bodies(rows, keyring, period_s, res, dep, b["site"])
     if not signed:
         res.fail("no raw readings left for this period")
         return res
-    records = rebuild_period(signed, site, b["period_start"], period_s)
+    records = rebuild_period(signed, dep, b["site"], b["period_start"], period_s)
     leaves = [record_leaf(r) for r in records]
     res.root = merkle_root(leaves).hex()
     res.n = len(records)
 
     msg = fetch(topic, b["hedera_seq"])
     res.hedera_seq, res.consensus = b["hedera_seq"], msg.get("_consensus_timestamp")
-    if msg.get("type") != "batch" or msg.get("batch") != b["batch_id"]:
+    if msg.get("type") != "batch" or msg.get("batch") != b["batch_id"] or msg.get("site") != b["site"]:
         res.fail(f"Hedera message #{b['hedera_seq']} is not the anchor of {b['batch_id']}")
         return res
     res.hedera_root = msg["root"]
@@ -174,23 +193,28 @@ def verify_batch(db: sqlite3.Connection, b, site, keyring: Keyring, topic: str, 
 
 def verify_db(db_path: str | Path, *, site: dict, keyring: Keyring, topic: str, fetch: Fetch,
               machine: str | None = None, t_from: int | None = None, t_to: int | None = None) -> Report:
+    """`site` is the deployment config (site.json v2)."""
     db = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     try:
-        batches = db.execute("SELECT * FROM batches ORDER BY period_start").fetchall()
-        results, prev_root = [], None
+        batches = db.execute("SELECT * FROM batches ORDER BY site, period_start").fetchall()
+        results: list[BatchResult] = []
+        prev_by_site: dict[str, str | None] = {}
+        machine_site = {m: i["site"] for m, i in machine_index(site).items()}
         for b in batches:
             in_range = ((t_from is None or b["period_end"] > t_from) and (t_to is None or b["period_start"] < t_to))
             if machine and in_range:
                 has = db.execute("SELECT 1 FROM readings WHERE period_start=? AND machine=? UNION "
                                  "SELECT 1 FROM records WHERE batch_id=? AND machine=? LIMIT 1",
                                  (b["period_start"], machine, b["batch_id"], machine)).fetchone()
-                in_range = has is not None
+                in_range = has is not None and machine_site.get(machine) == b["site"]
+            prev_root = prev_by_site.get(b["site"])
             r = verify_batch(db, b, site, keyring, topic, fetch, machine, prev_root) if in_range else None
             if r is not None:
                 results.append(r)
-            # check the prev-root chain between consecutive verified batches
-            prev_root = r.hedera_root if (r is not None and r.hedera_root) else None
+            # check the per-site prev-root chain between consecutive verified batches
+            prev_by_site[b["site"]] = r.hedera_root if (r is not None and r.hedera_root) else None
+        results.sort(key=lambda r: (r.start, r.batch_id))
         return Report(results)
     finally:
         db.close()
@@ -253,7 +277,7 @@ def tamper_copy(src: Path, dst: Path, machine: str | None, site: dict) -> str:
     copy_db(src, dst)
     db = sqlite3.connect(dst)
     db.row_factory = sqlite3.Row
-    q = ("SELECT r.* FROM readings r JOIN batches b ON b.period_start=r.period_start "
+    q = ("SELECT r.* FROM readings r JOIN batches b ON b.period_start=r.period_start AND b.site=r.site "
          "WHERE b.hedera_seq IS NOT NULL" + (" AND r.machine=?" if machine else "") +
          " ORDER BY r.period_start DESC, r.seq LIMIT 1")
     row = db.execute(q, (machine,) if machine else ()).fetchone()
@@ -269,9 +293,11 @@ def tamper_copy(src: Path, dst: Path, machine: str | None, site: dict) -> str:
     new_body = json.dumps(body, separators=(",", ":"))
     db.execute("UPDATE readings SET body=? WHERE id=?", (new_body, row["id"]))
     # careful attacker: rebuild the local record and root so the DB is self-consistent
-    b = db.execute("SELECT * FROM batches WHERE period_start=?", (row["period_start"],)).fetchone()
-    rows = db.execute("SELECT * FROM readings WHERE period_start=?", (row["period_start"],)).fetchall()
-    recs = rebuild_period(rows, site, b["period_start"], b["period_end"] - b["period_start"])
+    b = db.execute("SELECT * FROM batches WHERE period_start=? AND site=?",
+                   (row["period_start"], row["site"])).fetchone()
+    rows = db.execute("SELECT * FROM readings WHERE period_start=? AND site=? AND source='measured'",
+                      (row["period_start"], b["site"])).fetchall()
+    recs = rebuild_period(rows, site, b["site"], b["period_start"], b["period_end"] - b["period_start"])
     for i, rec in enumerate(recs):
         db.execute("UPDATE records SET record=?, leaf=? WHERE batch_id=? AND machine=?",
                    (record_bytes(rec).decode(), record_leaf(rec).hex(), b["batch_id"], rec["machine"]))

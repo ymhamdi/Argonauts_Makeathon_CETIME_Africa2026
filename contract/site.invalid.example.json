@@ -1,78 +1,496 @@
 {
-  "version": 1,
-  "site": "site1",
-  "description": "INVALID on purpose (config-check demo): chiller_1 needs T_in_min = 75 degC but tank_hot_1 only delivers 55 degC.",
-  "carriers": ["heat", "cold", "elec"],
-  "machines": [
+  "version": 2,
+  "deployment": "argonauts-makeathon",
+  "description": "INVALID on purpose (Demo 5): chiller_1 needs 75 degC heat but the pipe from tank_hot_1 delivers 55 degC. The config check must reject it.",
+  "carriers": [
+    "heat",
+    "cold",
+    "elec"
+  ],
+  "sites": [
     {
-      "id": "heater_1",
-      "type": "electric_heater",
-      "device": "esp32-01",
-      "params": { "P_nominal_w": 300, "T_max": 60 },
-      "inputs": [{ "carrier": "elec" }],
-      "outputs": [{ "carrier": "heat", "T_out": 55 }],
-      "variables": [
-        { "name": "T_out", "unit": "degC" },
-        { "name": "P_el", "unit": "W" }
-      ]
-    },
-    {
-      "id": "tank_hot_1",
-      "type": "storage_tank",
-      "device": "esp32-01",
-      "params": { "volume_l": 2.0, "T_max": 60 },
-      "inputs": [{ "carrier": "heat", "T_in_min": 40 }],
-      "outputs": [{ "carrier": "heat", "T_out": 55 }],
-      "variables": [
-        { "name": "T_top", "unit": "degC" },
-        { "name": "T_bottom", "unit": "degC" }
-      ]
-    },
-    {
-      "id": "pump_1",
-      "type": "circulation_pump",
-      "device": "esp32-01",
-      "params": { "flow_max_lpm": 2.0, "P_nominal_w": 6 },
-      "inputs": [{ "carrier": "elec" }],
-      "outputs": [],
-      "variables": [
-        { "name": "flow", "unit": "L/min" },
-        { "name": "P_el", "unit": "W" }
-      ]
-    },
-    {
-      "id": "chiller_1",
-      "type": "peltier_chiller",
-      "emulates": "absorption_chiller",
-      "device": "esp32-02",
-      "params": { "cop_nominal": 0.7, "T_max": 60, "P_nominal_w": 60 },
-      "inputs": [
-        { "carrier": "heat", "T_in_min": 75 },
-        { "carrier": "elec" }
+      "id": "site1",
+      "name": "Node 1 - heat source",
+      "source": "measured",
+      "hardware": "STM32 + ESP32",
+      "machines": [
+        {
+          "id": "heater_1",
+          "type": "electric_heater",
+          "device": "esp32-01",
+          "params": {
+            "P_nominal_w": 300,
+            "T_max": 60
+          },
+          "inputs": [
+            {
+              "carrier": "elec"
+            }
+          ],
+          "outputs": [
+            {
+              "carrier": "heat",
+              "T_out": 55
+            }
+          ],
+          "variables": [
+            {
+              "name": "T_out",
+              "unit": "degC"
+            },
+            {
+              "name": "P_el",
+              "unit": "W"
+            }
+          ]
+        },
+        {
+          "id": "tank_hot_1",
+          "type": "storage_tank",
+          "device": "esp32-01",
+          "params": {
+            "volume_l": 2.0,
+            "T_max": 60
+          },
+          "inputs": [
+            {
+              "carrier": "heat",
+              "T_in_min": 40
+            }
+          ],
+          "outputs": [
+            {
+              "carrier": "heat",
+              "T_out": 55
+            }
+          ],
+          "variables": [
+            {
+              "name": "T_top",
+              "unit": "degC"
+            },
+            {
+              "name": "T_bottom",
+              "unit": "degC"
+            }
+          ]
+        },
+        {
+          "id": "pump_1",
+          "type": "circulation_pump",
+          "device": "esp32-01",
+          "params": {
+            "flow_max_lpm": 2.0,
+            "P_nominal_w": 6
+          },
+          "inputs": [
+            {
+              "carrier": "elec"
+            }
+          ],
+          "outputs": [],
+          "variables": [
+            {
+              "name": "flow",
+              "unit": "L/min"
+            },
+            {
+              "name": "P_el",
+              "unit": "W"
+            }
+          ]
+        },
+        {
+          "id": "meter_out_1",
+          "type": "heat_meter",
+          "device": "esp32-01",
+          "params": {
+            "c_p_j_per_kg_k": 4186,
+            "rho_kg_per_l": 1.0
+          },
+          "inputs": [],
+          "outputs": [],
+          "variables": [
+            {
+              "name": "flow",
+              "unit": "L/min"
+            },
+            {
+              "name": "T_supply",
+              "unit": "degC"
+            },
+            {
+              "name": "T_return",
+              "unit": "degC"
+            }
+          ]
+        }
       ],
-      "outputs": [{ "carrier": "cold", "T_out": 12 }],
-      "variables": [
-        { "name": "T_hot_in", "unit": "degC" },
-        { "name": "T_cold_out", "unit": "degC" },
-        { "name": "P_el", "unit": "W" }
+      "links": [
+        {
+          "from": "heater_1",
+          "to": "tank_hot_1",
+          "carrier": "heat"
+        }
+      ],
+      "ports": [
+        {
+          "id": "out",
+          "direction": "out",
+          "carrier": "heat",
+          "machine": "tank_hot_1",
+          "meter": "meter_out_1"
+        }
       ]
     },
     {
-      "id": "tank_cold_1",
-      "type": "storage_tank",
-      "device": "esp32-02",
-      "params": { "volume_l": 1.0, "T_min": 5 },
-      "inputs": [{ "carrier": "cold", "T_in_max": 18 }],
-      "outputs": [],
-      "variables": [
-        { "name": "T_top", "unit": "degC" },
-        { "name": "T_bottom", "unit": "degC" }
+      "id": "site2",
+      "name": "Node 2 - cold production",
+      "source": "measured",
+      "hardware": "STM32 + ESP32",
+      "machines": [
+        {
+          "id": "chiller_1",
+          "type": "peltier_chiller",
+          "emulates": "absorption_chiller",
+          "device": "esp32-02",
+          "params": {
+            "cop_nominal": 0.7,
+            "T_max": 60,
+            "P_nominal_w": 60
+          },
+          "inputs": [
+            {
+              "carrier": "heat",
+              "T_in_min": 75
+            },
+            {
+              "carrier": "elec"
+            }
+          ],
+          "outputs": [
+            {
+              "carrier": "cold",
+              "T_out": 12
+            }
+          ],
+          "variables": [
+            {
+              "name": "T_hot_in",
+              "unit": "degC"
+            },
+            {
+              "name": "T_cold_out",
+              "unit": "degC"
+            },
+            {
+              "name": "P_el",
+              "unit": "W"
+            }
+          ]
+        },
+        {
+          "id": "tank_cold_1",
+          "type": "storage_tank",
+          "device": "esp32-02",
+          "params": {
+            "volume_l": 1.0,
+            "T_min": 5
+          },
+          "inputs": [
+            {
+              "carrier": "cold",
+              "T_in_max": 18
+            }
+          ],
+          "outputs": [],
+          "variables": [
+            {
+              "name": "T_top",
+              "unit": "degC"
+            },
+            {
+              "name": "T_bottom",
+              "unit": "degC"
+            }
+          ]
+        },
+        {
+          "id": "pump_2",
+          "type": "circulation_pump",
+          "device": "esp32-02",
+          "params": {
+            "flow_max_lpm": 2.0,
+            "P_nominal_w": 6
+          },
+          "inputs": [
+            {
+              "carrier": "elec"
+            }
+          ],
+          "outputs": [],
+          "variables": [
+            {
+              "name": "flow",
+              "unit": "L/min"
+            },
+            {
+              "name": "P_el",
+              "unit": "W"
+            }
+          ]
+        },
+        {
+          "id": "meter_in_2",
+          "type": "heat_meter",
+          "device": "esp32-02",
+          "params": {
+            "c_p_j_per_kg_k": 4186,
+            "rho_kg_per_l": 1.0
+          },
+          "inputs": [],
+          "outputs": [],
+          "variables": [
+            {
+              "name": "flow",
+              "unit": "L/min"
+            },
+            {
+              "name": "T_supply",
+              "unit": "degC"
+            },
+            {
+              "name": "T_return",
+              "unit": "degC"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "from": "chiller_1",
+          "to": "tank_cold_1",
+          "carrier": "cold"
+        }
+      ],
+      "ports": [
+        {
+          "id": "in",
+          "direction": "in",
+          "carrier": "heat",
+          "machine": "chiller_1",
+          "meter": "meter_in_2"
+        }
+      ]
+    },
+    {
+      "id": "site3",
+      "name": "Node 3 - digital twin",
+      "source": "simulated",
+      "hardware": "ESP32-S3 + screen, wireless only, no physical pipe",
+      "divergence_thresholds": {
+        "degC": 2.0,
+        "W": 25.0,
+        "L/min": 0.3
+      },
+      "machines": [
+        {
+          "id": "twin_heater_1",
+          "type": "electric_heater",
+          "twin_of": "heater_1",
+          "device": "esp32-03",
+          "params": {
+            "P_nominal_w": 300,
+            "T_max": 60
+          },
+          "inputs": [
+            {
+              "carrier": "elec"
+            }
+          ],
+          "outputs": [
+            {
+              "carrier": "heat",
+              "T_out": 55
+            }
+          ],
+          "variables": [
+            {
+              "name": "T_out",
+              "unit": "degC"
+            },
+            {
+              "name": "P_el",
+              "unit": "W"
+            }
+          ]
+        },
+        {
+          "id": "twin_tank_hot_1",
+          "type": "storage_tank",
+          "twin_of": "tank_hot_1",
+          "device": "esp32-03",
+          "params": {
+            "volume_l": 2.0,
+            "T_max": 60
+          },
+          "inputs": [
+            {
+              "carrier": "heat",
+              "T_in_min": 40
+            }
+          ],
+          "outputs": [
+            {
+              "carrier": "heat",
+              "T_out": 55
+            }
+          ],
+          "variables": [
+            {
+              "name": "T_top",
+              "unit": "degC"
+            },
+            {
+              "name": "T_bottom",
+              "unit": "degC"
+            }
+          ]
+        },
+        {
+          "id": "twin_chiller_1",
+          "type": "peltier_chiller",
+          "emulates": "absorption_chiller",
+          "twin_of": "chiller_1",
+          "device": "esp32-03",
+          "params": {
+            "cop_nominal": 0.7,
+            "T_max": 60,
+            "P_nominal_w": 60
+          },
+          "inputs": [
+            {
+              "carrier": "heat",
+              "T_in_min": 45
+            },
+            {
+              "carrier": "elec"
+            }
+          ],
+          "outputs": [
+            {
+              "carrier": "cold",
+              "T_out": 12
+            }
+          ],
+          "variables": [
+            {
+              "name": "T_hot_in",
+              "unit": "degC"
+            },
+            {
+              "name": "T_cold_out",
+              "unit": "degC"
+            },
+            {
+              "name": "P_el",
+              "unit": "W"
+            }
+          ]
+        },
+        {
+          "id": "twin_tank_cold_1",
+          "type": "storage_tank",
+          "twin_of": "tank_cold_1",
+          "device": "esp32-03",
+          "params": {
+            "volume_l": 1.0,
+            "T_min": 5
+          },
+          "inputs": [
+            {
+              "carrier": "cold",
+              "T_in_max": 18
+            }
+          ],
+          "outputs": [],
+          "variables": [
+            {
+              "name": "T_top",
+              "unit": "degC"
+            },
+            {
+              "name": "T_bottom",
+              "unit": "degC"
+            }
+          ]
+        },
+        {
+          "id": "meter_in_3",
+          "type": "heat_meter",
+          "twin_of": "meter_in_2",
+          "device": "esp32-03",
+          "params": {
+            "c_p_j_per_kg_k": 4186,
+            "rho_kg_per_l": 1.0
+          },
+          "inputs": [],
+          "outputs": [],
+          "variables": [
+            {
+              "name": "flow",
+              "unit": "L/min"
+            },
+            {
+              "name": "T_supply",
+              "unit": "degC"
+            },
+            {
+              "name": "T_return",
+              "unit": "degC"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "from": "twin_heater_1",
+          "to": "twin_tank_hot_1",
+          "carrier": "heat"
+        },
+        {
+          "from": "twin_chiller_1",
+          "to": "twin_tank_cold_1",
+          "carrier": "cold"
+        }
+      ],
+      "ports": [
+        {
+          "id": "in",
+          "direction": "in",
+          "carrier": "heat",
+          "machine": "twin_chiller_1",
+          "meter": "meter_in_3"
+        }
       ]
     }
   ],
-  "links": [
-    { "from": "heater_1", "to": "tank_hot_1", "carrier": "heat" },
-    { "from": "tank_hot_1", "to": "chiller_1", "carrier": "heat" },
-    { "from": "chiller_1", "to": "tank_cold_1", "carrier": "cold" }
+  "pipes": [
+    {
+      "id": "pipe_12",
+      "from": "site1.out",
+      "to": "site2.in",
+      "carrier": "heat",
+      "kind": "physical",
+      "expected_loss_pct": 5.0
+    },
+    {
+      "id": "pipe_13",
+      "from": "site1.out",
+      "to": "site3.in",
+      "carrier": "heat",
+      "kind": "virtual",
+      "expected_loss_pct": 5.0
+    }
   ]
 }

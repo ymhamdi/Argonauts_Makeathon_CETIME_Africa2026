@@ -15,6 +15,11 @@ security/keys/<kid>.seq (like NVS on the real board), so restarts are not replay
   wrongkey     signed with a random key
   foreign      signs telemetry for a machine owned by another device (NATS denies the
                publish; if it gets through, the gateway rejects it)
+  lie-source   signs one packet with the WRONG source ("simulated" from a real node,
+               "measured" from the twin): the gateway rejects it (source_mismatch)
+
+For the coordinated 3-node simulation (shared physics, pipe meters, twin) use
+security/tools/sim_nodes.py.
 """
 from __future__ import annotations
 
@@ -35,7 +40,7 @@ sys.path.insert(0, str(SEC))
 from argosec.envelope import make_body, sign_envelope  # noqa: E402
 from argosec.envfile import load_env, repo_path  # noqa: E402
 from argosec.keys import DEFAULT_KEYS_DIR, load_signing_key  # noqa: E402
-from argosec.siteconfig import device_machines, load_site  # noqa: E402
+from argosec.siteconfig import device_machines, iter_machines, load_site  # noqa: E402
 
 
 class SeqStore:
@@ -92,7 +97,7 @@ def main(argv=None) -> int:
     ap.add_argument("--interval", type=float, default=5.0)
     ap.add_argument("--count", type=int, default=0, help="ticks to send (0 = forever)")
     ap.add_argument("--no-heartbeat", action="store_true", help="stop heartbeats (test offline detection)")
-    ap.add_argument("--attack", choices=["badsig", "replay", "wrongkey", "foreign"])
+    ap.add_argument("--attack", choices=["badsig", "replay", "wrongkey", "foreign", "lie-source"])
     ap.add_argument("--keys-dir", type=Path, default=DEFAULT_KEYS_DIR)
     a = ap.parse_args(argv)
 
@@ -102,7 +107,9 @@ def main(argv=None) -> int:
     if not machines:
         print(f"{a.kid} owns no machine in {a.site}", file=sys.stderr)
         return 1
-    by_id = {m["id"]: m for m in site["machines"]}
+    by_id = {m["id"]: m for _, m in iter_machines(site)}
+    site_of = {m["id"]: s["id"] for s, m in iter_machines(site)}
+    source_of = {m["id"]: s["source"] for s, m in iter_machines(site)}
     sk = load_signing_key(a.kid, a.keys_dir)
     seq = SeqStore(Path(a.keys_dir) / f"{a.kid}.seq")
     password = env.get("NATS_PASS_" + a.kid.upper().replace("-", "_"))
@@ -116,7 +123,7 @@ def main(argv=None) -> int:
     cli.tls_set(ca_certs=str(repo_path(a.ca)), tls_version=ssl.PROTOCOL_TLS_CLIENT)
     cli.connect(a.host, a.port, keepalive=30)
     cli.loop_start()
-    topic = lambda m, kind: f"argonauts/{site['site']}/{m}/{kind}"  # noqa: E731
+    topic = lambda m, kind: f"argonauts/{site_of[m]}/{m}/{kind}"  # noqa: E731
 
     def send(t: str, payload: bytes, qos=1):
         info = cli.publish(t, payload, qos=qos)
@@ -130,11 +137,12 @@ def main(argv=None) -> int:
             now_ms = int(time.time() * 1000)
             for m in machines:
                 vals = simulate(by_id[m], now_ms / 1000)
-                env_bytes = sign_envelope(make_body(a.kid, m, seq.next(), now_ms, vals), a.kid, sk)
+                src = source_of[m]
+                env_bytes = sign_envelope(make_body(a.kid, m, seq.next(), now_ms, vals, src), a.kid, sk)
                 send(topic(m, "telemetry"), env_bytes)
                 if not a.no_heartbeat:
                     send(topic(m, "heartbeat"),
-                         sign_envelope(make_body(a.kid, m, seq.next(), now_ms, {}), a.kid, sk), qos=0)
+                         sign_envelope(make_body(a.kid, m, seq.next(), now_ms, {}, src), a.kid, sk), qos=0)
                 if a.attack == "badsig":
                     e = json.loads(env_bytes)
                     e["body"] = e["body"].replace('"values":{', '"values":{"injected":1,', 1)
@@ -144,12 +152,17 @@ def main(argv=None) -> int:
                 elif a.attack == "wrongkey":
                     rogue = SigningKey.generate()
                     send(topic(m, "telemetry"),
-                         sign_envelope(make_body(a.kid, m, seq.next(), now_ms, vals), a.kid, rogue))
+                         sign_envelope(make_body(a.kid, m, seq.next(), now_ms, vals, src), a.kid, rogue))
+                elif a.attack == "lie-source":
+                    lie = "simulated" if src == "measured" else "measured"
+                    send(topic(m, "telemetry"),
+                         sign_envelope(make_body(a.kid, m, seq.next(), now_ms, vals, lie), a.kid, sk))
                 last_env = env_bytes
             if a.attack == "foreign":
-                other = next(x["id"] for x in site["machines"] if x["id"] not in owned)
+                other = next(mid for mid in by_id if mid not in owned)
                 send(topic(other, "telemetry"),
-                     sign_envelope(make_body(a.kid, other, seq.next(), now_ms, {"x": 1}), a.kid, sk))
+                     sign_envelope(make_body(a.kid, other, seq.next(), now_ms, {"x": 1}, source_of[other]),
+                                   a.kid, sk))
             tick += 1
             print(f"tick {tick}: seq={seq.seq}", flush=True)
             if a.count == 0 or tick < a.count:

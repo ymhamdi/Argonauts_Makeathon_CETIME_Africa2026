@@ -3,10 +3,12 @@
  *
  * Produces exactly the format in contract/README.md:
  *   {"v":1,"kid":"esp32-01","body":"<escaped JSON body>","sig":"<base64 Ed25519(body)>"}
- * body = {"device":"<kid>","machine":"<machine>","seq":<n>,"ts":<unix ms>,"values":<values_json>}
+ * body = {"device":"<kid>","machine":"<machine>","seq":<n>,"ts":<unix ms>,"source":"<source>","values":<values_json>}
  *
- * The private seed and kid are read from NVS namespace "argonauts" (keys "seed", "kid"),
- * provisioned with security/keytool.py nvs <kid>.  The sequence counter is persisted in
+ * The private seed, kid and source ("measured" for a real node, "simulated" for the
+ * digital twin) are read from NVS namespace "argonauts" (keys "seed", "kid", "source"),
+ * provisioned with security/keytool.py nvs <kid>. The source is fixed per board, so the
+ * twin can never sign "measured" data by mistake.  The sequence counter is persisted in
  * the same namespace ("seq_resv") in blocks, so it never goes backwards after a reboot.
  */
 #pragma once
@@ -27,6 +29,7 @@ extern "C" {
 
 #define ARGONAUTS_KID_MAX      32
 #define ARGONAUTS_MACHINE_MAX  32
+#define ARGONAUTS_SOURCE_MAX   16
 #define ARGONAUTS_BODY_MAX     1024
 /* worst case: every body char escaped as \u00XX (6x) + base64 sig + overhead */
 #define ARGONAUTS_ENVELOPE_MAX (ARGONAUTS_BODY_MAX * 2 + 256)
@@ -48,8 +51,16 @@ esp_err_t argonauts_sign_init(void);
 esp_err_t sign_packet(const char *machine, int64_t ts_ms, const char *values_json,
                       char *out, size_t out_len, uint64_t *seq_out);
 
-/* The kid loaded from NVS (valid after argonauts_sign_init). */
+/* The kid / source loaded from NVS (valid after argonauts_sign_init). */
 const char *argonauts_sign_kid(void);
+const char *argonauts_sign_source(void);
+
+/* Deterministic core used by sign_packet(), exposed for the C <-> Python test vectors:
+ * builds the body from the arguments and signs it with the 64-byte libsodium secret key
+ * `sk` (crypto_sign_seed_keypair). No NVS, no counter, no lock. */
+esp_err_t argonauts_build_envelope(const unsigned char sk[64], const char *kid, const char *machine,
+                                   uint64_t seq, int64_t ts_ms, const char *source,
+                                   const char *values_json, char *out, size_t out_len);
 
 #ifdef __cplusplus
 }

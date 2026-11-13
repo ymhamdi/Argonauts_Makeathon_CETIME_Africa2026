@@ -19,7 +19,8 @@ SITE = load_site(CONTRACT_DIR / "site.example.json")
 
 @pytest.fixture
 def anchored_db(settings, devices):
-    """Two anchored 1-minute batches + one still pending."""
+    """Per site (site1, site2): two anchored 1-minute batches + one still pending.
+    The twin (site3) sends too: its readings must never disturb the real roots."""
     anchor = FakeAnchor()
     gw = Gateway(settings, anchor, FakeGraph(), now=T0)
     for p in range(3):
@@ -27,7 +28,8 @@ def anchored_db(settings, devices):
         for i in range(0, 60, 5):
             t = start + i
             for kid, m, v in (("esp32-01", "heater_1", {"T_out": 55.0 + i / 10, "P_el": 300.0}),
-                              ("esp32-02", "chiller_1", {"T_cold_out": 12.0, "P_el": 60.0})):
+                              ("esp32-02", "chiller_1", {"T_cold_out": 12.0, "P_el": 60.0}),
+                              ("esp32-03", "twin_heater_1", {"T_out": 55.0, "P_el": 300.0})):
                 gw.on_message(tsubj(m), devices.env(kid, m, t, v), now=t)
         gw.tick(start + 66)
         if p < 2:
@@ -45,14 +47,18 @@ def test_untouched(anchored_db):
     db, anchor, ring = anchored_db
     rep = run(db, anchor, ring, machine="heater_1")
     assert rep.verdict == "UNTOUCHED"
-    assert [r.pending for r in rep.results] == [False, False, True]
+    assert [(r.batch_id.split(":")[0], r.pending) for r in rep.results] == \
+        [("site1", False), ("site1", False), ("site1", True)]
     assert all(r.proof_ok for r in rep.anchored)
+    full = run(db, anchor, ring)
+    assert full.verdict == "UNTOUCHED" and len(full.anchored) == 4  # 2 sites x 2 periods
 
 
 def test_time_range(anchored_db):
     db, anchor, ring = anchored_db
     rep = run(db, anchor, ring, t_from=int(T0) + 60, t_to=int(T0) + 120)
-    assert [r.start for r in rep.results] == [int(T0) + 60]
+    assert [(r.start, r.batch_id) for r in rep.results] == [(int(T0) + 60, f"site1:{int(T0) + 60}"),
+                                                             (int(T0) + 60, f"site2:{int(T0) + 60}")]
 
 
 def _tamper(db, tmp_path, sql, params=()):
@@ -90,6 +96,27 @@ def test_moved_reading_detected(anchored_db, tmp_path):
     copy = _tamper(db, tmp_path, "UPDATE readings SET period_start = period_start + 60 "
                                  "WHERE id = (SELECT MIN(id) FROM readings)")
     assert run(copy, anchor, ring).verdict == "TAMPERED"
+
+
+def test_simulated_reading_slipped_into_real_data_detected(anchored_db, tmp_path, devices):
+    """Insider with the site1 key signs a SIMULATED reading for heater_1 and inserts it
+    into an anchored real period: the verifier refuses it (and the root breaks too)."""
+    db, anchor, ring = anchored_db
+    raw = json.loads(devices.env("esp32-01", "heater_1", T0 + 30, {"T_out": 99.0, "P_el": 900.0},
+                                 seq=9999, source="simulated"))
+    copy = _tamper(db, tmp_path, "INSERT INTO readings(kid,site,machine,source,seq,ts,rx_ts,period_start,body,sig) "
+                   "VALUES('esp32-01','site1','heater_1','simulated',9999,?,?,?,?,?)",
+                   (int((T0 + 30) * 1000), int((T0 + 30) * 1000), int(T0), raw["body"], raw["sig"]))
+    rep = run(copy, anchor, ring)
+    assert rep.verdict == "TAMPERED"
+    text = "\n".join(w for r in rep.results for w in r.reasons)
+    assert "source 'simulated' found among real data" in text
+
+
+def test_twin_readings_do_not_affect_real_roots(anchored_db, tmp_path):
+    db, anchor, ring = anchored_db
+    copy = _tamper(db, tmp_path, "DELETE FROM readings WHERE source='simulated'")
+    assert run(copy, anchor, ring).verdict == "UNTOUCHED"
 
 
 def test_redirected_hedera_pointer_detected(anchored_db, tmp_path):

@@ -98,3 +98,52 @@ def test_heartbeat_not_stored_but_consumes_seq(ing, devices):
     assert acc.kind == "heartbeat"
     assert ing.store.db.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == 0
     assert reason(ing, tsubj("heater_1", "heartbeat"), hb) == "replay"
+
+
+# ---------------------------------------------------------------- multi-site / source
+def test_rows_carry_site_and_source(ing, devices):
+    ing.handle(tsubj("chiller_1"), devices.env("esp32-02", "chiller_1", T0, {"P_el": 60.0}), int(T0 * 1000))
+    ing.handle(tsubj("twin_heater_1"), devices.env("esp32-03", "twin_heater_1", T0, {"T_out": 55.0}), int(T0 * 1000))
+    rows = [(r["site"], r["machine"], r["source"]) for r in ing.store.db.execute("SELECT * FROM readings")]
+    assert rows == [("site2", "chiller_1", "measured"), ("site3", "twin_heater_1", "simulated")]
+
+
+def test_twin_claiming_measured_is_rejected(ing, devices):
+    raw = devices.env("esp32-03", "twin_heater_1", T0, {"T_out": 55.0}, source="measured")
+    assert reason(ing, tsubj("twin_heater_1"), raw) == "source_mismatch"
+    assert ing.store.db.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == 0
+
+
+def test_real_node_sending_simulated_is_rejected(ing, devices):
+    raw = devices.env("esp32-01", "heater_1", T0, {"T_out": 55.0}, source="simulated")
+    assert reason(ing, tsubj("heater_1"), raw) == "source_mismatch"
+
+
+def test_wrong_kid_for_machine_across_sites(ing, devices):
+    # twin key signing a real machine, real key signing the twin, real key signing the other site
+    assert reason(ing, tsubj("heater_1"), devices.env("esp32-03", "heater_1", T0, {"T_out": 1})) \
+        == "machine_not_allowed"
+    assert reason(ing, tsubj("twin_heater_1"), devices.env("esp32-01", "twin_heater_1", T0, {"T_out": 1})) \
+        == "machine_not_allowed"
+    assert reason(ing, tsubj("meter_in_2"), devices.env("esp32-01", "meter_in_2", T0, {"flow": 1})) \
+        == "machine_not_allowed"
+
+
+def test_machine_published_under_another_site_is_rejected(ing, devices):
+    raw = devices.env("esp32-01", "heater_1", T0, {"T_out": 1})
+    assert reason(ing, tsubj("heater_1", site="site2"), raw) == "subject_mismatch"
+    assert reason(ing, "argonauts.site9.heater_1.telemetry", raw) == "subject_mismatch"
+
+
+def test_replay_rejected_for_the_twin_too(ing, devices):
+    raw = devices.env("esp32-03", "meter_in_3", T0, {"flow": 1.2, "T_supply": 54.0, "T_return": 45.0})
+    ing.handle(tsubj("meter_in_3"), raw, int(T0 * 1000))
+    assert reason(ing, tsubj("meter_in_3"), raw) == "replay"
+
+
+def test_body_without_source_is_malformed(ing, devices):
+    import json as _json
+    from argosec.envelope import sign_envelope
+    body = _json.dumps({"device": "esp32-01", "machine": "heater_1", "seq": 99, "ts": int(T0 * 1000),
+                        "values": {}}, separators=(",", ":"))
+    assert reason(ing, tsubj("heater_1"), sign_envelope(body, "esp32-01", devices.keys["esp32-01"])) == "malformed"

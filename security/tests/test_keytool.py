@@ -31,13 +31,19 @@ def test_gen_refuses_overwrite_without_rotate(tmp_path):
     assert (tmp_path / "devices.json").read_text() != before
 
 
-def test_nvs_csv(tmp_path):
-    run(tmp_path, "gen", "esp32-02")
-    assert run(tmp_path, "nvs", "esp32-02") == 0
-    lines = (tmp_path / "keys" / "esp32-02.nvs.csv").read_text().splitlines()
-    assert lines[1] == "argonauts,namespace,,"
-    assert lines[2] == "kid,data,string,esp32-02"
-    assert lines[3].startswith("seed,data,hex2bin,") and len(lines[3].split(",")[3]) == 64
+def test_nvs_csv_carries_the_site_source(tmp_path):
+    from argosec.siteconfig import CONTRACT_DIR
+    site = str(CONTRACT_DIR / "site.example.json")
+    for kid, source in (("esp32-02", "measured"), ("esp32-03", "simulated")):
+        run(tmp_path, "gen", kid)
+        assert run(tmp_path, "nvs", kid, "--site", site) == 0
+        lines = (tmp_path / "keys" / f"{kid}.nvs.csv").read_text().splitlines()
+        assert lines[1] == "argonauts,namespace,,"
+        assert lines[2] == f"kid,data,string,{kid}"
+        assert lines[3] == f"source,data,string,{source}"
+        assert lines[4].startswith("seed,data,hex2bin,") and len(lines[4].split(",")[3]) == 64
+    run(tmp_path, "gen", "esp32-09")
+    assert run(tmp_path, "nvs", "esp32-09", "--site", site) == 1  # not bound to any machine
 
 
 def test_revoke(tmp_path):

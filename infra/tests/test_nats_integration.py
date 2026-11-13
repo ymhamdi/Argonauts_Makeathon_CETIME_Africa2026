@@ -159,3 +159,23 @@ def test_controller_setpoint_reaches_device(server, env):
     time.sleep(1)
     c.loop_stop(); c.disconnect()
     assert received == [("argonauts/site1/heater_1/setpoint", b'{"T_set":50}')]
+
+
+def test_twin_device_cannot_publish_for_real_sites(server, env):
+    async def run():
+        gw = await nconnect(env, "gateway")
+        got = []
+        for s in ("site1", "site2", "site3"):  # the gateway may only subscribe per site
+            g, _ = await collect(gw, f"argonauts.{s}.*.telemetry")
+            got.append(g)
+        c, rc = mqtt_client(env, "esp32-03")
+        assert rc == 0
+        c.publish("argonauts/site3/twin_heater_1/telemetry", b"twin", qos=1).wait_for_publish(5)
+        c.publish("argonauts/site1/heater_1/telemetry", b"fake-real", qos=0)    # real site: denied
+        c.publish("argonauts/site2/meter_in_2/telemetry", b"fake-meter", qos=0)  # real meter: denied
+        await asyncio.sleep(1.5)
+        c.loop_stop(); c.disconnect()
+        await gw.close()
+        return [m for g in got for m in g]
+    got = asyncio.run(run())
+    assert [(m.subject, m.data) for m in got] == [("argonauts.site3.twin_heater_1.telemetry", b"twin")]

@@ -4,14 +4,18 @@ Subscribes to every device's telemetry and heartbeats on NATS. For each message 
 verifies, stores, aggregates and anchors:
 
 ```
- envelope ─► subject ok? ─► Ed25519 sig ok? ─► kid == body.device? ─► kid owns machine (site.json)?
-          ─► |ts−now| ≤ 5 min? ─► period still open? ─► seq not replayed (64-wide window)? ─► SQLite
-                                   any "no" ─► dropped + argonauts.site1.security.reject
- every period (15 min, 1 min with --dev) ─► one record per machine ─► Merkle tree ─► root
-          ─► outbox ─► Hedera topic (fingerprint only) + Neo4j (records + proof chain)
-          ─► argonauts.site1.<machine>.record, argonauts.site1.proof.status
- 15 s without a verified heartbeat ─► argonauts.site1.<machine>.status {"online": false}
+ envelope ─► subject ok (known site, machine of that site)? ─► Ed25519 sig ok? ─► kid == body.device?
+          ─► kid owns machine (site.json)? ─► body.source == site source? ─► |ts−now| ≤ 5 min?
+          ─► period still open? ─► seq not replayed (64-wide window)? ─► SQLite
+                                   any "no" ─► dropped + argonauts.<site>.security.reject
+ every period (15 min, 1 min with --dev), per MEASURED site ─► one record per machine ─► Merkle tree
+          ─► root ─► outbox ─► Hedera topic (fingerprint only) + Neo4j (records + proof chain)
+          ─► argonauts.<site>.<machine>.record, argonauts.<site>.proof.status
+ 15 s without a verified heartbeat ─► argonauts.<site>.<machine>.status {"online": false}
 ```
+
+Twin (site3, `source: simulated`) readings are verified and stored but never enter a
+record or batch.
 
 ## Run
 

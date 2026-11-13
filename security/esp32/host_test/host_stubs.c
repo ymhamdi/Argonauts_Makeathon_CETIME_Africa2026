@@ -1,5 +1,5 @@
 /* Host-test implementations of the ESP-IDF stubs.  NVS file format (text):
- *   kid=<kid>\nseed=<64 hex chars>\nseq_resv=<u64>\n
+ *   kid=<kid>\nsource=<measured|simulated>\nseed=<64 hex chars>\nseq_resv=<u64>\n
  */
 #include <inttypes.h>
 #include <stdio.h>
@@ -10,6 +10,7 @@
 #include "nvs.h"
 
 static char g_kid[64];
+static char g_source[32];
 static unsigned char g_seed[32];
 static int g_have_seed;
 static uint64_t g_resv;
@@ -42,11 +43,13 @@ esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h)
     FILE *f = fopen(path(), "r");
     if (!f) return ESP_ERR_NVS_NOT_FOUND;
     char line[256];
-    g_kid[0] = 0; g_have_seed = 0; g_have_resv = 0;
+    g_kid[0] = 0; g_source[0] = 0; g_have_seed = 0; g_have_resv = 0;
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = 0;
         if (!strncmp(line, "kid=", 4)) {
             snprintf(g_kid, sizeof(g_kid), "%s", line + 4);
+        } else if (!strncmp(line, "source=", 7)) {
+            snprintf(g_source, sizeof(g_source), "%s", line + 7);
         } else if (!strncmp(line, "seed=", 5) && strlen(line + 5) == 64) {
             for (int i = 0; i < 32; i++)
                 g_seed[i] = (unsigned char)(hexval(line[5 + 2 * i]) << 4 | hexval(line[6 + 2 * i]));
@@ -66,10 +69,11 @@ void nvs_close(nvs_handle_t h) { (void)h; }
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len)
 {
     (void)h;
-    if (strcmp(key, "kid") || !g_kid[0]) return ESP_ERR_NVS_NOT_FOUND;
-    if (strlen(g_kid) + 1 > *len) return ESP_ERR_INVALID_SIZE;
-    strcpy(out, g_kid);
-    *len = strlen(g_kid) + 1;
+    const char *v = !strcmp(key, "kid") ? g_kid : !strcmp(key, "source") ? g_source : NULL;
+    if (!v || !v[0]) return ESP_ERR_NVS_NOT_FOUND;
+    if (strlen(v) + 1 > *len) return ESP_ERR_INVALID_SIZE;
+    strcpy(out, v);
+    *len = strlen(v) + 1;
     return ESP_OK;
 }
 
@@ -105,7 +109,7 @@ esp_err_t nvs_commit(nvs_handle_t h)
     (void)h;
     FILE *f = fopen(path(), "w");
     if (!f) return ESP_FAIL;
-    fprintf(f, "kid=%s\nseed=", g_kid);
+    fprintf(f, "kid=%s\nsource=%s\nseed=", g_kid, g_source);
     for (int i = 0; i < 32; i++) fprintf(f, "%02x", g_seed[i]);
     fprintf(f, "\nseq_resv=%" PRIu64 "\n", g_resv);
     fclose(f);

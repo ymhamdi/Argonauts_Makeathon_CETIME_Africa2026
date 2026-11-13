@@ -27,7 +27,7 @@ def run(nvs, machine="heater_1", n=3):
 def test_c_envelopes_verify_and_seq_survives_reboot(tmp_path):
     sk = SigningKey.generate()
     nvs = tmp_path / "nvs.txt"
-    nvs.write_text(f"kid=esp32-07\nseed={bytes(sk).hex()}\n")
+    nvs.write_text(f"kid=esp32-07\nsource=measured\nseed={bytes(sk).hex()}\n")
     ring = Keyring({"esp32-07": sk.verify_key})
 
     first = [verify_envelope(e, ring) for e in run(nvs, n=3)]
@@ -41,6 +41,17 @@ def test_c_envelopes_verify_and_seq_survives_reboot(tmp_path):
     assert first[0].values == {"T_out": 54.2, "P_el": 301.5}
     assert first[-1].values['we"ird\\'] == 0.001
     assert first[0].ts == 1763028000123
+    assert all(v.source == "measured" for v in first + second)
+
+
+def test_c_refuses_missing_or_bad_source(tmp_path):
+    sk = SigningKey.generate()
+    for line in ("", "source=imagined\n"):
+        nvs = tmp_path / "nvs.txt"
+        nvs.write_text(f"kid=esp32-07\n{line}seed={bytes(sk).hex()}\n")
+        env = dict(os.environ, ARGO_NVS=str(nvs))
+        p = subprocess.run([BIN, "heater_1", "1"], env=env, capture_output=True, text=True, timeout=30)
+        assert p.returncode != 0 and p.stdout == ""
 
 
 def test_c_rejects_unprovisioned(tmp_path):

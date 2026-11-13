@@ -1,5 +1,6 @@
 """Local SQLite store: raw readings (with signatures), anti-replay state, records,
-batches, configs and the outbox. One Store per thread (WAL mode)."""
+batches, settlements, configs, the key registry and the outbox. One Store per thread
+(WAL mode)."""
 from __future__ import annotations
 
 import json
@@ -15,7 +16,9 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS readings (
     id           INTEGER PRIMARY KEY,
     kid          TEXT    NOT NULL,
+    site         TEXT    NOT NULL,
     machine      TEXT    NOT NULL,
+    source       TEXT    NOT NULL,       -- measured | simulated (from the signed body)
     seq          INTEGER NOT NULL,
     ts           INTEGER NOT NULL,       -- ms, signed
     rx_ts        INTEGER NOT NULL,       -- ms, gateway clock
@@ -24,7 +27,7 @@ CREATE TABLE IF NOT EXISTS readings (
     sig          TEXT    NOT NULL,       -- base64
     UNIQUE (kid, seq)
 );
-CREATE INDEX IF NOT EXISTS readings_period ON readings (period_start, machine);
+CREATE INDEX IF NOT EXISTS readings_period ON readings (period_start, site, machine);
 
 -- RFC 4303-style anti-replay window per device
 CREATE TABLE IF NOT EXISTS device_seq (
@@ -46,7 +49,7 @@ CREATE TABLE IF NOT EXISTS records (
 CREATE TABLE IF NOT EXISTS batches (
     batch_id      TEXT PRIMARY KEY,
     site          TEXT    NOT NULL,
-    period_start  INTEGER NOT NULL UNIQUE,
+    period_start  INTEGER NOT NULL,
     period_end    INTEGER NOT NULL,
     root          TEXT    NOT NULL,
     prev_batch_id TEXT,
@@ -58,7 +61,39 @@ CREATE TABLE IF NOT EXISTS batches (
     hedera_seq    INTEGER,
     hedera_tx     TEXT,
     attempts      INTEGER NOT NULL DEFAULT 0,
-    created       INTEGER NOT NULL
+    created       INTEGER NOT NULL,
+    UNIQUE (site, period_start)
+);
+
+-- one row per pipe and period: settlement (real) or settlement_sim (twin / virtual pipe)
+CREATE TABLE IF NOT EXISTS settlements (
+    id           TEXT PRIMARY KEY,       -- <pipe>:<period_start>
+    type         TEXT    NOT NULL,       -- settlement | settlement_sim
+    pipe         TEXT    NOT NULL,
+    from_site    TEXT    NOT NULL,
+    to_site      TEXT    NOT NULL,
+    period_start INTEGER NOT NULL,
+    record       TEXT    NOT NULL,       -- canonical JSON
+    sha256       TEXT    NOT NULL,       -- of record
+    status       TEXT    NOT NULL,       -- ok | mismatch
+    state        TEXT    NOT NULL,       -- pending | retrying | anchored | flagged (mismatch: never anchored)
+    hedera_topic TEXT,
+    hedera_seq   INTEGER,
+    hedera_tx    TEXT,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    created      INTEGER NOT NULL
+);
+
+-- key registry entries (kid, pubkey, site, machines, date) anchored on Hedera as type "config"
+CREATE TABLE IF NOT EXISTS key_registry (
+    hash         TEXT PRIMARY KEY,       -- sha256 of the canonical entry
+    kid          TEXT    NOT NULL,
+    entry        TEXT    NOT NULL,       -- canonical JSON (= the Hedera message)
+    state        TEXT    NOT NULL,       -- pending | anchored
+    hedera_topic TEXT,
+    hedera_seq   INTEGER,
+    hedera_tx    TEXT,
+    created      INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS configs (
@@ -89,6 +124,11 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 REPLAY_WINDOW = 64
+SCHEMA_VERSION = "2"
+
+
+class SchemaError(RuntimeError):
+    pass
 
 
 class Store:
@@ -98,7 +138,13 @@ class Store:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(readings)")}
+        if cols and "site" not in cols:
+            self.db.close()
+            raise SchemaError(f"{path} was written by the single-site gateway (schema v1). "
+                              "Move it away and restart (a new DB is created).")
         self.db.executescript(SCHEMA)
+        self.set_meta("schema_version", SCHEMA_VERSION)
 
     def close(self) -> None:
         self.db.close()
@@ -137,14 +183,25 @@ class Store:
         return True
 
     # ---------------------------------------------------------------- readings
-    def insert_reading(self, *, kid, machine, seq, ts, rx_ts, period_start, body, sig) -> None:
+    def insert_reading(self, *, kid, site, machine, source, seq, ts, rx_ts, period_start, body, sig) -> None:
         self.db.execute(
-            "INSERT INTO readings(kid,machine,seq,ts,rx_ts,period_start,body,sig) VALUES(?,?,?,?,?,?,?,?)",
-            (kid, machine, seq, ts, rx_ts, period_start, body, sig))
+            "INSERT INTO readings(kid,site,machine,source,seq,ts,rx_ts,period_start,body,sig) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (kid, site, machine, source, seq, ts, rx_ts, period_start, body, sig))
 
-    def readings_for_period(self, period_start: int) -> list[sqlite3.Row]:
-        return self.db.execute(
-            "SELECT * FROM readings WHERE period_start=? ORDER BY machine, seq", (period_start,)).fetchall()
+    def readings_for_period(self, period_start: int, site: str | None = None,
+                            source: str | None = None, machine: str | None = None) -> list[sqlite3.Row]:
+        q, args = "SELECT * FROM readings WHERE period_start=?", [period_start]
+        for col, val in (("site", site), ("source", source), ("machine", machine)):
+            if val is not None:
+                q += f" AND {col}=?"
+                args.append(val)
+        return self.db.execute(q + " ORDER BY machine, seq", args).fetchall()
+
+    def sites_with_readings(self, period_start: int, source: str = "measured") -> list[str]:
+        rows = self.db.execute("SELECT DISTINCT site FROM readings WHERE period_start=? AND source=? "
+                               "ORDER BY site", (period_start, source)).fetchall()
+        return [r[0] for r in rows]
 
     def periods_to_close(self, after: int, until: int) -> list[int]:
         rows = self.db.execute(
@@ -153,8 +210,9 @@ class Store:
         return [r[0] for r in rows]
 
     # ---------------------------------------------------------------- batches / records
-    def last_batch(self) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM batches ORDER BY period_start DESC LIMIT 1").fetchone()
+    def last_batch(self, site: str) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM batches WHERE site=? ORDER BY period_start DESC LIMIT 1",
+                               (site,)).fetchone()
 
     def insert_batch(self, row: dict[str, Any], records: Iterable[dict[str, Any]]) -> None:
         cols = ",".join(row)
@@ -172,6 +230,33 @@ class Store:
     def update_batch(self, batch_id: str, **fields) -> None:
         sets = ",".join(f"{k}=?" for k in fields)
         self.db.execute(f"UPDATE batches SET {sets} WHERE batch_id=?", (*fields.values(), batch_id))
+
+    # ---------------------------------------------------------------- settlements
+    def insert_settlement(self, row: dict[str, Any]) -> None:
+        cols = ",".join(row)
+        self.db.execute(f"INSERT INTO settlements({cols}) VALUES({','.join('?' * len(row))})",
+                        tuple(row.values()))
+
+    def settlement(self, sid: str) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM settlements WHERE id=?", (sid,)).fetchone()
+
+    def update_settlement(self, sid: str, **fields) -> None:
+        sets = ",".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE settlements SET {sets} WHERE id=?", (*fields.values(), sid))
+
+    # ---------------------------------------------------------------- key registry
+    def upsert_key_entry(self, *, hash: str, kid: str, entry: str, now: float) -> bool:
+        """True if this exact entry is new (needs anchoring)."""
+        cur = self.db.execute("INSERT INTO key_registry(hash,kid,entry,state,created) VALUES(?,?,?, 'pending', ?) "
+                              "ON CONFLICT(hash) DO NOTHING", (hash, kid, entry, int(now)))
+        return cur.rowcount == 1
+
+    def key_entry(self, h: str) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM key_registry WHERE hash=?", (h,)).fetchone()
+
+    def update_key_entry(self, h: str, **fields) -> None:
+        sets = ",".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE key_registry SET {sets} WHERE hash=?", (*fields.values(), h))
 
     # ---------------------------------------------------------------- configs
     def upsert_config(self, *, hash, site, path, valid) -> None:

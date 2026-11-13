@@ -19,7 +19,8 @@ from nacl.signing import SigningKey
 from .keys import Keyring
 
 MAX_ENVELOPE_BYTES = 4096
-BODY_FIELDS = ("device", "machine", "seq", "ts", "values")
+BODY_FIELDS = ("device", "machine", "seq", "ts", "source", "values")
+SOURCES = ("measured", "simulated")
 
 
 class EnvelopeError(Exception):
@@ -52,13 +53,20 @@ class Verified:
         return self.body["ts"]
 
     @property
+    def source(self) -> str:
+        return self.body["source"]
+
+    @property
     def values(self) -> dict[str, Any]:
         return self.body["values"]
 
 
-def make_body(device: str, machine: str, seq: int, ts_ms: int, values: dict[str, Any]) -> str:
+def make_body(device: str, machine: str, seq: int, ts_ms: int, values: dict[str, Any],
+              source: str = "measured") -> str:
+    """Body text in the same key order as the ESP32 sign_packet():
+    {"device","machine","seq","ts","source","values"}."""
     return json.dumps(
-        {"device": device, "machine": machine, "seq": seq, "ts": ts_ms, "values": values},
+        {"device": device, "machine": machine, "seq": seq, "ts": ts_ms, "source": source, "values": values},
         separators=(",", ":"),
     )
 
@@ -117,6 +125,8 @@ def verify_envelope(raw: bytes | str, keyring: Keyring) -> Verified:
             and _is_int(b["seq"]) and b["seq"] >= 1 and _is_int(b["ts"])
             and isinstance(b["values"], dict)):
         raise EnvelopeError("malformed", "body field types", kid=kid)
+    if b["source"] not in SOURCES:
+        raise EnvelopeError("malformed", "source must be 'measured' or 'simulated'", kid=kid)
     for k, v in b["values"].items():
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
                               or not math.isfinite(v)):

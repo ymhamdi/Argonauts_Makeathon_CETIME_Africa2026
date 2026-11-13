@@ -23,7 +23,8 @@ def test_valid_site_is_hashed_anchored_and_written(settings, capsys):
     out = capsys.readouterr().out
     h = site_hash(load_site(VALID))
     assert rc == 0 and "VALID" in out and h in out and "topic 0.0.4242" in out
-    assert json.loads(anchor.messages[0]) == {"v": 1, "type": "config", "site": "site1", "sha256": h}
+    assert json.loads(anchor.messages[0]) == {"v": 1, "type": "config", "kind": "site",
+                                              "deployment": "argonauts-makeathon", "sha256": h}
     assert graph.configs[h]["hedera_tx"] and graph.sites == 1
 
 
@@ -32,6 +33,12 @@ def test_invalid_site_fails_and_anchors_nothing(settings, capsys):
     out = capsys.readouterr().out
     assert rc == 1 and "INVALID" in out and "chiller_1" in out and ">= 75" in out
     assert anchor.calls == 0 and graph.configs == {}
+
+
+def test_invalid_pipe_fails(settings, capsys):
+    rc, anchor, _ = run(settings, str(CONTRACT_DIR / "site.invalid-pipe.example.json"))
+    out = capsys.readouterr().out
+    assert rc == 1 and "pipe_13" in out and "carrier mismatch" in out and anchor.calls == 0
 
 
 def test_hedera_down_queues_for_gateway(settings, capsys):
