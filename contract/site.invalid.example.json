@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "site": "site1",
+  "description": "INVALID on purpose (config-check demo): chiller_1 needs T_in_min = 75 degC but tank_hot_1 only delivers 55 degC.",
+  "carriers": ["heat", "cold", "elec"],
+  "machines": [
+    {
+      "id": "heater_1",
+      "type": "electric_heater",
+      "device": "esp32-01",
+      "params": { "P_nominal_w": 300, "T_max": 60 },
+      "inputs": [{ "carrier": "elec" }],
+      "outputs": [{ "carrier": "heat", "T_out": 55 }],
+      "variables": [
+        { "name": "T_out", "unit": "degC" },
+        { "name": "P_el", "unit": "W" }
+      ]
+    },
+    {
+      "id": "tank_hot_1",
+      "type": "storage_tank",
+      "device": "esp32-01",
+      "params": { "volume_l": 2.0, "T_max": 60 },
+      "inputs": [{ "carrier": "heat", "T_in_min": 40 }],
+      "outputs": [{ "carrier": "heat", "T_out": 55 }],
+      "variables": [
+        { "name": "T_top", "unit": "degC" },
+        { "name": "T_bottom", "unit": "degC" }
+      ]
+    },
+    {
+      "id": "pump_1",
+      "type": "circulation_pump",
+      "device": "esp32-01",
+      "params": { "flow_max_lpm": 2.0, "P_nominal_w": 6 },
+      "inputs": [{ "carrier": "elec" }],
+      "outputs": [],
+      "variables": [
+        { "name": "flow", "unit": "L/min" },
+        { "name": "P_el", "unit": "W" }
+      ]
+    },
+    {
+      "id": "chiller_1",
+      "type": "peltier_chiller",
+      "emulates": "absorption_chiller",
+      "device": "esp32-02",
+      "params": { "cop_nominal": 0.7, "T_max": 60, "P_nominal_w": 60 },
+      "inputs": [
+        { "carrier": "heat", "T_in_min": 75 },
+        { "carrier": "elec" }
+      ],
+      "outputs": [{ "carrier": "cold", "T_out": 12 }],
+      "variables": [
+        { "name": "T_hot_in", "unit": "degC" },
+        { "name": "T_cold_out", "unit": "degC" },
+        { "name": "P_el", "unit": "W" }
+      ]
+    },
+    {
+      "id": "tank_cold_1",
+      "type": "storage_tank",
+      "device": "esp32-02",
+      "params": { "volume_l": 1.0, "T_min": 5 },
+      "inputs": [{ "carrier": "cold", "T_in_max": 18 }],
+      "outputs": [],
+      "variables": [
+        { "name": "T_top", "unit": "degC" },
+        { "name": "T_bottom", "unit": "degC" }
+      ]
+    }
+  ],
+  "links": [
+    { "from": "heater_1", "to": "tank_hot_1", "carrier": "heat" },
+    { "from": "tank_hot_1", "to": "chiller_1", "carrier": "heat" },
+    { "from": "chiller_1", "to": "tank_cold_1", "carrier": "cold" }
+  ]
+}

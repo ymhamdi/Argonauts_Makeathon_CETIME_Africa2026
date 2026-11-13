@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://argonauts/contract/envelope.schema.json",
+  "title": "ARGONAUTS signed envelope (v1)",
+  "description": "Outer wrapper. `body` is a JSON *string*; the signature covers its exact UTF-8 bytes, so float formatting / key order inside body can never break verification. Parse body only AFTER the signature is verified.",
+  "type": "object",
+  "required": ["v", "kid", "body", "sig"],
+  "additionalProperties": false,
+  "properties": {
+    "v": { "const": 1 },
+    "kid": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "Device key id, e.g. esp32-01. Must equal body.device." },
+    "body": { "type": "string", "maxLength": 2048, "description": "JSON text matching #/$defs/body" },
+    "sig": { "type": "string", "description": "base64 (standard alphabet, padded) Ed25519 signature, 64 bytes, over UTF-8(body)." }
+  },
+  "$defs": {
+    "body": {
+      "type": "object",
+      "required": ["device", "machine", "seq", "ts", "values"],
+      "properties": {
+        "device": { "type": "string" },
+        "machine": { "type": "string", "description": "Must equal the <machine> token of the subject, and site.json must map this machine to `device`." },
+        "seq": { "type": "integer", "minimum": 1, "description": "Strictly increasing per device across ALL its messages (telemetry and heartbeat). Survives reboots (NVS)." },
+        "ts": { "type": "integer", "description": "Unix time in milliseconds (device clock, SNTP-synced)." },
+        "values": {
+          "type": "object",
+          "additionalProperties": { "type": ["number", "null"] },
+          "description": "Variable name -> value, names as declared in site.json. Empty object {} for heartbeats."
+        }
+      }
+    }
+  }
+}

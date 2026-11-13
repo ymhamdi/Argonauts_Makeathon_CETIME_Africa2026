@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://argonauts/contract/site.schema.json",
+  "title": "ARGONAUTS site configuration",
+  "description": "Structural schema. Semantic rules (carrier match, temperature compatibility, unique ids, known devices) are enforced by gateway/argogw/config_check.py.",
+  "type": "object",
+  "required": ["version", "site", "carriers", "machines", "links"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "site": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+    "description": { "type": "string" },
+    "carriers": {
+      "type": "array",
+      "items": { "enum": ["heat", "cold", "elec"] },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "machines": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/machine" }
+    },
+    "links": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/link" }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "carrier": { "enum": ["heat", "cold", "elec"] },
+    "port_in": {
+      "type": "object",
+      "required": ["carrier"],
+      "additionalProperties": false,
+      "properties": {
+        "carrier": { "$ref": "#/$defs/carrier" },
+        "T_in_min": { "type": "number", "description": "degC. Source T_out must be >= this (heat)." },
+        "T_in_max": { "type": "number", "description": "degC. Source T_out must be <= this (cold)." }
+      }
+    },
+    "port_out": {
+      "type": "object",
+      "required": ["carrier"],
+      "additionalProperties": false,
+      "properties": {
+        "carrier": { "$ref": "#/$defs/carrier" },
+        "T_out": { "type": "number", "description": "degC, nominal delivery temperature." }
+      }
+    },
+    "variable": {
+      "type": "object",
+      "required": ["name", "unit"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
+        "unit": { "type": "string", "description": "Variables with unit \"W\" are integrated to kWh in 15-min records." }
+      }
+    },
+    "machine": {
+      "type": "object",
+      "required": ["id", "type", "device", "params", "inputs", "outputs", "variables"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "type": { "type": "string" },
+        "emulates": { "type": "string" },
+        "device": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "kid of the ESP32 allowed to sign this machine's telemetry." },
+        "params": { "type": "object", "additionalProperties": { "type": ["number", "string", "boolean"] } },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/port_in" } },
+        "outputs": { "type": "array", "items": { "$ref": "#/$defs/port_out" } },
+        "variables": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/variable" } }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": ["from", "to", "carrier"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "$ref": "#/$defs/id" },
+        "to": { "$ref": "#/$defs/id" },
+        "carrier": { "$ref": "#/$defs/carrier" }
+      }
+    }
+  }
+}
