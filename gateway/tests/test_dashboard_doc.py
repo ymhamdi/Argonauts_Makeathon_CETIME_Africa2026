@@ -1,0 +1,81 @@
+"""docs/dashboard-api.md must match what the gateway really publishes (same fields)."""
+import json
+import random
+import re
+import sys
+from pathlib import Path
+
+from argogw.service import Gateway
+from gwfakes import FakeAnchor, FakeGraph
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "security" / "tools"))
+import sim_nodes  # noqa: E402
+
+DOC = (ROOT / "docs" / "dashboard-api.md").read_text(encoding="utf-8")
+T0 = 1794600000.0
+
+
+def doc_examples():
+    return [json.loads(b) for b in re.findall(r"```json\n(.*?)\n```", DOC, re.S)]
+
+
+def key_of(d):
+    if "settlement" in d and isinstance(d["settlement"], dict):
+        return "settlement"
+    if "record" in d:
+        return "record"
+    if d.get("kind") in ("batch", "settlement"):
+        return f"proof:{d['kind']}"
+    if d.get("type") in ("settlement_mismatch", "twin_divergence"):
+        return d["type"]
+    if "body" in d:
+        return "envelope"
+    if "online" in d:
+        return "status"
+    if "reason" in d and "subject" in d:
+        return "reject"
+    raise AssertionError(f"unknown example {d}")
+
+
+def published(settings, devices):
+    gw = Gateway(settings, FakeAnchor(), FakeGraph(), now=T0)
+    rng, out = random.Random(5), []
+    gw.outbox_step(T0)
+    for period, (over, offset) in enumerate([(0.0, 0.0), (30.0, 4.0)]):
+        for i in range(0, 60, 5):
+            t = T0 + 60 * period + i
+            vals = sim_nodes.plant_values(t, rng, over, offset)
+            for m, info in gw.machines.items():
+                subj = f"argonauts.{info['site']}.{m}"
+                env = devices.env(info["device"], m, t, vals[m])
+                out.append(json.loads(env))
+                out += [json.loads(p) for _, p in gw.on_message(f"{subj}.telemetry", env, now=t)]
+                out += [json.loads(p) for _, p in gw.on_message(f"{subj}.heartbeat",
+                                                                devices.env(info["device"], m, t), now=t)]
+        out += [json.loads(p) for _, p in gw.tick(T0 + 60 * period + 66)]
+        out += [json.loads(p) for _, p in gw.outbox_step(T0 + 60 * period + 67)]
+    e = devices.env("esp32-01", "heater_1", T0 + 130, {"T_out": 55.0})
+    gw.on_message("argonauts.site1.heater_1.telemetry", e, now=T0 + 130)
+    out += [json.loads(p) for _, p in gw.on_message("argonauts.site1.heater_1.telemetry", e, now=T0 + 130)]
+    return out
+
+
+def test_every_doc_example_has_exactly_the_published_fields(settings, devices):
+    real: dict[str, set] = {}
+    for msg in published(settings, devices):
+        real.setdefault(key_of(msg), set(msg))
+        if key_of(msg) in ("settlement", "record"):
+            inner = msg["settlement" if "settlement" in msg else "record"]
+            real.setdefault(key_of(msg) + ":inner", set(inner))
+    examples = doc_examples()
+    assert len(examples) == 10
+    seen = set()
+    for ex in examples:
+        k = key_of(ex)
+        seen.add(k)
+        assert set(ex) == real[k], k
+        if k in ("settlement", "record"):
+            inner = ex["settlement" if k == "settlement" else "record"]
+            assert set(inner) == real[k + ":inner"], k
+    assert seen == set(k for k in real if ":" not in k or k.startswith("proof:")), seen
