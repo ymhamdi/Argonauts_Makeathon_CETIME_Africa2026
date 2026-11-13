@@ -8,6 +8,8 @@ import logging
 import time
 from typing import Any, Callable
 
+from argosec.settlement import settlement_anchor_message
+
 from .aggregator import anchor_message
 from .anchor import Anchor
 from .graph import Graph
@@ -45,6 +47,23 @@ def proof_status(store: Store, batch_id: str, now: float | None = None) -> dict[
     }
 
 
+def settlement_status(store: Store, sid: str, now: float | None = None) -> dict[str, Any]:
+    now = time.time() if now is None else now
+    s = store.settlement(sid)
+    pending_graph = store.db.execute(
+        "SELECT COUNT(*) FROM outbox WHERE done_at IS NULL AND ref=? AND kind='neo4j_settlement'",
+        (sid,)).fetchone()[0]
+    return {
+        "kind": "settlement", "type": s["type"], "id": sid, "pipe": s["pipe"],
+        "from": s["from_site"], "to": s["to_site"], "status": s["status"],
+        "mismatch": s["status"] == "mismatch", "state": s["state"], "sha256": s["sha256"],
+        "hedera": ({"topic": s["hedera_topic"], "seq": s["hedera_seq"], "tx": s["hedera_tx"]}
+                   if s["hedera_tx"] else None),
+        "neo4j": "pending" if pending_graph else "written",
+        "attempts": s["attempts"], "ts": int(now * 1000),
+    }
+
+
 class OutboxWorker:
     def __init__(self, store: Store, anchor: Anchor | None, graph: Graph | None,
                  site: dict[str, Any], network: str = "testnet"):
@@ -63,6 +82,8 @@ class OutboxWorker:
             "neo4j_config": self._neo4j_config,
             "hedera_key": self._hedera_key,
             "neo4j_key": self._neo4j_key,
+            "hedera_settlement": self._hedera_settlement,
+            "neo4j_settlement": self._neo4j_settlement,
         }
 
     # ------------------------------------------------------------------ loop
@@ -85,10 +106,15 @@ class OutboxWorker:
                 if kind == "hedera_batch":
                     self.store.update_batch(ref, state="retrying", attempts=attempts)
                     changed.append(("batch", ref))
+                elif kind == "hedera_settlement":
+                    self.store.update_settlement(ref, state="retrying", attempts=attempts)
+                    changed.append(("settlement", ref))
                 continue
             self.store.outbox_done(item["id"], now)
             if kind in ("hedera_batch", "neo4j_batch", "neo4j_anchor"):
                 changed.append(("batch", ref))
+            elif kind in ("hedera_settlement", "neo4j_settlement"):
+                changed.append(("settlement", ref))
         return list(dict.fromkeys(changed))
 
     # ------------------------------------------------------------------ handlers
@@ -155,3 +181,19 @@ class OutboxWorker:
         anchor = ({"topic": k["hedera_topic"], "seq": k["hedera_seq"], "tx": k["hedera_tx"],
                    "network": self.network} if k["hedera_tx"] else None)
         self._need_graph().write_key(json.loads(k["entry"]), h, anchor)
+
+    def _hedera_settlement(self, sid: str) -> None:
+        s = self.store.settlement(sid)
+        if s["state"] == "anchored" or s["status"] != "ok":
+            return  # a mismatch is flagged, never anchored as a settlement
+        res = self._need_anchor().submit(settlement_anchor_message(json.loads(s["record"])))
+        with self.store.tx():
+            self.store.update_settlement(sid, state="anchored", hedera_topic=res.topic, hedera_seq=res.seq,
+                                         hedera_tx=res.tx_id, attempts=s["attempts"] + 1)
+            self.store.enqueue("neo4j_settlement", sid, self._now)
+
+    def _neo4j_settlement(self, sid: str) -> None:
+        s = dict(self.store.settlement(sid))
+        s["record"] = json.loads(s["record"])
+        s["network"] = self.network
+        self._need_graph().write_settlement(s)

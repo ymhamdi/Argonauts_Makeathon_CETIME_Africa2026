@@ -1,12 +1,12 @@
 """Close finished periods: one record per machine, one Merkle batch per measured site
-and period (each site has its own `prev` hash chain). Simulated (twin) readings never
-enter a batch."""
+and period (each site has its own `prev` hash chain), then one settlement per pipe.
+Simulated (twin) readings never enter a batch."""
 from __future__ import annotations
 
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from argosec.merkle import merkle_root
@@ -41,13 +41,21 @@ class ClosedBatch:
     leaves: list[str]
 
 
+@dataclass
+class Closed:
+    batches: list[ClosedBatch] = field(default_factory=list)
+    settlements: list[dict[str, Any]] = field(default_factory=list)
+
+
 class Aggregator:
-    def __init__(self, store: Store, dep: dict[str, Any], period_s: int, close_grace_s: float = 10.0):
+    def __init__(self, store: Store, dep: dict[str, Any], period_s: int, close_grace_s: float = 10.0,
+                 settler=None):
         self.store = store
         self.dep = dep
         self.measured = set(measured_sites(dep))
         self.period_s = period_s
         self.grace = close_grace_s
+        self.settler = settler
 
     def due_periods(self, now: float | None = None) -> tuple[list[int], int]:
         """Periods with readings that can close now, and the new last-closed mark."""
@@ -57,12 +65,14 @@ class Aggregator:
         last_closed = int(self.store.get_meta("last_closed_period", "-1"))
         return self.store.periods_to_close(last_closed, until), max(until, last_closed)
 
-    def close_due(self, now: float | None = None) -> list[ClosedBatch]:
+    def close_due(self, now: float | None = None) -> Closed:
         now = time.time() if now is None else now
         periods, until = self.due_periods(now)
-        out = []
+        out = Closed()
         for start in periods:
-            out += self.close_period(start, now)
+            out.batches += self.close_period(start, now)
+            if self.settler is not None:
+                out.settlements += self.settler.close_period(start, now)
         self.mark_closed(until)
         return out
 

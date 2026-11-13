@@ -40,6 +40,8 @@ Exit codes: 0 UNTOUCHED, 2 TAMPERED, 3 nothing anchored yet, 4 Hedera unreachabl
 | Deleting / moving readings | root and record count change → mismatch with Hedera |
 | Posting fake roots to the topic | topic submit key = operator key |
 | Swapping a device public key in `devices.json` | key registry on Hedera + `verify.py --keys` |
+| Over-billing across the pipe (site1 over-claims what it sent, site2 what it received) | two-sided signed metering, `argosec/settlement.py`: mismatch flag instead of a settlement; anchored settlements re-checked by `verify.py` |
+| Twin (simulated) data sold as real | `source` inside the signed body, gateway `source_mismatch`, record/settlement builders refuse simulated rows, twin only settles to `settlement_sim` |
 | Sniffing / MITM on WiFi | TLS (dev CA) on MQTT / NATS / WebSocket |
 | Dashboard compromise | dashboard user is read-only (`deny >`) |
 

@@ -24,7 +24,8 @@ from .config import Settings
 from .graph import Graph, Neo4jGraph
 from .ingest import Ingestor
 from .liveness import Liveness
-from .outbox import OutboxWorker, proof_status
+from .outbox import OutboxWorker, proof_status, settlement_status
+from .settle import Settler
 from .store import Store
 
 log = logging.getLogger("argogw.service")
@@ -62,7 +63,8 @@ class Gateway:
         self.machines = machine_index(self.dep)
         self.store = Store(s.db_path)
         self.ingestor = Ingestor(self.store, self.keyring, self.dep, s.period_s, s.max_skew_s)
-        self.aggregator = Aggregator(self.store, self.dep, s.period_s, s.close_grace_s)
+        self.settler = Settler(self.store, self.dep, s.period_s, s.settlement_margin_pct)
+        self.aggregator = Aggregator(self.store, self.dep, s.period_s, s.close_grace_s, self.settler)
         self.liveness = Liveness(list(self.machines), s.heartbeat_timeout_s, now)
         self.anchor, self.graph = anchor, graph
         self.worker = OutboxWorker(self.store, anchor, graph, self.dep, s.hedera_network)
@@ -125,11 +127,32 @@ class Gateway:
         if now - self._last_status_push >= self.s.status_republish_s:
             self._last_status_push = now
             out += [self._status(m, now) for m in self.liveness.online]
-        for b in self.aggregator.close_due(now):
+        closed = self.aggregator.close_due(now)
+        for b in closed.batches:
             for i, rec in enumerate(b.records):
                 out.append((self.subject(b.site, rec["machine"], "record"),
                             _j({"record": rec, "leaf": b.leaves[i], "batch": b.batch_id, "index": i})))
             out.append(self._proof(b.batch_id, now))
+        for st in closed.settlements:
+            out += self._settlement_pubs(st, now)
+        return out
+
+    def _settlement_pubs(self, st: dict[str, Any], now: float) -> list[Pub]:
+        """Settlement message + proof status (+ mismatch alert) on the right sites."""
+        rec, out = st["rec"], []
+        for site in self.settler.subject_sites(st):
+            out.append((self.subject(site, st["type"]),
+                        _j({"settlement": rec, "sha256": st["sha256"], "state": st["state"]})))
+            out.append((self.subject(site, "proof", "status"), _j(settlement_status(self.store, st["id"], now))))
+            if rec["status"] == "mismatch":
+                out.append((self.subject(site, "alert"), _j({
+                    "type": "settlement_mismatch",
+                    "severity": "critical" if st["type"] == "settlement" else "info",
+                    "settlement": st["id"], "settlement_type": st["type"], "pipe": st["pipe"],
+                    "from": st["from_site"], "to": st["to_site"], "period_start": rec["period_start"],
+                    "e_sent_kwh": rec["e_sent_kwh"], "e_received_kwh": rec["e_received_kwh"],
+                    "loss_pct": rec["loss_pct"], "tolerance_pct": rec["tolerance_pct"],
+                    "reason": rec["reason"], "ts": int(now * 1000)})))
         return out
 
     def outbox_step(self, now: float | None = None) -> list[Pub]:
@@ -140,6 +163,10 @@ class Gateway:
         for kind, ref in changed:
             if kind == "batch":
                 out.append(self._proof(ref, now))
+            elif kind == "settlement":
+                row = self.store.settlement(ref)
+                st = _j(settlement_status(self.store, ref, now))
+                out += [(self.subject(site, "proof", "status"), st) for site in self.settler.subject_sites(row)]
         return out
 
     def _status(self, machine: str, now: float) -> Pub:

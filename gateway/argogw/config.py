@@ -25,6 +25,8 @@ class Settings:
     max_skew_s: float = 300.0
     close_grace_s: float = 10.0       # wait after a period ends before closing it
     status_republish_s: float = 30.0
+    settlement_margin_pct: float = 5.0  # tolerance = pipe expected loss + margin
+    twin_freshness_s: float = 15.0      # twin and measured values compared only if this close in time
     nats_url: str = "tls://localhost:4222"
     nats_ca: Path | None = None
     nats_user: str = "gateway"
@@ -54,6 +56,8 @@ class Settings:
             heartbeat_timeout_s=float(e.get("GATEWAY_HEARTBEAT_TIMEOUT_S", 15)),
             max_skew_s=float(e.get("GATEWAY_MAX_SKEW_S", 300)),
             close_grace_s=float(e.get("GATEWAY_CLOSE_GRACE_S", 10)),
+            settlement_margin_pct=float(e.get("SETTLEMENT_MARGIN_PCT", 5)),
+            twin_freshness_s=float(e.get("TWIN_FRESHNESS_S", 15)),
             nats_url=e.get("NATS_URL", "tls://localhost:4222"),
             nats_ca=repo_path(e["NATS_CA"]) if e.get("NATS_CA") else None,
             nats_user=e.get("NATS_USER_GATEWAY", "gateway"),

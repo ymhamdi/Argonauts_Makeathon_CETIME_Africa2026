@@ -7,6 +7,9 @@
 (:Batch)-[:ANCHORED_IN]->(:HederaTx)<-[:ANCHORED_IN]-(:Config)
 (:Deployment)-[:HAS_CONFIG]->(:Config)
 (:Device {kid, pubkey})-[:SIGNS_FOR]->(:Machine), (:Device)-[:REGISTERED_IN {hash}]->(:HederaTx)
+(:Machine meter)-[:SENT]->(:Settlement {status, mismatch})-[:RECEIVED_BY]->(:Machine meter)
+(:Settlement)-[:ANCHORED_IN]->(:HederaTx)            (status ok only)
+:SimSettlement instead of :Settlement for the digital twin (never mixed)
 """
 from __future__ import annotations
 
@@ -25,7 +28,10 @@ CONSTRAINTS = [
     "CREATE CONSTRAINT hederatx_id IF NOT EXISTS FOR (n:HederaTx) REQUIRE n.tx_id IS UNIQUE",
     "CREATE CONSTRAINT config_hash IF NOT EXISTS FOR (n:Config) REQUIRE n.hash IS UNIQUE",
     "CREATE CONSTRAINT device_kid IF NOT EXISTS FOR (n:Device) REQUIRE n.kid IS UNIQUE",
+    "CREATE CONSTRAINT settlement_id IF NOT EXISTS FOR (n:Settlement) REQUIRE n.id IS UNIQUE",
+    "CREATE CONSTRAINT simsettlement_id IF NOT EXISTS FOR (n:SimSettlement) REQUIRE n.id IS UNIQUE",
 ]
+SETTLEMENT_LABELS = {"settlement": "Settlement", "settlement_sim": "SimSettlement"}
 
 Q_SITE = """
 MERGE (d:Deployment {id: $deployment})
@@ -115,6 +121,25 @@ MERGE (d)-[r:REGISTERED_IN {hash: $hash}]->(t)
 SET r.pubkey = $pubkey
 """
 
+# {label} is a whitelisted constant (SETTLEMENT_LABELS), never user input
+Q_SETTLEMENT = """
+MERGE (s:{label} {{id: $id}})
+SET s += $props
+WITH s
+MATCH (a:Machine {{id: $from_meter}}), (b:Machine {{id: $to_meter}})
+MERGE (a)-[:SENT]->(s)
+MERGE (s)-[:RECEIVED_BY]->(b)
+WITH s, a, b
+MATCH (a)-[p:PIPE {{id: $pipe}}]->(b)
+SET p.last_settlement = $id, p.last_status = $status
+"""
+Q_SETTLEMENT_ANCHOR = """
+MATCH (s:{label} {{id: $id}})
+MERGE (t:HederaTx {{tx_id: $tx_id}})
+SET t.topic = $topic, t.seq = $seq, t.network = $network
+MERGE (s)-[:ANCHORED_IN]->(t)
+"""
+
 
 class Graph(Protocol):
     def write_site(self, site: dict[str, Any]) -> None: ...
@@ -122,6 +147,7 @@ class Graph(Protocol):
     def write_anchor(self, batch_id: str, topic: str, seq: int, tx_id: str, network: str) -> None: ...
     def write_config(self, cfg: dict[str, Any]) -> None: ...
     def write_key(self, entry: dict[str, Any], h: str, anchor: dict[str, Any] | None) -> None: ...
+    def write_settlement(self, s: dict[str, Any]) -> None: ...
 
 
 def record_props(rec: dict[str, Any], leaf: str) -> dict[str, Any]:
@@ -194,3 +220,18 @@ class Neo4jGraph:
         if anchor:
             self._run(Q_KEY_ANCHOR, kid=entry["kid"], hash=h, pubkey=entry["pubkey"], tx_id=anchor["tx"],
                       topic=anchor["topic"], seq=anchor["seq"], network=anchor["network"])
+
+    def write_settlement(self, s: dict[str, Any]) -> None:
+        rec = s["record"]
+        label = SETTLEMENT_LABELS[s["type"]]
+        props = {"type": s["type"], "pipe": s["pipe"], "from_site": s["from_site"], "to_site": s["to_site"],
+                 "period_start": rec["period_start"], "period_end": rec["period_end"],
+                 "e_sent_kwh": rec["e_sent_kwh"], "e_received_kwh": rec["e_received_kwh"],
+                 "loss_pct": rec["loss_pct"], "tolerance_pct": rec["tolerance_pct"], "status": s["status"],
+                 "mismatch": s["status"] == "mismatch", "reason": rec["reason"], "state": s["state"],
+                 "sha256": s["sha256"], "record": json.dumps(rec, sort_keys=True)}
+        self._run(Q_SETTLEMENT.format(label=label), id=s["id"], props=props, pipe=s["pipe"], status=s["status"],
+                  from_meter=rec["sent"]["meter"], to_meter=rec["received"]["meter"])
+        if s.get("hedera_tx"):
+            self._run(Q_SETTLEMENT_ANCHOR.format(label=label), id=s["id"], tx_id=s["hedera_tx"],
+                      topic=s["hedera_topic"], seq=s["hedera_seq"], network=s.get("network", "testnet"))

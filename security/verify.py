@@ -34,7 +34,9 @@ from argosec.envfile import load_env, repo_path  # noqa: E402
 from argosec.keys import Keyring  # noqa: E402
 from argosec.merkle import merkle_proof, merkle_root, verify_proof  # noqa: E402
 from argosec.records import period_start, rebuild_period, record_bytes, record_leaf  # noqa: E402
-from argosec.siteconfig import load_site, machine_index  # noqa: E402
+from argosec.records import NotRealDataError  # noqa: E402
+from argosec.settlement import build_settlement, settlement_hash  # noqa: E402
+from argosec.siteconfig import DEFAULT_MARGIN_PCT, load_site, machine_index, pipes  # noqa: E402
 
 Fetch = Callable[[str, int], dict]
 ListFetch = Callable[[str], list]
@@ -134,6 +136,9 @@ class BatchResult:
     consensus: str | None = None
     n: int = 0
     proof_ok: bool | None = None
+    kind: str = "batch"          # batch | settlement | settlement_sim
+    flagged: bool = False        # settlement mismatch: never anchored, nothing to compare
+    summary: str = ""
 
     def fail(self, why: str) -> None:
         self.ok = False
@@ -146,7 +151,7 @@ class Report:
 
     @property
     def anchored(self) -> list[BatchResult]:
-        return [r for r in self.results if not r.pending]
+        return [r for r in self.results if not r.pending and not r.flagged]
 
     @property
     def verdict(self) -> str:
@@ -249,9 +254,86 @@ def verify_batch(db: sqlite3.Connection, b, dep, keyring: Keyring, topic: str, f
     return res
 
 
+def _meter_rows(rows, meter: str, keyring: Keyring, res: BatchResult) -> list[dict]:
+    """Signed readings of one meter (attributed by the SIGNED body), signatures re-checked."""
+    out = []
+    for r in rows:
+        try:
+            body = json.loads(r["body"])
+        except ValueError:
+            body = {}
+        if meter not in (body.get("machine"), r["machine"]):
+            continue
+        kid = body.get("device")
+        vk = keyring.get(kid) if isinstance(kid, str) else None
+        try:
+            if vk is None:
+                raise ValueError("unknown signer")
+            vk.verify(r["body"].encode("utf-8"), base64.b64decode(r["sig"]))
+        except (BadSignatureError, ValueError):
+            res.fail(f"{meter} seq {body.get('seq')}: SIGNATURE INVALID (meter reading modified)")
+        if body.get("machine") == meter:
+            out.append({"seq": body.get("seq"), "ts": body.get("ts"), "body": r["body"]})
+    return out
+
+
+def verify_settlement(db: sqlite3.Connection, s, dep: dict, keyring: Keyring, topic: str, fetch: Fetch,
+                      margin_pct: float) -> BatchResult:
+    """Recompute a settlement from the signed meter readings and compare its fingerprint
+    with the one anchored on Hedera. A mismatch (never anchored) is reported as flagged."""
+    res = BatchResult(s["id"], s["period_start"], s["period_start"], kind=s["type"])
+    if s["hedera_seq"] is None:
+        if s["status"] == "mismatch":
+            res.flagged = True
+            rec = json.loads(s["record"])
+            res.end = rec.get("period_end", res.end)
+            res.summary = f"MISMATCH flagged: {rec.get('reason')}"
+        else:
+            res.pending = True
+        return res
+    if s["hedera_topic"] != topic:
+        res.fail(f"DB points to topic {s['hedera_topic']}, configured topic is {topic}")
+    msg = fetch(topic, s["hedera_seq"])
+    res.hedera_seq, res.consensus = s["hedera_seq"], msg.get("_consensus_timestamp")
+    if msg.get("type") not in ("settlement", "settlement_sim") or msg.get("id") != s["id"]:
+        res.fail(f"Hedera message #{s['hedera_seq']} is not the settlement {s['id']}")
+        return res
+    res.end = msg["end"]
+    pipe = next((p for p in pipes(dep, margin_pct) if p.id == msg["pipe"]), None)
+    if pipe is None:
+        res.fail(f"pipe {msg['pipe']} is not in site.json")
+        return res
+    if msg["type"] != pipe.settlement_type:
+        res.fail(f"Hedera says {msg['type']} but {pipe.id} settles as {pipe.settlement_type}")
+    rows = db.execute("SELECT * FROM readings WHERE period_start=? ORDER BY machine, seq",
+                      (msg["start"],)).fetchall()
+    sent = _meter_rows(rows, pipe.from_meter, keyring, res)
+    recv = _meter_rows(rows, pipe.to_meter, keyring, res)
+    try:
+        rec = build_settlement(pipe, dep, msg["start"], msg["end"] - msg["start"], sent, recv)
+    except NotRealDataError as e:
+        res.fail(f"{e} (simulated data never enters a real settlement)")
+        return res
+    if rec is None:
+        res.fail("no meter readings left for this settlement")
+        return res
+    res.root, res.hedera_root = settlement_hash(rec), msg.get("sha256")
+    res.n = rec["sent"]["n"] + rec["received"]["n"]
+    res.summary = (f"sent {rec['e_sent_kwh']:.4f} kWh, received {rec['e_received_kwh']:.4f} kWh, "
+                   f"loss {rec['loss_pct']} %")
+    if res.root != res.hedera_root:
+        res.fail(f"recomputed settlement {res.root[:16]}... != Hedera {str(res.hedera_root)[:16]}...")
+    if (rec["e_sent_kwh"], rec["e_received_kwh"]) != (msg.get("sent_kwh"), msg.get("received_kwh")):
+        res.fail(f"energies differ from Hedera: sent {msg.get('sent_kwh')} / received {msg.get('received_kwh')}")
+    if rec["status"] != "ok":
+        res.fail(f"recomputed status is {rec['status']} ({rec['reason']}) but it was anchored as ok")
+    return res
+
+
 def verify_db(db_path: str | Path, *, site: dict, keyring: Keyring, topic: str, fetch: Fetch,
-              machine: str | None = None, t_from: int | None = None, t_to: int | None = None) -> Report:
-    """`site` is the deployment config (site.json v2)."""
+              machine: str | None = None, t_from: int | None = None, t_to: int | None = None,
+              margin_pct: float = DEFAULT_MARGIN_PCT) -> Report:
+    """`site` is the deployment config (site.json v2). Batches and settlements."""
     db = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     try:
@@ -272,7 +354,14 @@ def verify_db(db_path: str | Path, *, site: dict, keyring: Keyring, topic: str, 
                 results.append(r)
             # check the per-site prev-root chain between consecutive verified batches
             prev_by_site[b["site"]] = r.hedera_root if (r is not None and r.hedera_root) else None
-        results.sort(key=lambda r: (r.start, r.batch_id))
+        meters = {p.id: (p.from_meter, p.to_meter) for p in pipes(site, margin_pct)}
+        for s in db.execute("SELECT * FROM settlements ORDER BY period_start, id").fetchall():
+            in_range = ((t_from is None or s["period_start"] >= t_from) and (t_to is None or s["period_start"] < t_to))
+            if machine and machine not in meters.get(s["pipe"], ()):
+                in_range = False
+            if in_range:
+                results.append(verify_settlement(db, s, site, keyring, topic, fetch, margin_pct))
+        results.sort(key=lambda r: (r.start, r.kind != "batch", r.batch_id))
         return Report(results)
     finally:
         db.close()
@@ -291,8 +380,14 @@ def print_report(rep: Report, machine: str | None, title: str = "") -> None:
         if r.pending:
             print(f"[PENDING ] {r.batch_id}  {span}  not anchored yet (outbox)")
             continue
+        if r.flagged:
+            print(f"[FLAGGED ] {r.kind} {r.batch_id}  {span}  {r.summary} (not anchored)")
+            continue
         tag = "[OK      ]" if r.ok else "[TAMPERED]"
-        line = f"{tag} {r.batch_id}  {span}  {r.n} records  root {r.root[:16]}..."
+        if r.kind == "batch":
+            line = f"{tag} {r.batch_id}  {span}  {r.n} records  root {r.root[:16]}..."
+        else:
+            line = f"{tag} {r.kind} {r.batch_id}  {span}  {r.summary}  sha256 {r.root[:16]}..."
         if r.ok:
             line += f" == Hedera #{r.hedera_seq}"
             if r.consensus:
@@ -400,7 +495,8 @@ def main(argv=None, fetch: Fetch | None = None, list_fetch: ListFetch | None = N
     keyring = Keyring.from_devices_json(repo_path(a.devices))
     fetch = fetch or mirror_fetcher(a.mirror)
     kw = dict(site=site, keyring=keyring, topic=a.topic, fetch=fetch, machine=a.machine,
-              t_from=_ts(a.t_from), t_to=_ts(a.t_to))
+              t_from=_ts(a.t_from), t_to=_ts(a.t_to),
+              margin_pct=float(env.get("SETTLEMENT_MARGIN_PCT", DEFAULT_MARGIN_PCT)))
     try:
         if not a.tamper_demo:
             rep = verify_db(db_path, **kw)

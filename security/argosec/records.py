@@ -37,7 +37,7 @@ def raw_digest(readings: Iterable[Reading]) -> str:
     return h.hexdigest()
 
 
-def _kwh(points: list[tuple[int, float]], max_gap_s: float) -> float:
+def integrate_kwh(points: list[tuple[int, float]], max_gap_s: float = DEFAULT_MAX_GAP_S) -> float:
     """Trapezoid integration of W over ms timestamps -> kWh."""
     wh = 0.0
     for (t0, p0), (t1, p1) in zip(points, points[1:]):
@@ -74,7 +74,7 @@ def build_record(
     for name in sorted(set(power_vars)):
         pts = [(r.ts, float(r.values[name])) for r in by_ts if r.values.get(name) is not None]
         if pts:
-            kwh[name] = _kwh(pts, max_gap_s)
+            kwh[name] = integrate_kwh(pts, max_gap_s)
     rec = {
         "v": RECORD_VERSION,
         "site": site,

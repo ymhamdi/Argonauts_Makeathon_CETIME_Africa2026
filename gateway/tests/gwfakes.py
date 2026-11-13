@@ -70,6 +70,9 @@ class FakeGraph:
     def write_key(self, entry, h, anchor):
         self._check(); self.keys[entry["kid"]] = {"entry": entry, "hash": h, "anchor": anchor}
 
+    def write_settlement(self, s):
+        self._check(); self.settlements[s["id"]] = dict(s)
+
 
 class Devices:
     def __init__(self, tmp: Path):
