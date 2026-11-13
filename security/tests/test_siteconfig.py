@@ -64,3 +64,9 @@ def test_indexes(site):
     assert idx["heater_1"]["device"] == "esp32-01" and idx["heater_1"]["power_vars"] == ["P_el"]
     assert device_machines(site) == {"esp32-01": ["heater_1", "pump_1", "tank_hot_1"],
                                      "esp32-02": ["chiller_1", "tank_cold_1"]}
+
+
+def test_reserved_machine_id(site):
+    site["machines"][0]["id"] = "proof"
+    site["links"][0]["from"] = "proof"
+    assert any("reserved" in e for e in validate_site(site))

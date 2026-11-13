@@ -1,0 +1,58 @@
+# ARGONAUTS laptop stack.  Run from infra/:
+#   sh gen-certs.sh && python gen_auth.py      # once (certs, users, passwords in .env)
+#   docker compose up -d                       # NATS (+MQTT, JetStream) and Neo4j
+#   docker compose --profile gateway up -d     # ... plus the gateway in a container
+# Secrets come from infra/.env (gitignored); compose reads it automatically.
+name: argonauts
+
+services:
+  nats:
+    image: nats:2.14.3-alpine          # >= 2.14.3: fix for CVE-2026-58214 (MQTT ACL bypass)
+    command: ["-c", "/etc/nats/nats.conf", "-sd", "/data/jetstream"]
+    working_dir: /etc/nats
+    volumes:
+      - ./nats/nats.conf:/etc/nats/nats.conf:ro
+      - ./nats/auth.conf:/etc/nats/auth.conf:ro
+      - ./nats/certs:/etc/nats/certs:ro
+      - nats-data:/data
+    ports:
+      - "4222:4222"             # NATS over TLS (laptop programs)
+      - "8883:8883"             # MQTT over TLS (ESP32s on the WiFi)
+      - "8443:8443"             # WebSocket over TLS (browser dashboard)
+      - "127.0.0.1:8222:8222"   # monitoring, local only
+    restart: unless-stopped
+
+  neo4j:
+    image: neo4j:5.26.0-community
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in infra/.env (python gen_auth.py)}
+    ports:
+      - "127.0.0.1:7474:7474"   # browser UI, local only
+      - "127.0.0.1:7687:7687"   # bolt, local only
+    volumes:
+      - neo4j-data:/data
+    restart: unless-stopped
+
+  gateway:
+    profiles: ["gateway"]       # during development you can run it on the host instead
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    env_file: .env
+    environment:
+      NATS_URL: tls://nats:4222
+      NATS_CA: /certs/ca.pem
+      NEO4J_URI: bolt://neo4j:7687
+      GATEWAY_DB: /data/argonauts.db
+    volumes:
+      - ./nats/certs/ca.pem:/certs/ca.pem:ro
+      - ../contract:/app/contract:ro
+      - ../security/devices.json:/app/security/devices.json:ro
+      - gateway-data:/data
+    depends_on: [nats, neo4j]
+    restart: unless-stopped
+
+volumes:
+  nats-data:
+  neo4j-data:
+  gateway-data:

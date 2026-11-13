@@ -1,0 +1,161 @@
+"""Live test of infra/nats against a real nats-server (opt-in).
+
+    sh infra/gen-certs.sh && python infra/gen_auth.py
+    ARGO_NATS_SERVER=/path/to/nats-server pytest infra/tests/test_nats_integration.py
+
+Checks TLS, MQTT->NATS subject mapping and the least-privilege permissions.
+"""
+import asyncio
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+NATS_BIN = os.environ.get("ARGO_NATS_SERVER")
+pytestmark = pytest.mark.skipif(not NATS_BIN, reason="ARGO_NATS_SERVER not set")
+
+ROOT = Path(__file__).resolve().parents[2]
+NATS_DIR = ROOT / "infra" / "nats"
+sys.path.insert(0, str(ROOT / "security"))
+from argosec.envfile import load_env  # noqa: E402
+
+nats = pytest.importorskip("nats")
+mqtt = pytest.importorskip("paho.mqtt.client")
+
+
+def _wait_port(port, timeout=10):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.1)
+    raise RuntimeError(f"port {port} not open")
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    store = tmp_path_factory.mktemp("js")
+    p = subprocess.Popen([NATS_BIN, "-c", "nats.conf", "-sd", str(store)], cwd=NATS_DIR,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        _wait_port(4222)
+        _wait_port(8883)
+        yield
+    finally:
+        p.terminate()
+        p.wait(10)
+
+
+@pytest.fixture(scope="module")
+def env():
+    return load_env()
+
+
+def tls_ctx(env):
+    ctx = ssl.create_default_context(cafile=str(ROOT / env["NATS_CA"]))
+    return ctx
+
+
+async def nconnect(env, user, errors=None):
+    async def err_cb(e):
+        if errors is not None:
+            errors.append(e)
+    return await nats.connect(servers=["tls://localhost:4222"], tls=tls_ctx(env), user=user,
+                              password=env[f"NATS_PASS_{user.upper().replace('-', '_')}"],
+                              error_cb=err_cb, allow_reconnect=False, connect_timeout=5)
+
+
+def mqtt_client(env, kid, password=None):
+    c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"{kid}-it-{time.time_ns()}",
+                    protocol=mqtt.MQTTv311)
+    c.username_pw_set(kid, password or env[f"NATS_PASS_{kid.upper().replace('-', '_')}"])
+    c.tls_set(ca_certs=str(ROOT / env["NATS_CA"]))
+    result = {}
+    c.on_connect = lambda cl, ud, flags, rc, props=None: result.setdefault("rc", rc)
+    c.connect("localhost", 8883, keepalive=10)
+    c.loop_start()
+    for _ in range(50):
+        if "rc" in result:
+            break
+        time.sleep(0.1)
+    return c, result.get("rc")
+
+
+async def collect(nc, subject, seconds=1.5):
+    got = []
+
+    async def cb(m):
+        got.append(m)
+    sub = await nc.subscribe(subject, cb=cb)
+    await nc.flush()
+    return got, sub
+
+
+def test_device_publishes_own_machine_only(server, env):
+    async def run():
+        gw = await nconnect(env, "gateway")
+        got, _ = await collect(gw, "argonauts.site1.*.telemetry")
+        c, rc = mqtt_client(env, "esp32-01")
+        assert rc == 0
+        c.publish("argonauts/site1/heater_1/telemetry", b"own", qos=1).wait_for_publish(5)
+        c.publish("argonauts/site1/chiller_1/telemetry", b"foreign", qos=0)  # not esp32-01's
+        await asyncio.sleep(1.5)
+        c.loop_stop(); c.disconnect()
+        await gw.close()
+        return got
+    got = asyncio.run(run())
+    assert [(m.subject, m.data) for m in got] == [("argonauts.site1.heater_1.telemetry", b"own")]
+
+
+def test_device_cannot_use_nats_port(server, env):
+    async def run():
+        with pytest.raises(Exception):
+            await nconnect(env, "esp32-01")
+    asyncio.run(run())
+
+
+def test_wrong_mqtt_password_refused(server, env):
+    c, rc = mqtt_client(env, "esp32-01", password="wrong-password")
+    c.loop_stop()
+    assert rc != 0
+
+
+def test_dashboard_is_read_only(server, env):
+    async def run():
+        errors = []
+        ctl = await nconnect(env, "controller")
+        got, _ = await collect(ctl, "argonauts.site1.*.setpoint")
+        dash = await nconnect(env, "dashboard", errors)
+        await dash.publish("argonauts.site1.heater_1.setpoint", b"evil")
+        await dash.flush()
+        await asyncio.sleep(1)
+        await dash.close(); await ctl.close()
+        return got, errors
+    got, errors = asyncio.run(run())
+    assert got == []
+    assert any("permissions violation" in str(e).lower() for e in errors)
+
+
+def test_controller_setpoint_reaches_device(server, env):
+    received = []
+    c, rc = mqtt_client(env, "esp32-01")
+    assert rc == 0
+    c.on_message = lambda cl, ud, msg: received.append((msg.topic, msg.payload))
+    c.subscribe("argonauts/site1/heater_1/setpoint", qos=1)
+    time.sleep(0.5)
+
+    async def run():
+        ctl = await nconnect(env, "controller")
+        await ctl.publish("argonauts.site1.heater_1.setpoint", b'{"T_set":50}')
+        await ctl.flush()
+        await ctl.close()
+    asyncio.run(run())
+    time.sleep(1)
+    c.loop_stop(); c.disconnect()
+    assert received == [("argonauts/site1/heater_1/setpoint", b'{"T_set":50}')]

@@ -9,3 +9,5 @@ certs/
 *.srl
 # Generated NATS auth file (contains passwords)
 nats/auth.conf
+__pycache__/
+.pytest_cache/

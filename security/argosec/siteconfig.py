@@ -21,6 +21,8 @@ from .canonical import canonical_json
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_DIR = REPO_ROOT / "contract"
 SCHEMA_PATH = CONTRACT_DIR / "site.schema.json"
+# argonauts.<site>.proof.status / .security.reject would collide with a machine of that name
+RESERVED_IDS = {"proof", "security", "gateway"}
 
 
 def load_site(path: str | Path) -> dict[str, Any]:
@@ -66,6 +68,8 @@ def validate_site(site: Any, known_kids: Iterable[str] | None = None) -> list[st
     for m in site["machines"]:
         if m["id"] in machines:
             errors.append(f"duplicate machine id {m['id']!r}")
+        if m["id"] in RESERVED_IDS:
+            errors.append(f"machine id {m['id']!r} is reserved (gateway subject)")
         machines[m["id"]] = m
         names = [x["name"] for x in m["variables"]]
         if len(names) != len(set(names)):
