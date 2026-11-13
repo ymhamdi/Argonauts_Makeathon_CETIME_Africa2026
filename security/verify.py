@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Independent audit: recompute Merkle roots from the raw signed readings and compare
+them with the roots anchored on Hedera (mirror node REST API).
+
+    python security/verify.py --machine heater_1 --from 2026-11-13T10:00 --to 2026-11-13T12:00
+    python security/verify.py                      # every anchored batch
+    python security/verify.py --tamper-demo        # edit one value in a COPY of the DB -> TAMPERED
+
+Trusted inputs: the signed raw bodies, security/devices.json, site.json, the Hedera
+topic id from infra/.env, and Hedera itself. Roots, topic ids and records stored in
+the gateway DB are NOT trusted (only used to explain what changed).
+
+Exit codes: 0 UNTOUCHED, 2 TAMPERED, 3 nothing anchored yet, 4 Hedera unreachable.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import json
+import shutil
+import sqlite3
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+from nacl.exceptions import BadSignatureError
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from argosec.envfile import load_env, repo_path  # noqa: E402
+from argosec.keys import Keyring  # noqa: E402
+from argosec.merkle import merkle_proof, merkle_root, verify_proof  # noqa: E402
+from argosec.records import period_start, rebuild_period, record_bytes, record_leaf  # noqa: E402
+from argosec.siteconfig import load_site  # noqa: E402
+
+Fetch = Callable[[str, int], dict]
+
+
+class HederaUnavailable(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- Hedera
+def mirror_fetcher(mirror_url: str, timeout: float = 10.0) -> Fetch:
+    def fetch(topic: str, seq: int) -> dict:
+        url = f"{mirror_url.rstrip('/')}/api/v1/topics/{topic}/messages/{seq}"
+        try:
+            r = httpx.get(url, timeout=timeout)
+        except httpx.HTTPError as e:
+            raise HederaUnavailable(f"mirror node unreachable: {type(e).__name__}") from None
+        if r.status_code == 404:
+            return {}
+        if r.status_code != 200:
+            raise HederaUnavailable(f"mirror node HTTP {r.status_code}")
+        j = r.json()
+        msg = json.loads(base64.b64decode(j["message"]))
+        msg["_consensus_timestamp"] = j.get("consensus_timestamp")
+        return msg
+    return fetch
+
+
+# --------------------------------------------------------------------------- verify
+@dataclass
+class BatchResult:
+    batch_id: str
+    start: int
+    end: int
+    ok: bool = True
+    pending: bool = False
+    reasons: list[str] = field(default_factory=list)
+    root: str = ""
+    hedera_root: str | None = None
+    hedera_seq: int | None = None
+    consensus: str | None = None
+    n: int = 0
+    proof_ok: bool | None = None
+
+    def fail(self, why: str) -> None:
+        self.ok = False
+        self.reasons.append(why)
+
+
+@dataclass
+class Report:
+    results: list[BatchResult]
+
+    @property
+    def anchored(self) -> list[BatchResult]:
+        return [r for r in self.results if not r.pending]
+
+    @property
+    def verdict(self) -> str:
+        if not self.anchored:
+            return "NOT ANCHORED YET"
+        return "UNTOUCHED" if all(r.ok for r in self.anchored) else "TAMPERED"
+
+
+def _rows_from_signed_bodies(rows, keyring: Keyring, period_s: int, res: BatchResult) -> list[dict]:
+    """Re-verify every raw reading; derive all fields from the SIGNED body only."""
+    out = []
+    for r in rows:
+        try:
+            body = json.loads(r["body"])
+        except ValueError:
+            res.fail(f"reading id {r['id']}: body is not JSON")
+            continue
+        kid = body.get("device")
+        vk = keyring.get(kid) if isinstance(kid, str) else None
+        if vk is None:
+            res.fail(f"reading id {r['id']}: unknown signer {kid!r}")
+        else:
+            try:
+                vk.verify(r["body"].encode("utf-8"), base64.b64decode(r["sig"]))
+            except (BadSignatureError, ValueError):
+                res.fail(f"{body.get('machine')} seq {body.get('seq')}: SIGNATURE INVALID (raw value modified)")
+        cols = (r["kid"], r["machine"], r["seq"], r["ts"])
+        if cols != (body.get("device"), body.get("machine"), body.get("seq"), body.get("ts")):
+            res.fail(f"reading id {r['id']}: DB columns differ from the signed body")
+        if period_start(int(body.get("ts", 0)), period_s) != res.start:
+            res.fail(f"{body.get('machine')} seq {body.get('seq')}: signed ts is outside this period")
+        out.append({"kid": kid, "machine": body.get("machine"), "seq": body.get("seq"),
+                    "ts": body.get("ts"), "body": r["body"]})
+    return out
+
+
+def verify_batch(db: sqlite3.Connection, b, site, keyring: Keyring, topic: str, fetch: Fetch,
+                 machine: str | None, prev_hedera_root: str | None) -> BatchResult:
+    period_s = b["period_end"] - b["period_start"]
+    res = BatchResult(b["batch_id"], b["period_start"], b["period_end"])
+    if b["hedera_seq"] is None:
+        res.pending = True
+        return res
+    if b["hedera_topic"] != topic:
+        res.fail(f"DB points to topic {b['hedera_topic']}, configured topic is {topic}")
+
+    rows = db.execute("SELECT * FROM readings WHERE period_start=? ORDER BY machine, seq",
+                      (b["period_start"],)).fetchall()
+    signed = _rows_from_signed_bodies(rows, keyring, period_s, res)
+    if not signed:
+        res.fail("no raw readings left for this period")
+        return res
+    records = rebuild_period(signed, site, b["period_start"], period_s)
+    leaves = [record_leaf(r) for r in records]
+    res.root = merkle_root(leaves).hex()
+    res.n = len(records)
+
+    msg = fetch(topic, b["hedera_seq"])
+    res.hedera_seq, res.consensus = b["hedera_seq"], msg.get("_consensus_timestamp")
+    if msg.get("type") != "batch" or msg.get("batch") != b["batch_id"]:
+        res.fail(f"Hedera message #{b['hedera_seq']} is not the anchor of {b['batch_id']}")
+        return res
+    res.hedera_root = msg["root"]
+    if res.root != msg["root"]:
+        res.fail(f"recomputed root {res.root[:16]}... != Hedera root {msg['root'][:16]}...")
+        stored = {r["machine"]: r["record"] for r in
+                  db.execute("SELECT machine, record FROM records WHERE batch_id=?", (b["batch_id"],))}
+        for rec in records:
+            if stored.get(rec["machine"]) != record_bytes(rec).decode():
+                res.reasons.append(f"  -> {rec['machine']}: raw data no longer matches the anchored record")
+        if b["root"] != msg["root"]:
+            res.reasons.append("  -> the root stored in the local DB was rewritten too (Hedera is the reference)")
+    if msg.get("n") != len(records):
+        res.fail(f"Hedera says {msg.get('n')} records, raw data gives {len(records)}")
+    if prev_hedera_root is not None and msg.get("prev") != prev_hedera_root:
+        res.fail("hash chain broken: prev root does not match the previous anchored batch")
+    if machine:
+        idx = next((i for i, r in enumerate(records) if r["machine"] == machine), None)
+        if idx is not None and res.hedera_root:
+            res.proof_ok = verify_proof(leaves[idx], merkle_proof(leaves, idx), bytes.fromhex(res.hedera_root))
+    return res
+
+
+def verify_db(db_path: str | Path, *, site: dict, keyring: Keyring, topic: str, fetch: Fetch,
+              machine: str | None = None, t_from: int | None = None, t_to: int | None = None) -> Report:
+    db = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    try:
+        batches = db.execute("SELECT * FROM batches ORDER BY period_start").fetchall()
+        results, prev_root = [], None
+        for b in batches:
+            in_range = ((t_from is None or b["period_end"] > t_from) and (t_to is None or b["period_start"] < t_to))
+            if machine and in_range:
+                has = db.execute("SELECT 1 FROM readings WHERE period_start=? AND machine=? UNION "
+                                 "SELECT 1 FROM records WHERE batch_id=? AND machine=? LIMIT 1",
+                                 (b["period_start"], machine, b["batch_id"], machine)).fetchone()
+                in_range = has is not None
+            r = verify_batch(db, b, site, keyring, topic, fetch, machine, prev_root) if in_range else None
+            if r is not None:
+                results.append(r)
+            # check the prev-root chain between consecutive verified batches
+            prev_root = r.hedera_root if (r is not None and r.hedera_root) else None
+        return Report(results)
+    finally:
+        db.close()
+
+
+# --------------------------------------------------------------------------- output
+def _t(s: int) -> str:
+    return dt.datetime.fromtimestamp(s, dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+def print_report(rep: Report, machine: str | None, title: str = "") -> None:
+    if title:
+        print(f"\n=== {title} ===")
+    for r in rep.results:
+        span = f"{_t(r.start)}-{_t(r.end)[11:]} UTC"
+        if r.pending:
+            print(f"[PENDING ] {r.batch_id}  {span}  not anchored yet (outbox)")
+            continue
+        tag = "[OK      ]" if r.ok else "[TAMPERED]"
+        line = f"{tag} {r.batch_id}  {span}  {r.n} records  root {r.root[:16]}..."
+        if r.ok:
+            line += f" == Hedera #{r.hedera_seq}"
+            if r.consensus:
+                line += f" (consensus {r.consensus})"
+            if machine and r.proof_ok is not None:
+                line += f"  {machine} inclusion proof {'OK' if r.proof_ok else 'FAILED'}"
+        print(line)
+        for why in r.reasons:
+            print(f"           {why}")
+    print(f"\nRESULT: {rep.verdict}")
+
+
+def _ts(s: str | None) -> int | None:
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    d = dt.datetime.fromisoformat(s)
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return int(d.timestamp())
+
+
+# --------------------------------------------------------------------------- tamper demo
+def tamper_copy(src: Path, dst: Path, machine: str | None, site: dict) -> str:
+    """Change one raw value in a COPY and also 'fix up' the local record + root, like a
+    careful attacker would. Returns a description of the change."""
+    shutil.copyfile(src, dst)
+    db = sqlite3.connect(dst)
+    db.row_factory = sqlite3.Row
+    q = ("SELECT r.* FROM readings r JOIN batches b ON b.period_start=r.period_start "
+         "WHERE b.hedera_seq IS NOT NULL" + (" AND r.machine=?" if machine else "") +
+         " ORDER BY r.period_start DESC, r.seq LIMIT 1")
+    row = db.execute(q, (machine,) if machine else ()).fetchone()
+    if row is None:
+        raise SystemExit("no anchored reading to tamper with (run the gateway until a batch is anchored)")
+    body = json.loads(row["body"])
+    name = next((k for k, v in sorted(body["values"].items()) if isinstance(v, (int, float))), None)
+    if name is None:
+        raise SystemExit("reading has no numeric value to change")
+    old = body["values"][name]
+    new = round(old * 1.10 + 1, 3)
+    body["values"][name] = new
+    new_body = json.dumps(body, separators=(",", ":"))
+    db.execute("UPDATE readings SET body=? WHERE id=?", (new_body, row["id"]))
+    # careful attacker: rebuild the local record and root so the DB is self-consistent
+    b = db.execute("SELECT * FROM batches WHERE period_start=?", (row["period_start"],)).fetchone()
+    rows = db.execute("SELECT * FROM readings WHERE period_start=?", (row["period_start"],)).fetchall()
+    recs = rebuild_period(rows, site, b["period_start"], b["period_end"] - b["period_start"])
+    for i, rec in enumerate(recs):
+        db.execute("UPDATE records SET record=?, leaf=? WHERE batch_id=? AND machine=?",
+                   (record_bytes(rec).decode(), record_leaf(rec).hex(), b["batch_id"], rec["machine"]))
+    db.execute("UPDATE batches SET root=? WHERE batch_id=?",
+               (merkle_root([record_leaf(r) for r in recs]).hex(), b["batch_id"]))
+    db.commit()
+    db.close()
+    return f"{row['machine']} seq {row['seq']} ({b['batch_id']}): {name} {old} -> {new}, record + local root rewritten"
+
+
+# --------------------------------------------------------------------------- CLI
+def main(argv=None, fetch: Fetch | None = None) -> int:
+    env = load_env()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--machine")
+    ap.add_argument("--from", dest="t_from", help="ISO time (UTC if no zone) or unix seconds")
+    ap.add_argument("--to", dest="t_to")
+    ap.add_argument("--db", default=env.get("GATEWAY_DB", "gateway/data/argonauts.db"))
+    ap.add_argument("--site", default=env.get("SITE_JSON", "contract/site.example.json"))
+    ap.add_argument("--devices", default="security/devices.json")
+    ap.add_argument("--topic", default=env.get("HEDERA_TOPIC_ID"))
+    ap.add_argument("--mirror", default=env.get("HEDERA_MIRROR_URL", "https://testnet.mirrornode.hedera.com"))
+    ap.add_argument("--tamper-demo", action="store_true")
+    a = ap.parse_args(argv)
+
+    if not a.topic:
+        print("HEDERA_TOPIC_ID not set (infra/.env or --topic)", file=sys.stderr)
+        return 4
+    db_path = repo_path(a.db)
+    if not db_path.exists():
+        print(f"no gateway database at {db_path}", file=sys.stderr)
+        return 3
+    site = load_site(repo_path(a.site))
+    keyring = Keyring.from_devices_json(repo_path(a.devices))
+    fetch = fetch or mirror_fetcher(a.mirror)
+    kw = dict(site=site, keyring=keyring, topic=a.topic, fetch=fetch, machine=a.machine,
+              t_from=_ts(a.t_from), t_to=_ts(a.t_to))
+    try:
+        if not a.tamper_demo:
+            rep = verify_db(db_path, **kw)
+            print_report(rep, a.machine)
+            return {"UNTOUCHED": 0, "TAMPERED": 2}.get(rep.verdict, 3)
+
+        with tempfile.TemporaryDirectory(prefix="argonauts-tamper-") as tmp:
+            copy = Path(tmp) / "tampered-copy.db"
+            original = verify_db(db_path, **kw)
+            print_report(original, a.machine, f"1) original database {db_path.name}")
+            what = tamper_copy(db_path, copy, a.machine, site)
+            print(f"\n=== 2) tampering with a COPY ({copy}) ===\nchanged {what}")
+            tampered = verify_db(copy, **kw)
+            print_report(tampered, a.machine, "3) verifying the tampered copy")
+            print(f"\noriginal DB untouched on disk: {db_path}")
+            ok = original.verdict == "UNTOUCHED" and tampered.verdict == "TAMPERED"
+            print("DEMO " + ("PASSED: tampering detected" if ok else "UNEXPECTED RESULT"))
+            return 0 if ok else 2
+    except HederaUnavailable as e:
+        print(f"cannot verify: {e}", file=sys.stderr)
+        return 4
+
+
+if __name__ == "__main__":
+    sys.exit(main())

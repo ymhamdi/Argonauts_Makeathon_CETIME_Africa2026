@@ -1,0 +1,46 @@
+# security/ — keys, signatures, Merkle proofs, audit
+
+| Path | What |
+|---|---|
+| `argosec/` | Python library used by the gateway and the verifier: `envelope` (Ed25519 sign/verify), `merkle`, `records` (canonical 15-min record), `siteconfig` (site.json checks + hash), `keys`, `envfile` |
+| `keytool.py` | per-device Ed25519 keys: `gen`, `gen --rotate`, `list`, `nvs` (ESP32 provisioning CSV), `revoke` |
+| `devices.json` | **public** keys (committed). Private keys: `keys/<kid>.key` (gitignored, never printed) |
+| `esp32/` | ESP-IDF component `argonauts_sign` (libsodium, `sign_packet()`, seq in NVS) + README for firmware |
+| `tools/fake_device.py` | fake ESP32 over MQTT+TLS, incl. `--attack badsig|replay|wrongkey|foreign` |
+| `verify.py` | independent audit: raw signed data → records → Merkle root vs. Hedera mirror node → **UNTOUCHED / TAMPERED** |
+
+## Audit
+
+```sh
+python security/verify.py --machine heater_1 --from 2026-11-13T10:00 --to 2026-11-13T12:00
+python security/verify.py --tamper-demo --machine heater_1
+```
+
+The verifier trusts only the signed raw bodies, `devices.json`, `site.json`, the topic
+id in `infra/.env` and Hedera. It re-checks every signature, rebuilds every record and
+root from the signed bodies, and compares with the root on Hedera. It also checks
+the `prev` chain and, with `--machine`, the machine's Merkle inclusion proof. Roots,
+records and topic ids stored in the gateway DB are never trusted.
+
+`--tamper-demo` copies the DB to a temp folder and changes one raw value in the copy.
+Like a careful attacker, it also rewrites the local record and root. The copy comes
+out **TAMPERED** (signature invalid + root ≠ Hedera); the original stays **UNTOUCHED**.
+
+Exit codes: 0 UNTOUCHED, 2 TAMPERED, 3 nothing anchored yet, 4 Hedera unreachable.
+
+## Threats covered
+
+| Attack | Stopped by |
+|---|---|
+| Forged / modified telemetry | Ed25519 signature over the exact body bytes |
+| Replayed packet | per-device seq, 64-wide anti-replay window persisted by the gateway |
+| Board A signing for machine B | `site.json` device binding (gateway) + NATS publish ACL (broker) |
+| Editing the laptop DB afterwards | Merkle root anchored on Hedera + `verify.py` |
+| Deleting / moving readings | root and record count change → mismatch with Hedera |
+| Posting fake roots to the topic | topic submit key = operator key |
+| Sniffing / MITM on WiFi | TLS (dev CA) on MQTT / NATS / WebSocket |
+| Dashboard compromise | dashboard user is read-only (`deny >`) |
+
+Not covered (yet): a physically stolen board (enable NVS + flash encryption, then
+`keytool.py revoke`), and a compromised laptop *before* a period is anchored
+(the window is at most 15 min + outbox delay).
