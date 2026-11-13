@@ -1,0 +1,5 @@
+version: "0.1.0"
+description: "ARGONAUTS trust layer - Ed25519 signed envelopes with NVS-backed sequence counter"
+dependencies:
+  idf: ">=5.0"
+  espressif/libsodium: "^1.0.20"
