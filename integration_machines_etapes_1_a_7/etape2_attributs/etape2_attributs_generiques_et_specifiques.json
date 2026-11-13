@@ -1,0 +1,442 @@
+{
+  "schema_name": "trigeneration_asset_attribute_catalog",
+  "schema_version": "1.0.0",
+  "stage": 2,
+  "based_on": "etape1_familles_machines_trigeneration.json",
+  "purpose": "Define the common information fields for every asset and the technical fields that depend on its machine family.",
+  "design_rules": [
+    "Every asset uses the same common identification and lifecycle structure.",
+    "Technical fields are defined by machine family; do not force irrelevant fields onto every machine.",
+    "Each measured or configured value must declare its unit where a physical unit applies.",
+    "Use null or omit a value when it is unknown; do not invent a default technical value.",
+    "A real device model may require a one-time mapping from its vendor tags to these canonical field names."
+  ],
+  "common_attributes": {
+    "identity": [
+      {
+        "name": "asset_id",
+        "type": "string",
+        "required": true,
+        "description": "Unique identifier of this physical asset within the site."
+      },
+      {
+        "name": "asset_type",
+        "type": "string",
+        "required": true,
+        "description": "Machine-family identifier from the stage 1 list."
+      },
+      {
+        "name": "asset_name",
+        "type": "string",
+        "required": true,
+        "description": "Human-readable name."
+      },
+      {
+        "name": "manufacturer",
+        "type": "string",
+        "required": false,
+        "description": "Manufacturer or supplier."
+      },
+      {
+        "name": "model",
+        "type": "string",
+        "required": false,
+        "description": "Manufacturer's model reference."
+      },
+      {
+        "name": "serial_number",
+        "type": "string",
+        "required": false,
+        "description": "Manufacturer serial number."
+      }
+    ],
+    "installation": [
+      {
+        "name": "site_id",
+        "type": "string",
+        "required": true,
+        "description": "Identifier of the industrial site."
+      },
+      {
+        "name": "location",
+        "type": "string",
+        "required": false,
+        "description": "Building, room, production line, or physical position."
+      },
+      {
+        "name": "commissioning_date",
+        "type": "date",
+        "required": false,
+        "description": "Date the asset entered service."
+      }
+    ],
+    "lifecycle_and_control": [
+      {
+        "name": "operational_status",
+        "type": "enum",
+        "values": [
+          "running",
+          "stopped",
+          "standby",
+          "maintenance",
+          "fault",
+          "unknown"
+        ],
+        "required": true,
+        "description": "Current operating state."
+      },
+      {
+        "name": "control_mode",
+        "type": "enum",
+        "values": [
+          "automatic",
+          "manual",
+          "remote",
+          "unknown"
+        ],
+        "required": false,
+        "description": "Current control mode, when applicable."
+      },
+      {
+        "name": "last_updated",
+        "type": "datetime",
+        "required": true,
+        "description": "Timestamp of the latest configuration or state update; use ISO 8601 with timezone."
+      }
+    ],
+    "integration": [
+      {
+        "name": "communication_protocol",
+        "type": "string",
+        "required": false,
+        "description": "Protocol used to communicate with the asset, for example OPC UA or Modbus."
+      },
+      {
+        "name": "data_source",
+        "type": "string",
+        "required": false,
+        "description": "Identifier of the gateway, controller, PLC, or data source."
+      },
+      {
+        "name": "vendor_tag_mapping",
+        "type": "object",
+        "required": false,
+        "description": "Mapping between vendor-specific signal names and canonical attribute names."
+      }
+    ]
+  },
+  "shared_energy_and_measurement_concepts": [
+    {
+      "name": "energy_input",
+      "type": "array",
+      "required": false,
+      "description": "Energy or material carriers entering the asset.",
+      "item_fields": [
+        "carrier",
+        "value",
+        "unit",
+        "timestamp"
+      ]
+    },
+    {
+      "name": "energy_output",
+      "type": "array",
+      "required": false,
+      "description": "Useful energy or carrier leaving the asset.",
+      "item_fields": [
+        "carrier",
+        "value",
+        "unit",
+        "timestamp"
+      ]
+    },
+    {
+      "name": "measurement",
+      "type": "array",
+      "required": false,
+      "description": "Time-stamped measurements; the measured quantity and unit must be explicit.",
+      "item_fields": [
+        "quantity",
+        "value",
+        "unit",
+        "timestamp",
+        "source"
+      ]
+    }
+  ],
+  "family_specific_attributes": {
+    "boiler": [
+      {
+        "name": "fuel_type",
+        "type": "string",
+        "unit": null,
+        "description": "Fuel consumed, for example natural gas."
+      },
+      {
+        "name": "rated_thermal_power",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated useful thermal output."
+      },
+      {
+        "name": "maximum_pressure",
+        "type": "number",
+        "unit": "bar",
+        "description": "Maximum operating or design pressure; identify which one in metadata."
+      },
+      {
+        "name": "outlet_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Temperature of produced hot water or steam."
+      },
+      {
+        "name": "thermal_efficiency",
+        "type": "number",
+        "unit": "%",
+        "description": "Efficiency with its measurement or calculation basis documented."
+      }
+    ],
+    "cogeneration_unit": [
+      {
+        "name": "fuel_type",
+        "type": "string",
+        "unit": null,
+        "description": "Fuel consumed."
+      },
+      {
+        "name": "rated_electric_power",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated electrical output."
+      },
+      {
+        "name": "rated_thermal_power",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated recoverable thermal output."
+      },
+      {
+        "name": "electrical_efficiency",
+        "type": "number",
+        "unit": "%",
+        "description": "Electrical efficiency and its calculation basis."
+      },
+      {
+        "name": "thermal_efficiency",
+        "type": "number",
+        "unit": "%",
+        "description": "Thermal efficiency and its calculation basis."
+      }
+    ],
+    "absorption_chiller": [
+      {
+        "name": "rated_cooling_capacity",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated cooling capacity."
+      },
+      {
+        "name": "heat_source_type",
+        "type": "string",
+        "unit": null,
+        "description": "Hot water, steam, or other driving heat source."
+      },
+      {
+        "name": "minimum_heat_source_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Minimum required driving-source temperature."
+      },
+      {
+        "name": "cooling_cop",
+        "type": "number",
+        "unit": "dimensionless",
+        "description": "Cooling coefficient of performance under stated conditions."
+      },
+      {
+        "name": "chilled_water_supply_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Target chilled-water supply temperature."
+      }
+    ],
+    "electric_chiller": [
+      {
+        "name": "rated_cooling_capacity",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated cooling capacity."
+      },
+      {
+        "name": "rated_electric_power",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated electrical input."
+      },
+      {
+        "name": "cooling_cop",
+        "type": "number",
+        "unit": "dimensionless",
+        "description": "Cooling coefficient of performance under stated conditions."
+      },
+      {
+        "name": "chilled_water_supply_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Target chilled-water supply temperature."
+      },
+      {
+        "name": "condenser_type",
+        "type": "enum",
+        "values": [
+          "air_cooled",
+          "water_cooled"
+        ],
+        "unit": null,
+        "description": "Condenser configuration."
+      }
+    ],
+    "heat_exchanger": [
+      {
+        "name": "heat_transfer_capacity",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated or calculated heat-transfer capacity."
+      },
+      {
+        "name": "heat_exchanger_type",
+        "type": "string",
+        "unit": null,
+        "description": "Plate, shell-and-tube, or another construction."
+      },
+      {
+        "name": "hot_side_inlet_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Hot-side inlet temperature."
+      },
+      {
+        "name": "cold_side_inlet_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Cold-side inlet temperature."
+      },
+      {
+        "name": "design_pressure",
+        "type": "number",
+        "unit": "bar",
+        "description": "Design pressure, with side/circuit identified."
+      }
+    ],
+    "pump": [
+      {
+        "name": "rated_flow_rate",
+        "type": "number",
+        "unit": "m3/h",
+        "description": "Rated volumetric flow rate."
+      },
+      {
+        "name": "rated_head",
+        "type": "number",
+        "unit": "m",
+        "description": "Rated pump head."
+      },
+      {
+        "name": "rated_electric_power",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated electrical input."
+      },
+      {
+        "name": "pump_efficiency",
+        "type": "number",
+        "unit": "%",
+        "description": "Pump efficiency under stated conditions."
+      },
+      {
+        "name": "fluid_type",
+        "type": "string",
+        "unit": null,
+        "description": "Fluid being pumped."
+      }
+    ],
+    "thermal_storage_tank": [
+      {
+        "name": "storage_medium",
+        "type": "string",
+        "unit": null,
+        "description": "Stored medium, for example water."
+      },
+      {
+        "name": "storage_capacity",
+        "type": "number",
+        "unit": "kWh",
+        "description": "Usable thermal storage capacity."
+      },
+      {
+        "name": "tank_volume",
+        "type": "number",
+        "unit": "m3",
+        "description": "Internal or nominal tank volume; specify basis."
+      },
+      {
+        "name": "minimum_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Minimum useful storage temperature."
+      },
+      {
+        "name": "maximum_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Maximum permitted storage temperature."
+      }
+    ],
+    "cooling_tower": [
+      {
+        "name": "rated_heat_rejection",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated heat-rejection capacity."
+      },
+      {
+        "name": "rated_water_flow_rate",
+        "type": "number",
+        "unit": "m3/h",
+        "description": "Rated circulating-water flow."
+      },
+      {
+        "name": "fan_electric_power",
+        "type": "number",
+        "unit": "kW",
+        "description": "Rated fan electrical input."
+      },
+      {
+        "name": "hot_water_inlet_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Hot-water inlet temperature."
+      },
+      {
+        "name": "cold_water_outlet_temperature",
+        "type": "number",
+        "unit": "°C",
+        "description": "Cooled-water outlet temperature."
+      }
+    ]
+  },
+  "validation_rules": [
+    "asset_id must be unique within site_id.",
+    "asset_type must match one of the family_id values from stage 1.",
+    "Every numeric physical quantity must have an explicit unit.",
+    "Temperature and pressure limits must be checked against the manufacturer's datasheet.",
+    "Rated values must be distinguished from live measurements.",
+    "Do not compare or connect energy carriers unless their carrier types and operating conditions are compatible."
+  ],
+  "important_note": "This is a first canonical project schema, not a complete universal industrial standard. Before production use, align field semantics and units with AAS/IEC 61360 and a unit vocabulary such as QUDT or UCUM, then map each vendor's tags to these fields.",
+  "next_stage": {
+    "stage": 3,
+    "task": "Convert this attribute catalogue into reusable JSON templates for each machine family, then validate an example configuration for each family."
+  }
+}

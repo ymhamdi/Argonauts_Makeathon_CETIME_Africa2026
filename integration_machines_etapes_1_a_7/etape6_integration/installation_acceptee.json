@@ -1,0 +1,133 @@
+{
+  "assets": [
+    {
+      "asset_id": "BOILER-001",
+      "asset_type": "boiler",
+      "asset_name": "Hot water boiler",
+      "manufacturer": null,
+      "model": null,
+      "serial_number": null,
+      "site_id": "SITE-001",
+      "location": null,
+      "commissioning_date": null,
+      "operational_status": "unknown",
+      "control_mode": "unknown",
+      "last_updated": "2026-11-13T12:00:00Z",
+      "communication_protocol": null,
+      "data_source": null,
+      "vendor_tag_mapping": {},
+      "energy_input": [],
+      "energy_output": [],
+      "measurements": [],
+      "family_specific": {
+        "fuel_type": "natural_gas",
+        "rated_thermal_power": {
+          "value": 300,
+          "unit": "kW"
+        },
+        "maximum_pressure": {
+          "value": null,
+          "unit": "bar"
+        },
+        "outlet_temperature": {
+          "value": 95,
+          "unit": "°C"
+        },
+        "thermal_efficiency": {
+          "value": null,
+          "unit": "%"
+        }
+      }
+    },
+    {
+      "asset_id": "ABS-CHILLER-001",
+      "asset_type": "absorption_chiller",
+      "asset_name": "Absorption chiller",
+      "manufacturer": null,
+      "model": null,
+      "serial_number": null,
+      "site_id": "SITE-001",
+      "location": null,
+      "commissioning_date": null,
+      "operational_status": "unknown",
+      "control_mode": "unknown",
+      "last_updated": "2026-11-13T12:00:00Z",
+      "communication_protocol": null,
+      "data_source": null,
+      "vendor_tag_mapping": {},
+      "energy_input": [],
+      "energy_output": [],
+      "measurements": [],
+      "family_specific": {
+        "rated_cooling_capacity": {
+          "value": 250,
+          "unit": "kW"
+        },
+        "heat_source_type": "hot_water",
+        "minimum_heat_source_temperature": {
+          "value": 85,
+          "unit": "°C"
+        },
+        "cooling_cop": {
+          "value": null,
+          "unit": "dimensionless"
+        },
+        "chilled_water_supply_temperature": {
+          "value": null,
+          "unit": "°C"
+        }
+      }
+    },
+    {
+      "asset_id": "PUMP-001",
+      "asset_type": "pump",
+      "asset_name": "Primary circulation pump",
+      "manufacturer": "Example manufacturer",
+      "model": "Example model",
+      "serial_number": null,
+      "site_id": "SITE-001",
+      "location": "Utility room",
+      "commissioning_date": null,
+      "operational_status": "unknown",
+      "control_mode": "unknown",
+      "last_updated": "2026-11-13T12:00:00Z",
+      "communication_protocol": "Modbus",
+      "data_source": "PLC-01",
+      "vendor_tag_mapping": {},
+      "energy_input": [],
+      "energy_output": [],
+      "measurements": [],
+      "family_specific": {
+        "rated_flow_rate": {
+          "value": 20,
+          "unit": "m3/h"
+        },
+        "rated_head": {
+          "value": 25,
+          "unit": "m"
+        },
+        "rated_electric_power": {
+          "value": 4,
+          "unit": "kW"
+        },
+        "pump_efficiency": {
+          "value": null,
+          "unit": "%"
+        },
+        "fluid_type": "water"
+      }
+    }
+  ],
+  "connections": [
+    {
+      "connection_id": "CONN-001",
+      "from_asset_id": "BOILER-001",
+      "to_asset_id": "ABS-CHILLER-001",
+      "carrier": "hot_water",
+      "source_temperature_c": 95,
+      "target_min_temperature_c": 85,
+      "available_capacity_kw": 300,
+      "required_capacity_kw": 250
+    }
+  ]
+}

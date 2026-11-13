@@ -1,0 +1,456 @@
+{
+  "schema_name": "trigeneration_asset_templates",
+  "schema_version": "1.0.0",
+  "stage": 3,
+  "purpose": "Reusable configuration templates for the eight machine families identified in stage 1.",
+  "how_to_use": [
+    "Choose the template matching the machine's family_id.",
+    "Copy its configuration_template for the new physical asset.",
+    "Fill common fields using the machine documentation and site information.",
+    "Fill family_specific fields using the manufacturer's datasheet.",
+    "Keep unknown values as null; do not guess technical values.",
+    "Map vendor-specific PLC/SCADA tags to canonical fields in vendor_tag_mapping.",
+    "Submit the completed configuration to validation before integrating the asset."
+  ],
+  "common_required_fields": [
+    "asset_id",
+    "asset_type",
+    "asset_name",
+    "site_id",
+    "operational_status",
+    "last_updated"
+  ],
+  "family_templates": {
+    "boiler": {
+      "family_id": "boiler",
+      "required_family_fields": [
+        "fuel_type",
+        "rated_thermal_power"
+      ],
+      "configuration_template": {
+        "asset_id": null,
+        "asset_type": "boiler",
+        "asset_name": null,
+        "manufacturer": null,
+        "model": null,
+        "serial_number": null,
+        "site_id": null,
+        "location": null,
+        "commissioning_date": null,
+        "operational_status": "unknown",
+        "control_mode": "unknown",
+        "last_updated": null,
+        "communication_protocol": null,
+        "data_source": null,
+        "vendor_tag_mapping": {},
+        "energy_input": [],
+        "energy_output": [],
+        "measurements": [],
+        "family_specific": {
+          "fuel_type": null,
+          "rated_thermal_power": {
+            "value": null,
+            "unit": "kW"
+          },
+          "maximum_pressure": {
+            "value": null,
+            "unit": "bar"
+          },
+          "outlet_temperature": {
+            "value": null,
+            "unit": "°C"
+          },
+          "thermal_efficiency": {
+            "value": null,
+            "unit": "%"
+          }
+        }
+      }
+    },
+    "cogeneration_unit": {
+      "family_id": "cogeneration_unit",
+      "required_family_fields": [
+        "fuel_type",
+        "rated_electric_power",
+        "rated_thermal_power"
+      ],
+      "configuration_template": {
+        "asset_id": null,
+        "asset_type": "cogeneration_unit",
+        "asset_name": null,
+        "manufacturer": null,
+        "model": null,
+        "serial_number": null,
+        "site_id": null,
+        "location": null,
+        "commissioning_date": null,
+        "operational_status": "unknown",
+        "control_mode": "unknown",
+        "last_updated": null,
+        "communication_protocol": null,
+        "data_source": null,
+        "vendor_tag_mapping": {},
+        "energy_input": [],
+        "energy_output": [],
+        "measurements": [],
+        "family_specific": {
+          "fuel_type": null,
+          "rated_electric_power": {
+            "value": null,
+            "unit": "kW"
+          },
+          "rated_thermal_power": {
+            "value": null,
+            "unit": "kW"
+          },
+          "electrical_efficiency": {
+            "value": null,
+            "unit": "%"
+          },
+          "thermal_efficiency": {
+            "value": null,
+            "unit": "%"
+          }
+        }
+      }
+    },
+    "absorption_chiller": {
+      "family_id": "absorption_chiller",
+      "required_family_fields": [
+        "rated_cooling_capacity",
+        "heat_source_type",
+        "minimum_heat_source_temperature"
+      ],
+      "configuration_template": {
+        "asset_id": null,
+        "asset_type": "absorption_chiller",
+        "asset_name": null,
+        "manufacturer": null,
+        "model": null,
+        "serial_number": null,
+        "site_id": null,
+        "location": null,
+        "commissioning_date": null,
+        "operational_status": "unknown",
+        "control_mode": "unknown",
+        "last_updated": null,
+        "communication_protocol": null,
+        "data_source": null,
+        "vendor_tag_mapping": {},
+        "energy_input": [],
+        "energy_output": [],
+        "measurements": [],
+        "family_specific": {
+          "rated_cooling_capacity": {
+            "value": null,
+            "unit": "kW"
+          },
+          "heat_source_type": null,
+          "minimum_heat_source_temperature": {
+            "value": null,
+            "unit": "°C"
+          },
+          "cooling_cop": {
+            "value": null,
+            "unit": "dimensionless"
+          },
+          "chilled_water_supply_temperature": {
+            "value": null,
+            "unit": "°C"
+          }
+        }
+      }
+    },
+    "electric_chiller": {
+      "family_id": "electric_chiller",
+      "required_family_fields": [
+        "rated_cooling_capacity",
+        "rated_electric_power"
+      ],
+      "configuration_template": {
+        "asset_id": null,
+        "asset_type": "electric_chiller",
+        "asset_name": null,
+        "manufacturer": null,
+        "model": null,
+        "serial_number": null,
+        "site_id": null,
+        "location": null,
+        "commissioning_date": null,
+        "operational_status": "unknown",
+        "control_mode": "unknown",
+        "last_updated": null,
+        "communication_protocol": null,
+        "data_source": null,
+        "vendor_tag_mapping": {},
+        "energy_input": [],
+        "energy_output": [],
+        "measurements": [],
+        "family_specific": {
+          "rated_cooling_capacity": {
+            "value": null,
+            "unit": "kW"
+          },
+          "rated_electric_power": {
+            "value": null,
+            "unit": "kW"
+          },
+          "cooling_cop": {
+            "value": null,
+            "unit": "dimensionless"
+          },
+          "chilled_water_supply_temperature": {
+            "value": null,
+            "unit": "°C"
+          },
+          "condenser_type": null
+        }
+      }
+    },
+    "heat_exchanger": {
+      "family_id": "heat_exchanger",
+      "required_family_fields": [
+        "heat_transfer_capacity",
+        "heat_exchanger_type"
+      ],
+      "configuration_template": {
+        "asset_id": null,
+        "asset_type": "heat_exchanger",
+        "asset_name": null,
+        "manufacturer": null,
+        "model": null,
+        "serial_number": null,
+        "site_id": null,
+        "location": null,
+        "commissioning_date": null,
+        "operational_status": "unknown",
+        "control_mode": "unknown",
+        "last_updated": null,
+        "communication_protocol": null,
+        "data_source": null,
+        "vendor_tag_mapping": {},
+        "energy_input": [],
+        "energy_output": [],
+        "measurements": [],
+        "family_specific": {
+          "heat_transfer_capacity": {
+            "value": null,
+            "unit": "kW"
+          },
+          "heat_exchanger_type": null,
+          "hot_side_inlet_temperature": {
+            "value": null,
+            "unit": "°C"
+          },
+          "cold_side_inlet_temperature": {
+            "value": null,
+            "unit": "°C"
+          },
+          "design_pressure": {
+            "value": null,
+            "unit": "bar"
+          }
+        }
+      }
+    },
+    "pump": {
+      "family_id": "pump",
+      "required_family_fields": [
+        "rated_flow_rate",
+        "rated_head",
+        "rated_electric_power"
+      ],
+      "configuration_template": {
+        "asset_id": null,
+        "asset_type": "pump",
+        "asset_name": null,
+        "manufacturer": null,
+        "model": null,
+        "serial_number": null,
+        "site_id": null,
+        "location": null,
+        "commissioning_date": null,
+        "operational_status": "unknown",
+        "control_mode": "unknown",
+        "last_updated": null,
+        "communication_protocol": null,
+        "data_source": null,
+        "vendor_tag_mapping": {},
+        "energy_input": [],
+        "energy_output": [],
+        "measurements": [],
+        "family_specific": {
+          "rated_flow_rate": {
+            "value": null,
+            "unit": "m3/h"
+          },
+          "rated_head": {
+            "value": null,
+            "unit": "m"
+          },
+          "rated_electric_power": {
+            "value": null,
+            "unit": "kW"
+          },
+          "pump_efficiency": {
+            "value": null,
+            "unit": "%"
+          },
+          "fluid_type": null
+        }
+      }
+    },
+    "thermal_storage_tank": {
+      "family_id": "thermal_storage_tank",
+      "required_family_fields": [
+        "storage_medium",
+        "storage_capacity",
+        "tank_volume"
+      ],
+      "configuration_template": {
+        "asset_id": null,
+        "asset_type": "thermal_storage_tank",
+        "asset_name": null,
+        "manufacturer": null,
+        "model": null,
+        "serial_number": null,
+        "site_id": null,
+        "location": null,
+        "commissioning_date": null,
+        "operational_status": "unknown",
+        "control_mode": "unknown",
+        "last_updated": null,
+        "communication_protocol": null,
+        "data_source": null,
+        "vendor_tag_mapping": {},
+        "energy_input": [],
+        "energy_output": [],
+        "measurements": [],
+        "family_specific": {
+          "storage_medium": null,
+          "storage_capacity": {
+            "value": null,
+            "unit": "kWh"
+          },
+          "tank_volume": {
+            "value": null,
+            "unit": "m3"
+          },
+          "minimum_temperature": {
+            "value": null,
+            "unit": "°C"
+          },
+          "maximum_temperature": {
+            "value": null,
+            "unit": "°C"
+          }
+        }
+      }
+    },
+    "cooling_tower": {
+      "family_id": "cooling_tower",
+      "required_family_fields": [
+        "rated_heat_rejection",
+        "rated_water_flow_rate"
+      ],
+      "configuration_template": {
+        "asset_id": null,
+        "asset_type": "cooling_tower",
+        "asset_name": null,
+        "manufacturer": null,
+        "model": null,
+        "serial_number": null,
+        "site_id": null,
+        "location": null,
+        "commissioning_date": null,
+        "operational_status": "unknown",
+        "control_mode": "unknown",
+        "last_updated": null,
+        "communication_protocol": null,
+        "data_source": null,
+        "vendor_tag_mapping": {},
+        "energy_input": [],
+        "energy_output": [],
+        "measurements": [],
+        "family_specific": {
+          "rated_heat_rejection": {
+            "value": null,
+            "unit": "kW"
+          },
+          "rated_water_flow_rate": {
+            "value": null,
+            "unit": "m3/h"
+          },
+          "fan_electric_power": {
+            "value": null,
+            "unit": "kW"
+          },
+          "hot_water_inlet_temperature": {
+            "value": null,
+            "unit": "°C"
+          },
+          "cold_water_outlet_temperature": {
+            "value": null,
+            "unit": "°C"
+          }
+        }
+      }
+    }
+  },
+  "example_new_asset": {
+    "comment": "Illustrative structure only. Replace null values with values from the real pump datasheet; no machine specifications are assumed.",
+    "configuration": {
+      "asset_id": "PUMP-001",
+      "asset_type": "pump",
+      "asset_name": "Primary water circulation pump",
+      "manufacturer": null,
+      "model": null,
+      "serial_number": null,
+      "site_id": "SITE-001",
+      "location": null,
+      "commissioning_date": null,
+      "operational_status": "unknown",
+      "control_mode": "unknown",
+      "last_updated": null,
+      "communication_protocol": null,
+      "data_source": null,
+      "vendor_tag_mapping": {},
+      "energy_input": [],
+      "energy_output": [],
+      "measurements": [],
+      "family_specific": {
+        "rated_flow_rate": {
+          "value": null,
+          "unit": "m3/h"
+        },
+        "rated_head": {
+          "value": null,
+          "unit": "m"
+        },
+        "rated_electric_power": {
+          "value": null,
+          "unit": "kW"
+        },
+        "pump_efficiency": {
+          "value": null,
+          "unit": "%"
+        },
+        "fluid_type": null
+      }
+    }
+  },
+  "validation_before_integration": [
+    "The asset_type exists in family_templates.",
+    "All common_required_fields are present and non-empty.",
+    "All required_family_fields for the selected family are present and non-null.",
+    "Every physical numeric value has a unit.",
+    "Units and values are compatible with the manufacturer's datasheet.",
+    "asset_id is unique within the site.",
+    "Vendor signal mappings point to valid canonical fields.",
+    "Energy input/output carriers and operating limits are compatible with connected assets."
+  ],
+  "next_stage": {
+    "stage": 4,
+    "task": "Define and implement a JSON validation mechanism that accepts a valid machine configuration and rejects invalid configurations with clear error messages."
+  }
+}

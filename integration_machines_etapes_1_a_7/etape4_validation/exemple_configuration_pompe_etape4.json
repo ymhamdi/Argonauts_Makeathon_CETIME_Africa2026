@@ -1,0 +1,39 @@
+{
+  "asset_id": "PUMP-001",
+  "asset_type": "pump",
+  "asset_name": "Primary water circulation pump",
+  "manufacturer": null,
+  "model": null,
+  "serial_number": null,
+  "site_id": "SITE-001",
+  "location": null,
+  "commissioning_date": null,
+  "operational_status": "unknown",
+  "control_mode": "unknown",
+  "last_updated": "2026-11-13T12:00:00Z",
+  "communication_protocol": null,
+  "data_source": null,
+  "vendor_tag_mapping": {},
+  "energy_input": [],
+  "energy_output": [],
+  "measurements": [],
+  "family_specific": {
+    "rated_flow_rate": {
+      "value": null,
+      "unit": "m3/h"
+    },
+    "rated_head": {
+      "value": null,
+      "unit": "m"
+    },
+    "rated_electric_power": {
+      "value": null,
+      "unit": "kW"
+    },
+    "pump_efficiency": {
+      "value": null,
+      "unit": "%"
+    },
+    "fluid_type": null
+  }
+}
