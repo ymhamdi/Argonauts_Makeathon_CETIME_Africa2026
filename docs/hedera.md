@@ -40,3 +40,19 @@ python security/verify.py --tamper-demo        # tamper a COPY of the DB -> TAMP
 ```
 
 Message formats: `contract/README.md`.
+
+## Key registry (3 devices, 2026-11-13)
+
+Each device's public key, site, source and machines, published by the gateway as
+`{"v":1,"type":"config","kind":"key",...}` (format: `contract/README.md` §12). Anyone can
+check that `security/devices.json` still holds these keys:
+`python security/verify.py --keys`.
+
+| Device | Site | Source | Public key | HCS message |
+|---|---|---|---|---|
+| `esp32-01` | site1 | measured | `uLUegZ9xbANjIjpsT8I4jC9sT6/Mg7OeDPFUqBG28s8=` | [#8](https://hashscan.io/testnet/transaction/1794604364.639162092) · [mirror](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11444106/messages/8) |
+| `esp32-02` | site2 | measured | `ROpV9cAScbU+WisuSjeY8zIXhyDbMLJnaxtbVqH+YBo=` | [#9](https://hashscan.io/testnet/transaction/1794604365.659006104) · [mirror](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11444106/messages/9) |
+| `esp32-03` (twin) | site3 | simulated | `LZ9lmhKOGSU6Hg92Rqa+zRxxjvwvs/+Gn4AHrs6PADc=` | [#10](https://hashscan.io/testnet/transaction/1794604366.678756104) · [mirror](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11444106/messages/10) |
+
+These are **dev keys** (Makeathon testnet). Real boards get new keys at commissioning
+(`keytool.py gen --rotate`), which the gateway registers again.

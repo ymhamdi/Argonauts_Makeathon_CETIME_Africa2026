@@ -149,6 +149,19 @@ def test_device_to_hedera_to_verifier(server, tmp_path):
     KEEP_DIR.mkdir(parents=True, exist_ok=True)
     verify.copy_db(db, KEEP_DIR / "live_e2e.db")
     net, topic = s.hedera_network, s.hedera_topic_id
+    # key registry (kid, pubkey, site, machines, date) must be readable back from the mirror node
+    from argosec.registry import check_registry, registry_entries
+    lister = verify.mirror_list_fetcher(s.hedera_mirror_url)
+    entries = registry_entries(ROOT / "security" / "devices.json", SITE)
+    for _ in range(30):
+        topic_msgs = lister(s.hedera_topic_id)
+        keys_state = check_registry(entries, topic_msgs)
+        if set(keys_state.values()) == {"registered"}:
+            break
+        time.sleep(2)
+    assert set(keys_state.values()) == {"registered"}, keys_state
+    key_msgs = {m["kid"]: m["_seq"] for m in topic_msgs if m.get("kind") == "key"}
+
     report = {
         "topic": topic,
         "topic_hashscan": f"https://hashscan.io/{net}/topic/{topic}",
@@ -159,6 +172,8 @@ def test_device_to_hedera_to_verifier(server, tmp_path):
                     for r in rep.anchored],
         "untouched": rep.verdict, "one_byte_flip": {"change": what, "verdict": rep_t.verdict},
         "careful_attacker": rep_c.verdict,
+        "key_registry": {kid: {"hcs_seq": seq, "mirror": f"{s.hedera_mirror_url}/api/v1/topics/{topic}/messages/{seq}"}
+                         for kid, seq in sorted(key_msgs.items())},
     }
     (KEEP_DIR / "live_e2e_report.json").write_text(json.dumps(report, indent=2))
     print("\n" + json.dumps(report, indent=2))
