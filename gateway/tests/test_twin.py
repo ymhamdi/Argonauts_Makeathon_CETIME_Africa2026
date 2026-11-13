@@ -72,3 +72,23 @@ def test_twin_data_never_reaches_real_records_or_settlements(settings, devices):
     gw.outbox_step(T0 + 67)
     batches = [json.loads(m) for m in anchor.messages if json.loads(m)["type"] == "batch"]
     assert [b["site"] for b in batches] == ["site1"]
+
+
+def test_simulated_twin_stays_within_thresholds_unless_offset():
+    """The dev-mode simulator: twin follows the plant, --twin-offset 4 raises an alert."""
+    import random
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "security" / "tools"))
+    import sim_nodes
+
+    def raised(offset):
+        tm, rng, out = TwinMonitor(DEP), random.Random(3), []
+        for i in range(60):
+            v = sim_nodes.plant_values(T0 + 5 * i, rng, twin_offset=offset)
+            ts = int((T0 + 5 * i) * 1000)
+            for m in ("heater_1", "twin_heater_1", "chiller_1", "twin_chiller_1", "meter_in_2", "meter_in_3"):
+                out += tm.observe(m, v[m], ts, ts)
+        return [(a["twin"], a["variable"]) for a in out if a["state"] == "raised"]
+    assert raised(0.0) == []
+    assert raised(4.0) == [("twin_heater_1", "T_out")]

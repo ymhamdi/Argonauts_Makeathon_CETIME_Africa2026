@@ -25,6 +25,18 @@ python -m argogw.main --dev                     # 1-minute periods; or ARGONAUTS
 python security/tools/fake_device.py --kid esp32-01 --interval 1   # in another terminal
 ```
 
+### Dev mode without hardware: the 3 simulated nodes
+
+```sh
+python -m argogw.main --dev --sim               # gateway + site1, site2, site3 (twin) every 5 s
+ARGONAUTS_DEV=1 python security/tools/sim_nodes.py --twin-offset 4    # twin drifts -> twin_divergence alert
+ARGONAUTS_DEV=1 python security/tools/demo_overclaim.py --overclaim 30 # honest settlement, then site1
+                                                # over-claims pipe_12 -> MISMATCH flag + alert
+```
+
+The simulator refuses to run unless `ARGONAUTS_DEV=1`: dev keys stand in for the
+boards and sign `measured` for site1/site2.
+
 All settings come from `infra/.env` (see `infra/.env.example`). If Hedera or Neo4j isn't
 configured or is down, the gateway keeps ingesting and the work waits in the outbox,
 retried with exponential backoff (5 s up to 5 min).

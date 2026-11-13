@@ -91,3 +91,81 @@ def test_device_to_gateway_to_dashboard(server, tmp_path):
     assert anchored and anchored[0]["hedera"]["topic"] == "0.0.4242"
     batch_roots = [json.loads(m)["root"] for m in anchor.messages if json.loads(m)["type"] == "batch"]
     assert all(d["root"] in batch_roots for d in anchored)
+
+
+def _gateway(tmp_path, period="6"):
+    env = load_env()
+    s = Settings.from_env(env={**env, "GATEWAY_PERIOD_S": period, "GATEWAY_CLOSE_GRACE_S": "1",
+                               "GATEWAY_DB": str(tmp_path / "gw.db")})
+    return env, Gateway(s, FakeAnchor(), FakeGraph())
+
+
+def test_three_simulated_nodes_end_to_end(server, tmp_path, monkeypatch):
+    """sim_nodes (3 boards, own MQTT logins) -> gateway: real records for site1/site2 only,
+    pipe_12 settled + anchored, pipe_13 only as settlement_sim on site3."""
+    import nats
+    import sim_nodes
+
+    monkeypatch.setenv("ARGONAUTS_DEV", "1")
+    env, gw = _gateway(tmp_path)
+
+    async def run():
+        stop = asyncio.Event()
+        gw_task = asyncio.create_task(gw.run(stop))
+        ctx = ssl.create_default_context(cafile=str(ROOT / env["NATS_CA"]))
+        dash = await nats.connect("tls://localhost:4222", tls=ctx, user="dashboard",
+                                  password=env["NATS_PASS_DASHBOARD"])
+        seen = []
+
+        async def cb(m):
+            seen.append((m.subject, json.loads(m.data)))
+        await dash.subscribe("argonauts.>", cb=cb)
+        await asyncio.sleep(1)
+        args = sim_nodes.parser(env).parse_args(["--interval", "1", "--count", "16", "--seed", "7"])
+        await asyncio.to_thread(sim_nodes.Simulator(args, env).run)
+        for _ in range(150):
+            if any(s == "argonauts.site1.proof.status" and d.get("kind") == "settlement"
+                   and d["state"] == "anchored" for s, d in seen):
+                break
+            await asyncio.sleep(0.1)
+        stop.set()
+        await gw_task
+        await dash.close()
+        return seen
+
+    seen = asyncio.run(run())
+    subs = {s for s, _ in seen}
+    assert {"argonauts.site1.meter_out_1.record", "argonauts.site2.meter_in_2.record"} <= subs
+    assert not any(s.startswith("argonauts.site3.") and s.endswith(".record") for s in subs)
+    real = [d["settlement"] for s, d in seen if s == "argonauts.site1.settlement"]
+    sim = [d["settlement"] for s, d in seen if s == "argonauts.site3.settlement_sim"]
+    assert real and all(r["pipe"] == "pipe_12" and r["type"] == "settlement" for r in real)
+    assert any(r["status"] == "ok" for r in real)
+    assert sim and all(r["pipe"] == "pipe_13" and r["type"] == "settlement_sim" for r in sim)
+    assert not any(d.get("reason") for s, d in seen if s.endswith("security.reject"))
+
+
+def test_overclaim_demo_script(server, tmp_path, monkeypatch, capsys):
+    """security/tools/demo_overclaim.py against a live gateway: ok, then MISMATCH."""
+    import demo_overclaim
+
+    monkeypatch.setenv("ARGONAUTS_DEV", "1")
+    env, gw = _gateway(tmp_path)
+
+    async def run():
+        stop = asyncio.Event()
+        gw_task = asyncio.create_task(gw.run(stop))
+        await asyncio.sleep(1)
+        rc = await asyncio.to_thread(demo_overclaim.main, ["--interval", "1", "--overclaim", "30",
+                                                           "--timeout", "90", "--seed", "11"])
+        stop.set()
+        await gw_task
+        return rc
+
+    rc = asyncio.run(run())
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "-> OK" in out and "-> MISMATCH" in out and "ALERT       CRITICAL pipe_12" in out
+    assert "DEMO PASSED" in out
+    assert gw.store.db.execute("SELECT COUNT(*) FROM settlements WHERE pipe='pipe_12' AND status='mismatch' "
+                               "AND state='flagged'").fetchone()[0] >= 1
