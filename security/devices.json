@@ -12,6 +12,12 @@
       "pubkey": "ROpV9cAScbU+WisuSjeY8zIXhyDbMLJnaxtbVqH+YBo=",
       "created": "2026-11-13T09:29:57+00:00",
       "revoked": false
+    },
+    "esp32-03": {
+      "alg": "ed25519",
+      "pubkey": "LZ9lmhKOGSU6Hg92Rqa+zRxxjvwvs/+Gn4AHrs6PADc=",
+      "created": "2026-11-13T17:14:47+00:00",
+      "revoked": false
     }
   }
 }
