@@ -62,4 +62,5 @@ Message formats: `contract/README.md`.
 ```sh
 pytest gateway/tests                     # mocked Hedera + Neo4j
 ARGO_NATS_SERVER=/path/to/nats-server pytest gateway/tests/test_live_e2e.py   # real NATS/MQTT/TLS
+ARGO_NATS_SERVER=... ARGO_HEDERA_LIVE=1 pytest -s gateway/tests/test_live_hedera.py   # + real Hedera testnet + mirror-node verify
 ```

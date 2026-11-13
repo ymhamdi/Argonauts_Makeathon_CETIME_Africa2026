@@ -18,7 +18,6 @@ import argparse
 import base64
 import datetime as dt
 import json
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -236,10 +235,22 @@ def _ts(s: str | None) -> int | None:
 
 
 # --------------------------------------------------------------------------- tamper demo
+def copy_db(src: Path, dst: Path) -> None:
+    """Consistent copy of a live SQLite DB. The gateway runs in WAL mode, so a plain file
+    copy can miss everything not yet checkpointed; the backup API includes the WAL."""
+    s = sqlite3.connect(f"file:{Path(src).as_posix()}?mode=ro", uri=True)
+    d = sqlite3.connect(dst)
+    try:
+        s.backup(d)
+    finally:
+        d.close()
+        s.close()
+
+
 def tamper_copy(src: Path, dst: Path, machine: str | None, site: dict) -> str:
     """Change one raw value in a COPY and also 'fix up' the local record + root, like a
     careful attacker would. Returns a description of the change."""
-    shutil.copyfile(src, dst)
+    copy_db(src, dst)
     db = sqlite3.connect(dst)
     db.row_factory = sqlite3.Row
     q = ("SELECT r.* FROM readings r JOIN batches b ON b.period_start=r.period_start "

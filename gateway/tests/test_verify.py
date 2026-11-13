@@ -134,3 +134,20 @@ def test_mirror_fetcher_parses_response(monkeypatch):
     monkeypatch.setattr(verify.httpx, "get", lambda url, timeout: R())
     m = verify.mirror_fetcher("https://mirror.example")("0.0.42", 7)
     assert m["root"] == "ab" and m["_consensus_timestamp"] == "1763028901.000000001"
+
+
+def test_copy_db_includes_uncheckpointed_wal(tmp_path):
+    """The gateway DB is in WAL mode: a plain file copy can miss recent rows."""
+    src = tmp_path / "live.db"
+    w = sqlite3.connect(src)
+    w.execute("PRAGMA journal_mode=WAL")
+    w.execute("PRAGMA wal_autocheckpoint=0")
+    w.execute("CREATE TABLE t (x)")
+    w.execute("INSERT INTO t VALUES (42)")
+    w.commit()  # still open: rows live only in live.db-wal
+    dst = tmp_path / "copy.db"
+    verify.copy_db(src, dst)
+    w.close()
+    c = sqlite3.connect(dst)
+    assert c.execute("SELECT x FROM t").fetchall() == [(42,)]
+    c.close()
