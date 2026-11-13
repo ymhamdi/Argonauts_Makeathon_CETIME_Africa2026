@@ -6,6 +6,7 @@ and security/verify.py (audit) produce byte-identical records.
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
@@ -91,6 +92,24 @@ def build_record(
         "raw_digest": raw_digest(rs),
     }
     return normalise(rec)
+
+
+def rebuild_period(rows: Iterable[Mapping[str, Any]], site: Mapping[str, Any], start: int,
+                   period_s: int) -> list[dict[str, Any]]:
+    """All records of one period from raw rows (keys: kid, machine, seq, ts, body),
+    sorted by machine id = Merkle leaf order. Used by the gateway and the verifier."""
+    power = {m["id"]: [v["name"] for v in m["variables"] if v["unit"] == "W"] for m in site["machines"]}
+    by_machine: dict[str, list[Reading]] = {}
+    kid_of: dict[str, str] = {}
+    for r in rows:
+        values = json.loads(r["body"])["values"]
+        by_machine.setdefault(r["machine"], []).append(Reading(r["seq"], r["ts"], r["body"], values))
+        kid_of.setdefault(r["machine"], r["kid"])
+    return [
+        build_record(site=site["site"], machine=m, device=kid_of[m], start=start, period_s=period_s,
+                     readings=by_machine[m], power_vars=power.get(m, ()))
+        for m in sorted(by_machine)
+    ]
 
 
 def record_bytes(record: Mapping[str, Any]) -> bytes:

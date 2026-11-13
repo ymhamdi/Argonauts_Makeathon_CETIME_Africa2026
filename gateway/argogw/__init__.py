@@ -1,0 +1,1 @@
+"""ARGONAUTS trust gateway."""

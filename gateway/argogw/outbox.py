@@ -1,0 +1,136 @@
+"""Outbox: every Hedera / Neo4j write goes through SQLite first and is retried with
+exponential backoff until it succeeds. Nothing is lost if either is down; the
+gateway keeps ingesting meanwhile."""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any, Callable
+
+from .aggregator import anchor_message
+from .anchor import Anchor
+from .graph import Graph
+from .store import Store
+
+log = logging.getLogger("argogw.outbox")
+
+BACKOFF_BASE_S = 5.0
+BACKOFF_MAX_S = 300.0
+
+
+def backoff(attempts: int) -> float:
+    return min(BACKOFF_BASE_S * 2 ** max(attempts - 1, 0), BACKOFF_MAX_S)
+
+
+def config_message(cfg) -> bytes:
+    return json.dumps({"v": 1, "type": "config", "site": cfg["site"], "sha256": cfg["hash"]},
+                      separators=(",", ":")).encode()
+
+
+def proof_status(store: Store, batch_id: str, now: float | None = None) -> dict[str, Any]:
+    now = time.time() if now is None else now
+    b = store.batch(batch_id)
+    pending_graph = store.db.execute(
+        "SELECT COUNT(*) FROM outbox WHERE done_at IS NULL AND ref=? AND kind LIKE 'neo4j_%'",
+        (batch_id,)).fetchone()[0]
+    return {
+        "batch": batch_id, "root": b["root"], "n": b["n"], "state": b["state"],
+        "hedera": ({"topic": b["hedera_topic"], "seq": b["hedera_seq"], "tx": b["hedera_tx"]}
+                   if b["hedera_tx"] else None),
+        "neo4j": "pending" if pending_graph else "written",
+        "attempts": b["attempts"], "ts": int(now * 1000),
+    }
+
+
+class OutboxWorker:
+    def __init__(self, store: Store, anchor: Anchor | None, graph: Graph | None,
+                 site: dict[str, Any], network: str = "testnet"):
+        self.store = store
+        self.anchor = anchor
+        self.graph = graph
+        self.site = site
+        self.network = network
+        self._now = time.time()
+        self.handlers: dict[str, Callable[[str], None]] = {
+            "hedera_batch": self._hedera_batch,
+            "neo4j_batch": self._neo4j_batch,
+            "neo4j_anchor": self._neo4j_anchor,
+            "neo4j_site": self._neo4j_site,
+            "hedera_config": self._hedera_config,
+            "neo4j_config": self._neo4j_config,
+        }
+
+    # ------------------------------------------------------------------ loop
+    def run_due(self, now: float | None = None) -> list[str]:
+        """Process due items once. Returns batch ids whose proof status changed."""
+        now = time.time() if now is None else now
+        self._now = now
+        changed: list[str] = []
+        for item in self.store.due(now):
+            kind, ref = item["kind"], item["ref"]
+            try:
+                self.handlers[kind](ref)
+            except Exception as e:  # noqa: BLE001 - any failure => retry later
+                attempts = item["attempts"] + 1
+                err = f"{type(e).__name__}: {e}"
+                self.store.outbox_failed(item["id"], attempts, now + backoff(attempts), err)
+                log.warning("outbox %s %s failed (attempt %d, retry in %.0fs): %s",
+                            kind, ref, attempts, backoff(attempts), err)
+                if kind == "hedera_batch":
+                    self.store.update_batch(ref, state="retrying", attempts=attempts)
+                    changed.append(ref)
+                continue
+            self.store.outbox_done(item["id"], now)
+            if kind in ("hedera_batch", "neo4j_batch", "neo4j_anchor"):
+                changed.append(ref)
+        return list(dict.fromkeys(changed))
+
+    # ------------------------------------------------------------------ handlers
+    def _need_anchor(self) -> Anchor:
+        if self.anchor is None:
+            raise RuntimeError("Hedera not configured")
+        return self.anchor
+
+    def _need_graph(self) -> Graph:
+        if self.graph is None:
+            raise RuntimeError("Neo4j not configured")
+        return self.graph
+
+    def _hedera_batch(self, bid: str) -> None:
+        b = self.store.batch(bid)
+        if b["state"] == "anchored":
+            return
+        res = self._need_anchor().submit(anchor_message(dict(b)))
+        with self.store.tx():
+            self.store.update_batch(bid, state="anchored", hedera_topic=res.topic, hedera_seq=res.seq,
+                                    hedera_tx=res.tx_id, attempts=b["attempts"] + 1)
+            self.store.enqueue("neo4j_anchor", bid, self._now)
+
+    def _neo4j_batch(self, bid: str) -> None:
+        b = dict(self.store.batch(bid))
+        recs = [{"idx": r["idx"], "leaf": r["leaf"], "record": json.loads(r["record"])}
+                for r in self.store.batch_records(bid)]
+        self._need_graph().write_batch(b, recs)
+
+    def _neo4j_anchor(self, bid: str) -> None:
+        b = self.store.batch(bid)
+        self._need_graph().write_anchor(bid, b["hedera_topic"], b["hedera_seq"], b["hedera_tx"], self.network)
+
+    def _neo4j_site(self, _site_id: str) -> None:
+        self._need_graph().write_site(self.site)
+
+    def _hedera_config(self, h: str) -> None:
+        c = self.store.config(h)
+        if c["state"] == "anchored":
+            return
+        res = self._need_anchor().submit(config_message(c))
+        with self.store.tx():
+            self.store.update_config(h, state="anchored", hedera_topic=res.topic, hedera_seq=res.seq,
+                                     hedera_tx=res.tx_id)
+            self.store.enqueue("neo4j_config", h, self._now)
+
+    def _neo4j_config(self, h: str) -> None:
+        c = dict(self.store.config(h))
+        c["network"] = self.network
+        self._need_graph().write_config(c)
