@@ -1,0 +1,101 @@
+"""15-minute records: the leaves of the Merkle tree.
+
+build_record() is a pure function of the signed raw readings, so the gateway (live)
+and security/verify.py (audit) produce byte-identical records.
+"""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping
+
+from .canonical import canonical_json, normalise
+from .merkle import leaf_hash
+
+RECORD_VERSION = 1
+DEFAULT_MAX_GAP_S = 30  # no energy is integrated across gaps longer than this
+
+
+@dataclass(frozen=True)
+class Reading:
+    seq: int
+    ts: int            # ms, from the signed body
+    body_str: str      # exact signed body text
+    values: Mapping[str, Any]
+
+
+def period_start(ts_ms: int, period_s: int) -> int:
+    return (ts_ms // 1000) // period_s * period_s
+
+
+def raw_digest(readings: Iterable[Reading]) -> str:
+    """SHA-256( SHA-256(body_1) || SHA-256(body_2) || ... ) in seq order."""
+    h = hashlib.sha256()
+    for r in sorted(readings, key=lambda r: r.seq):
+        h.update(hashlib.sha256(r.body_str.encode("utf-8")).digest())
+    return h.hexdigest()
+
+
+def _kwh(points: list[tuple[int, float]], max_gap_s: float) -> float:
+    """Trapezoid integration of W over ms timestamps -> kWh."""
+    wh = 0.0
+    for (t0, p0), (t1, p1) in zip(points, points[1:]):
+        dt_s = (t1 - t0) / 1000.0
+        if 0 < dt_s <= max_gap_s:
+            wh += (p0 + p1) / 2.0 * dt_s / 3600.0
+    return wh / 1000.0
+
+
+def build_record(
+    *,
+    site: str,
+    machine: str,
+    device: str,
+    start: int,
+    period_s: int,
+    readings: Iterable[Reading],
+    power_vars: Iterable[str] = (),
+    max_gap_s: float = DEFAULT_MAX_GAP_S,
+) -> dict[str, Any]:
+    rs = sorted(readings, key=lambda r: r.seq)
+    if not rs:
+        raise ValueError("a record needs at least one reading")
+    names = sorted({k for r in rs for k in r.values})
+    avg, mn, mx = {}, {}, {}
+    for name in names:
+        vals = [float(r.values[name]) for r in rs if r.values.get(name) is not None]
+        if vals:
+            avg[name] = sum(vals) / len(vals)
+            mn[name] = min(vals)
+            mx[name] = max(vals)
+    kwh = {}
+    by_ts = sorted(rs, key=lambda r: (r.ts, r.seq))
+    for name in sorted(set(power_vars)):
+        pts = [(r.ts, float(r.values[name])) for r in by_ts if r.values.get(name) is not None]
+        if pts:
+            kwh[name] = _kwh(pts, max_gap_s)
+    rec = {
+        "v": RECORD_VERSION,
+        "site": site,
+        "machine": machine,
+        "device": device,
+        "period_start": start,
+        "period_end": start + period_s,
+        "n": len(rs),
+        "seq_first": rs[0].seq,
+        "seq_last": rs[-1].seq,
+        "avg": avg,
+        "min": mn,
+        "max": mx,
+        "kwh": kwh,
+        "raw_digest": raw_digest(rs),
+    }
+    return normalise(rec)
+
+
+def record_bytes(record: Mapping[str, Any]) -> bytes:
+    return canonical_json(record)
+
+
+def record_leaf(record: Mapping[str, Any]) -> bytes:
+    return leaf_hash(record_bytes(record))
