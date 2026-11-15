@@ -33,6 +33,7 @@ L.ensure_venv()
 PY = str(L.VENV_PY if L.VENV_PY.exists() else sys.executable)
 SITES = ("site1", "site2", "site3")
 DEV_ENV = {"ARGONAUTS_DEV": "1", "PYTHONUNBUFFERED": "1"}
+DEV_PERIOD_S = 60          # gateway --dev
 
 
 def _gateway_cmd() -> list[str]:
@@ -115,9 +116,13 @@ def _start_sim(site: str) -> int:
                    DEV_ENV)
 
 
-def _wait_anchored(obs: L.Observer, since: int, timeout: float, R: L.Results, what: str) -> dict | None:
+def _wait_anchored(obs: L.Observer, since: int, timeout: float, R: L.Results, what: str,
+                   min_start: int = 0) -> dict | None:
+    """First batch anchored after `since` whose period starts at or after `min_start` (so a
+    batch of data left from an earlier run, closed at gateway start, does not count)."""
     m = obs.wait(lambda s, d: s.endswith("proof.status") and isinstance(d, dict) and d.get("kind") == "batch"
-                 and d.get("state") == "anchored" and d.get("hedera"), timeout, since)
+                 and d.get("state") == "anchored" and d.get("hedera")
+                 and int(d["batch"].split(":")[1]) >= min_start, timeout, since)
     if m is None:
         R.check(False, what, f"no batch anchored within {timeout:.0f} s (python scripts/demo.py status)")
         return None
@@ -132,6 +137,7 @@ def cmd_sim(a, R: L.Results) -> None:
     L.control(overclaim=0, twin_offset=0, stop=[])
     obs = L.Observer()
     mark = obs.mark()
+    first_period = int(time.time()) // DEV_PERIOD_S * DEV_PERIOD_S   # the batch must hold THIS run's data
     for s in sites:
         if L.pid_of(f"sim-{s}"):
             R.info(f"{s} already running (pid {L.pid_of(f'sim-{s}')})")
@@ -147,7 +153,7 @@ def cmd_sim(a, R: L.Results) -> None:
     R.check(online >= set(machines), f"{len(machines)} machines online ({', '.join(sites)})",
             "" if online >= set(machines) else f"missing {sorted(set(machines) - online)}")
     if any(s in ("site1", "site2") for s in sites):
-        _wait_anchored(obs, mark, 150, R, "first period closed, Merkle root anchored on Hedera")
+        _wait_anchored(obs, mark, 150, R, "first period closed, Merkle root anchored on Hedera", first_period)
     obs.close()
 
 
@@ -404,7 +410,7 @@ COMMANDS = {"start": cmd_start, "sim": cmd_sim, "tamper": cmd_tamper, "overclaim
             "status": cmd_status, "stop": cmd_stop, "all": cmd_all}
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("start")
@@ -420,7 +426,11 @@ def main(argv=None) -> int:
     sp.add_parser("status").add_argument("--links", action="store_true", help="look up HashScan links (mirror node)")
     sp.add_parser("stop").add_argument("--stack", action="store_true", help="also stop the NATS/Neo4j containers")
     sp.add_parser("all").add_argument("--native-nats", action="store_true")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    a = build_parser().parse_args(argv)
     R = L.Results()
     t = time.time()
     COMMANDS[a.cmd](a, R)
