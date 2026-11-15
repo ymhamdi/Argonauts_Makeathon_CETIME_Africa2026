@@ -55,7 +55,7 @@ def published(settings, devices):
                                                                 devices.env(info["device"], m, t), now=t)]
         out += [json.loads(p) for _, p in gw.tick(T0 + 60 * period + 66)]
         out += [json.loads(p) for _, p in gw.outbox_step(T0 + 60 * period + 67)]
-    e = devices.env("esp32-01", "heater_1", T0 + 130, {"T_out": 55.0})
+    e = devices.env("esp32-01", "heater_1", T0 + 130, {"P_heater": 290.0})
     gw.on_message("argonauts.site1.heater_1.telemetry", e, now=T0 + 130)
     out += [json.loads(p) for _, p in gw.on_message("argonauts.site1.heater_1.telemetry", e, now=T0 + 130)]
     return out

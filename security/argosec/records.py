@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping
 
 from .canonical import canonical_json, normalise
 from .merkle import leaf_hash
+from .siteconfig import machine_index
 
 RECORD_VERSION = 1
 DEFAULT_MAX_GAP_S = 30  # no energy is integrated across gaps longer than this
@@ -111,7 +112,8 @@ def rebuild_period(rows: Iterable[Mapping[str, Any]], dep: Mapping[str, Any], si
         raise ValueError(f"unknown site {site_id!r}")
     if site["source"] != "measured":
         raise NotRealDataError(f"{site_id} is a {site['source']} site: it has no real records")
-    power = {m["id"]: [v["name"] for v in m["variables"] if v["unit"] == "W"] for m in site["machines"]}
+    idx = machine_index(dep)
+    power = {m["id"]: idx[m["id"]]["power_vars"] for m in site["machines"]}
     by_machine: dict[str, list[Reading]] = {}
     kid_of: dict[str, str] = {}
     for r in rows:

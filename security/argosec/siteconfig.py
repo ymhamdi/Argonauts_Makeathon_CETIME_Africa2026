@@ -1,18 +1,25 @@
-"""Deployment config (site.json v2) validation, indexes and fingerprint.
+"""Deployment config (site.json v3) validation, indexes and fingerprint.
 
-One file describes the whole deployment: several sites (measured nodes and digital
-twins), their machines, and the pipes between sites. Structure:
+One file describes the whole deployment: the machine TYPES (templates: variables and
+parameters, each with its unit), several sites (measured nodes and digital twins) whose
+machines are instances of those types, and the pipes between sites. Structure:
 contract/site.schema.json. Semantic rules ("type check", P = (A, L, tau)):
 
+  * types: variable names unique (base + variant), port temperatures name a degC
+    parameter, order rules compare two parameters of the same unit, `range` only on
+    numeric units; pipe_meter = flow [L/min], T_supply, T_return [degC]; ambient = T_amb
+  * instances: known type (+ variant iff the type has variants); every required
+    parameter present, no unknown parameter, unit == the type's unit, limits
+    (exclusive_min/min/max) and order rules hold (physical plausibility, after Ons's
+    integration_machines step 5), one ambient machine per site
   * unique site ids; machine ids unique across the deployment; reserved ids
   * every carrier used is declared
   * links stay inside one site; source has an output and target an input of the
     link carrier; T_out(source) >= T_in_min(target) (<= T_in_max for cold)
   * per-kid machine binding: a kid signs for machines of ONE site only
-  * twin rules: `twin_of` only in simulated sites, pointing at a measured machine with
-    common variables; `divergence_thresholds` only on simulated sites
-  * ports: machine + heat meter of the same site, carrier/direction consistent;
-    meters are heat_meter with flow (L/min), T_supply, T_return (degC)
+  * twin rules: `twin_of` only in simulated sites, pointing at a measured machine of
+    the same type and variant; `divergence_thresholds` only on simulated sites
+  * ports: machine + pipe meter of the same site, carrier/direction consistent
   * pipes: out port -> in port, carrier equal on pipe and both ports, temperature
     compatible; `physical` only between measured sites, anything touching a simulated
     site must be `virtual` (it settles to settlement_sim only)
@@ -22,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import operator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -36,9 +44,15 @@ SCHEMA_PATH = CONTRACT_DIR / "site.schema.json"
 # argonauts.<site>.<x> subjects published by the gateway would collide with a machine of that name
 RESERVED_IDS = {"proof", "security", "gateway", "settlement", "settlement_sim", "alert"}
 SOURCES = ("measured", "simulated")
-METER_TYPE = "heat_meter"
+METER_TYPE = "pipe_meter"
 METER_VARS = {"flow": "L/min", "T_supply": "degC", "T_return": "degC"}
+AMBIENT_TYPE = "ambient"
+AMBIENT_VARS = {"T_amb": "degC"}
+BOOL_UNIT = "bool"
+POWER_UNIT = "W"
 DEFAULT_MARGIN_PCT = 5.0
+_OPS = {"<": operator.lt, "<=": operator.le}
+_PORT_TEMPS = {"inputs": ("T_in_min", "T_in_max"), "outputs": ("T_out",)}
 
 
 def load_site(path: str | Path) -> dict[str, Any]:
@@ -54,9 +68,57 @@ def _schema() -> dict[str, Any]:
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
+# ----------------------------------------------------------------------------- templates
+class TemplateError(ValueError):
+    pass
+
+
+def resolve_type(dep: dict[str, Any], type_name: str, variant: str | None = None) -> dict[str, Any]:
+    """Merged template of a type (+ variant): inputs, outputs, params, rules, variables.
+    Variant entries are appended to the base ones."""
+    types = dep.get("machine_types", {})
+    if type_name not in types:
+        raise TemplateError(f"unknown machine type {type_name!r}")
+    t = types[type_name]
+    variants = t.get("variants", {})
+    if variants and variant is None:
+        raise TemplateError(f"type {type_name} has variants ({', '.join(sorted(variants))}): set \"variant\"")
+    if variant is not None and variant not in variants:
+        raise TemplateError(f"unknown variant {variant!r} of type {type_name}"
+                            + (f" (variants: {', '.join(sorted(variants))})" if variants else " (it has none)"))
+    parts = [t] + ([variants[variant]] if variant is not None else [])
+    out: dict[str, Any] = {"type": type_name, "variant": variant, "emulates": t.get("emulates"),
+                           "inputs": [], "outputs": [], "params": {}, "rules": [], "variables": []}
+    for part in parts:
+        for key in ("inputs", "outputs", "rules", "variables"):
+            out[key] += part.get(key, [])
+        out["params"].update(part.get("params", {}))
+    return out
+
+
+def resolve_machine(dep: dict[str, Any], m: dict[str, Any]) -> dict[str, Any]:
+    """A machine instance expanded with its template: ports carry numeric temperatures
+    (taken from the instance's parameters), variables carry name/unit/kind/range."""
+    t = resolve_type(dep, m["type"], m.get("variant"))
+    values = {k: v["value"] for k, v in m.get("params", {}).items()}
+    ports = {}
+    for side, temps in _PORT_TEMPS.items():
+        ports[side] = []
+        for spec in t[side]:
+            port = {"carrier": spec["carrier"]}
+            for key in temps:
+                if key in spec and spec[key] in values:
+                    port[key] = values[spec[key]]
+            ports[side].append(port)
+    return {"id": m["id"], "type": m["type"], "variant": m.get("variant"), "device": m["device"],
+            "twin_of": m.get("twin_of"), "emulates": t["emulates"], "inputs": ports["inputs"],
+            "outputs": ports["outputs"], "variables": t["variables"], "params": values,
+            "param_specs": t["params"], "param_meta": m.get("params", {})}
+
+
 # ----------------------------------------------------------------------------- indexes
 def iter_machines(dep: dict[str, Any]) -> Iterator[tuple[dict, dict]]:
-    """(site, machine) for every machine of the deployment."""
+    """(site, machine instance) for every machine of the deployment."""
     for s in dep["sites"]:
         for m in s["machines"]:
             yield s, m
@@ -67,21 +129,46 @@ def site_index(dep: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def machine_index(dep: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """machine id -> {site, source, device, type, params, variables {name: unit},
-    power_vars, twin_of}."""
+    """machine id -> {site, source, device, type, variant, params {name: value},
+    variables {name: unit}, var_specs {name: {unit, kind, range...}}, power_vars,
+    twin_of} for a VALID config."""
     out = {}
     for s, m in iter_machines(dep):
+        r = resolve_machine(dep, m)
         out[m["id"]] = {
             "site": s["id"],
             "source": s["source"],
             "device": m["device"],
             "type": m["type"],
-            "params": m.get("params", {}),
-            "variables": {v["name"]: v["unit"] for v in m["variables"]},
-            "power_vars": sorted(v["name"] for v in m["variables"] if v["unit"] == "W"),
+            "variant": m.get("variant"),
+            "params": r["params"],
+            "variables": {v["name"]: v["unit"] for v in r["variables"]},
+            "var_specs": {v["name"]: v for v in r["variables"]},
+            "power_vars": sorted(v["name"] for v in r["variables"] if v["unit"] == POWER_UNIT),
             "twin_of": m.get("twin_of"),
         }
     return out
+
+
+def check_values(var_specs: dict[str, dict[str, Any]], values: dict[str, Any]) -> str | None:
+    """None if `values` fit the machine's variables (names, unit type, range), else why.
+    null is always allowed (sensor missing); bool units take true/false only."""
+    for k, v in values.items():
+        spec = var_specs.get(k)
+        if spec is None:
+            return f"unknown variable {k!r}"
+        if v is None:
+            continue
+        if spec["unit"] == BOOL_UNIT:
+            if not isinstance(v, bool):
+                return f"{k} [bool] must be true/false"
+            continue
+        if isinstance(v, bool):
+            return f"{k} [{spec['unit']}] must be a number, not a bool"
+        lo_hi = spec.get("range")
+        if lo_hi and not lo_hi[0] <= v <= lo_hi[1]:
+            return f"{k}={v} outside [{lo_hi[0]}, {lo_hi[1]}] {spec['unit']}"
+    return None
 
 
 def device_machines(dep: dict[str, Any]) -> dict[str, list[str]]:
@@ -165,7 +252,84 @@ def _ports_of(m: dict, carrier: str, direction: str) -> list[dict]:
     return [p for p in m["inputs" if direction == "in" else "outputs"] if p["carrier"] == carrier]
 
 
+def _check_types(dep: dict[str, Any], carriers: set[str]) -> list[str]:
+    errors = []
+    for tname, t in dep["machine_types"].items():
+        for vname in sorted(t.get("variants", {})) or [None]:
+            r = resolve_type(dep, tname, vname)
+            where = f"machine type {tname}" + (f"/{vname}" if vname else "")
+            names = [v["name"] for v in r["variables"]]
+            for n in sorted({n for n in names if names.count(n) > 1}):
+                errors.append(f"{where}: duplicate variable {n!r}")
+            for v in r["variables"]:
+                if "range" in v:
+                    lo, hi = v["range"]
+                    if v["unit"] == BOOL_UNIT:
+                        errors.append(f"{where}: {v['name']} is bool, it cannot have a range")
+                    elif lo > hi:
+                        errors.append(f"{where}: {v['name']} range [{lo}, {hi}] is empty")
+                if v["kind"] == "estimated" and not v.get("formula"):
+                    errors.append(f"{where}: estimated variable {v['name']} needs a formula")
+            params = r["params"]
+            for side, temps in _PORT_TEMPS.items():
+                for spec in r[side]:
+                    if spec["carrier"] not in carriers:
+                        errors.append(f"{where}: carrier {spec['carrier']!r} not declared in carriers")
+                    for key in temps:
+                        ref = spec.get(key)
+                        if ref is None:
+                            continue
+                        if ref not in params:
+                            errors.append(f"{where}: {side} {key} names unknown parameter {ref!r}")
+                        elif params[ref]["unit"] != "degC":
+                            errors.append(f"{where}: {side} {key} -> {ref} must be in degC, not {params[ref]['unit']}")
+            for a, op, b in r["rules"]:
+                missing = [x for x in (a, b) if x not in params]
+                if missing:
+                    errors.append(f"{where}: rule [{a} {op} {b}] names unknown parameter {', '.join(missing)}")
+                elif params[a]["unit"] != params[b]["unit"]:
+                    errors.append(f"{where}: rule [{a} {op} {b}] compares {params[a]['unit']} with {params[b]['unit']}")
+            units = {v["name"]: v["unit"] for v in r["variables"]}
+            for special, needed in ((METER_TYPE, METER_VARS), (AMBIENT_TYPE, AMBIENT_VARS)):
+                if tname == special:
+                    for name, unit in needed.items():
+                        if units.get(name) != unit:
+                            errors.append(f"{where}: needs variable {name} [{unit}]")
+    return errors
+
+
+def _check_params(mid: str, m: dict, r: dict) -> list[str]:
+    """Units, presence, limits and order rules of an instance's parameters."""
+    errors = []
+    specs, given = r["params"], m.get("params", {})
+    for name in sorted(given):
+        if name not in specs:
+            errors.append(f"{mid}.params.{name}: unknown parameter for type {m['type']}")
+            continue
+        spec, p = specs[name], given[name]
+        if p["unit"] != spec["unit"]:
+            errors.append(f"{mid}.params.{name}: unit {p['unit']!r} but type {m['type']} declares {spec['unit']!r}")
+            continue
+        v = p["value"]
+        if "exclusive_min" in spec and not v > spec["exclusive_min"]:
+            errors.append(f"{mid}.params.{name}: {v} {spec['unit']} must be > {spec['exclusive_min']}")
+        if "min" in spec and v < spec["min"]:
+            errors.append(f"{mid}.params.{name}: {v} {spec['unit']} below the minimum {spec['min']}")
+        if "max" in spec and v > spec["max"]:
+            errors.append(f"{mid}.params.{name}: {v} {spec['unit']} above the maximum {spec['max']}")
+    for name in sorted(specs):
+        if specs[name].get("required", True) and name not in given:
+            errors.append(f"{mid}.params.{name}: missing (required by type {m['type']}, unit {specs[name]['unit']})")
+    ok = {k: given[k]["value"] for k in given if k in specs and given[k]["unit"] == specs[k]["unit"]}
+    for a, op, b in r["rules"]:
+        if a in ok and b in ok and not _OPS[op](ok[a], ok[b]):
+            errors.append(f"{mid}: {a} ({ok[a]}) must be {op} {b} ({ok[b]})")
+    return errors
+
+
 def _check_machines(dep, carriers, known_kids) -> tuple[list[str], dict[str, tuple[dict, dict]]]:
+    """Returns errors and machine id -> (site, resolved machine). A machine whose
+    template cannot be resolved has no ports (no follow-up link/port errors)."""
     errors: list[str] = []
     machines: dict[str, tuple[dict, dict]] = {}
     site_ids: set[str] = set()
@@ -176,25 +340,26 @@ def _check_machines(dep, carriers, known_kids) -> tuple[list[str], dict[str, tup
         site_ids.add(s["id"])
         if "divergence_thresholds" in s and s["source"] != "simulated":
             errors.append(f"{s['id']}: divergence_thresholds only make sense on a simulated (twin) site")
+        n_amb = sum(1 for m in s["machines"] if m["type"] == AMBIENT_TYPE)
+        if n_amb != 1:
+            errors.append(f"{s['id']}: needs exactly one {AMBIENT_TYPE} machine (T_amb per site), has {n_amb}")
         for m in s["machines"]:
             mid = m["id"]
             if mid in machines:
                 errors.append(f"duplicate machine id {mid!r} (ids are unique across all sites)")
             if mid in RESERVED_IDS:
                 errors.append(f"machine id {mid!r} is reserved (gateway subject)")
-            machines[mid] = (s, m)
             kid_sites.setdefault(m["device"], set()).add(s["id"])
-            names = [x["name"] for x in m["variables"]]
-            if len(names) != len(set(names)):
-                errors.append(f"{mid}: duplicate variable names")
-            for port in m["inputs"] + m["outputs"]:
-                if port["carrier"] not in carriers:
-                    errors.append(f"{mid}: carrier {port['carrier']!r} not declared in carriers")
-            if m["type"] == METER_TYPE:
-                units = {v["name"]: v["unit"] for v in m["variables"]}
-                for name, unit in METER_VARS.items():
-                    if units.get(name) != unit:
-                        errors.append(f"{mid}: heat_meter needs variable {name} [{unit}]")
+            try:
+                t = resolve_type(dep, m["type"], m.get("variant"))
+            except TemplateError as e:
+                errors.append(f"{mid}: {e}")
+                machines[mid] = (s, {"id": mid, "type": m["type"], "variant": m.get("variant"),
+                                     "inputs": [], "outputs": [], "variables": [], "unresolved": True,
+                                     "twin_of": m.get("twin_of")})
+                continue
+            errors += _check_params(mid, m, t)
+            machines[mid] = (s, resolve_machine(dep, m))
     for kid, sites in sorted(kid_sites.items()):
         if len(sites) > 1:
             errors.append(f"device {kid} signs for machines in several sites ({', '.join(sorted(sites))}); "
@@ -217,10 +382,13 @@ def _check_machines(dep, carriers, known_kids) -> tuple[list[str], dict[str, tup
         elif machines[target][0]["source"] != "measured":
             errors.append(f"{mid}: twin_of {target} must be a measured machine")
         else:
-            mine = {v["name"]: v["unit"] for v in m["variables"]}
-            theirs = {v["name"]: v["unit"] for v in machines[target][1]["variables"]}
-            if not any(theirs.get(n) == u for n, u in mine.items()):
-                errors.append(f"{mid}: no variable in common with {target} (name and unit)")
+            other = machines[target][1]
+            mine = (m["type"], m.get("variant"))
+            theirs = (other["type"], other.get("variant"))
+            if mine != theirs:
+                def fmt(tv):
+                    return tv[0] + (f"/{tv[1]}" if tv[1] else "")
+                errors.append(f"{mid}: twin_of {target} must have the same type ({fmt(theirs)}), not {fmt(mine)}")
     return errors, machines
 
 
@@ -242,6 +410,8 @@ def _check_links(dep, carriers, machines) -> list[str]:
                 continue
             if src == dst:
                 errors.append(f"{where}: a machine cannot feed itself")
+            if machines[src][1].get("unresolved") or machines[dst][1].get("unresolved"):
+                continue
             outs = _ports_of(machines[src][1], c, "out")
             ins = _ports_of(machines[dst][1], c, "in")
             if not outs:
@@ -273,7 +443,8 @@ def _check_ports(dep, carriers, machines) -> tuple[list[str], dict[str, tuple[di
                     errors.append(f"{where}: {role} {mid} belongs to {machines[mid][0]['id']}, not {s['id']}")
             if p["meter"] in machines and machines[p["meter"]][1]["type"] != METER_TYPE:
                 errors.append(f"{where}: meter {p['meter']} is not a {METER_TYPE}")
-            if p["machine"] in machines and not _ports_of(machines[p["machine"]][1], p["carrier"], p["direction"]):
+            pm = machines.get(p["machine"])
+            if pm and not pm[1].get("unresolved") and not _ports_of(pm[1], p["carrier"], p["direction"]):
                 side = "output" if p["direction"] == "out" else "input"
                 errors.append(f"{where}: carrier mismatch - {p['machine']} has no {p['carrier']!r} {side}")
     return errors, ports
@@ -331,6 +502,7 @@ def validate_site(site: Any, known_kids: Iterable[str] | None = None) -> list[st
     if errors:
         return errors
     carriers = set(site["carriers"])
+    errors += _check_types(site, carriers)
     errs, machines = _check_machines(site, carriers, known_kids)
     errors += errs
     errors += _check_links(site, carriers, machines)

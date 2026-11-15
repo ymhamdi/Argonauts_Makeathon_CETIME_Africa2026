@@ -11,7 +11,7 @@ DEP = load_site(CONTRACT_DIR / "site.example.json")
 def readings(n=4, p=360.0, dt_ms=5000, start_ms=1763028000000, seq0=10):
     out = []
     for i in range(n):
-        vals = {"P_el": p, "T_out": 50.0 + i}
+        vals = {"P_heater": p, "T_top": 50.0 + i}
         ts = start_ms + i * dt_ms
         out.append(Reading(seq0 + i, ts, make_body("esp32-01", "heater_1", seq0 + i, ts, vals), vals))
     return out
@@ -19,21 +19,21 @@ def readings(n=4, p=360.0, dt_ms=5000, start_ms=1763028000000, seq0=10):
 
 def rec(rs, **kw):
     return build_record(site="site1", machine="heater_1", device="esp32-01", start=1763028000,
-                        period_s=900, readings=rs, power_vars=["P_el"], **kw)
+                        period_s=900, readings=rs, power_vars=["P_heater"], **kw)
 
 
 def test_record_fields_and_kwh():
     r = rec(readings())
     assert r["n"] == 4 and r["seq_first"] == 10 and r["seq_last"] == 13
-    assert r["avg"]["T_out"] == 51.5 and r["min"]["T_out"] == 50.0 and r["max"]["T_out"] == 53.0
+    assert r["avg"]["T_top"] == 51.5 and r["min"]["T_top"] == 50.0 and r["max"]["T_top"] == 53.0
     # 360 W for 15 s = 1.5 Wh = 0.0015 kWh
-    assert r["kwh"]["P_el"] == pytest.approx(0.0015)
+    assert r["kwh"]["P_heater"] == pytest.approx(0.0015)
     assert r["period_end"] - r["period_start"] == 900
 
 
 def test_kwh_skips_long_gaps():
     rs = readings(n=2, dt_ms=120_000)  # 2 min gap: device was offline, do not invent energy
-    assert rec(rs)["kwh"]["P_el"] == 0.0
+    assert rec(rs)["kwh"]["P_heater"] == 0.0
 
 
 def test_deterministic_and_order_independent():
@@ -59,7 +59,7 @@ def test_period_alignment():
 
 def _row(kid, machine, seq, source, ts=1763028000000):
     return {"kid": kid, "machine": machine, "seq": seq, "ts": ts,
-            "body": make_body(kid, machine, seq, ts, {"P_el": 300.0, "T_out": 55.0}, source)}
+            "body": make_body(kid, machine, seq, ts, {"P_heater": 300.0, "duty": 0.9}, source)}
 
 
 def test_rebuild_period_builds_real_records_per_site():

@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://argonauts/contract/site.schema.json",
-  "title": "ARGONAUTS deployment configuration (v2: several sites, pipes, digital twin)",
-  "description": "Structural schema. Semantic rules (unique ids, carrier match, temperature compatibility, per-kid machine binding, twin/virtual rules, heat-meter variables, known devices) are enforced by security/argosec/siteconfig.py (python -m argogw.config_check).",
+  "title": "ARGONAUTS deployment configuration (v3: machine types with units, several sites, pipes, digital twin)",
+  "description": "Structural schema. Semantic rules (template resolution, units of every parameter, parameter limits and order rules, unique ids, carrier match, temperature compatibility, per-kid machine binding, twin/virtual rules, pipe meters, one ambient sensor per site, known devices) are enforced by security/argosec/siteconfig.py (python -m argogw.config_check).",
   "type": "object",
-  "required": ["version", "deployment", "carriers", "sites", "pipes"],
+  "required": ["version", "deployment", "carriers", "machine_types", "sites", "pipes"],
   "additionalProperties": false,
   "properties": {
-    "version": { "type": "integer", "const": 2 },
+    "version": { "type": "integer", "const": 3 },
     "deployment": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
     "description": { "type": "string" },
     "carriers": {
@@ -15,6 +15,12 @@
       "items": { "$ref": "#/$defs/carrier" },
       "uniqueItems": true,
       "minItems": 1
+    },
+    "machine_types": {
+      "type": "object",
+      "description": "Templates: what every machine of a type measures (variables + units) and is described by (parameters + units). Instances only name their type and give parameter values.",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/machine_type" }
     },
     "sites": {
       "type": "array",
@@ -28,10 +34,135 @@
   },
   "$defs": {
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
     "carrier": { "enum": ["heat", "cold", "elec"] },
+    "unit": {
+      "enum": ["degC", "W", "L/min", "ratio", "bool", "m3", "W/K", "J/(kg*K)", "kg/L"],
+      "description": "The only units of the contract. degC = degree Celsius (shown as °C); ratio = dimensionless (duty 0..1, COP); bool = JSON true/false. Variables in W are integrated to kWh in records."
+    },
+    "numeric_unit": {
+      "enum": ["degC", "W", "L/min", "ratio", "m3", "W/K", "J/(kg*K)", "kg/L"]
+    },
     "source": {
       "enum": ["measured", "simulated"],
       "description": "measured = real sensors (records, settlements). simulated = digital twin (never in real records; settles only to settlement_sim)."
+    },
+    "variable": {
+      "type": "object",
+      "required": ["name", "unit", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "unit": { "$ref": "#/$defs/unit" },
+        "kind": {
+          "enum": ["measured", "estimated"],
+          "description": "measured = read from a sensor; estimated = computed from other values (see formula), not sensed."
+        },
+        "range": {
+          "type": "array", "prefixItems": [{ "type": "number" }, { "type": "number" }], "items": false, "minItems": 2,
+          "description": "Inclusive [min, max]; the gateway rejects telemetry outside it (bad_values)."
+        },
+        "formula": { "type": "string" },
+        "description": { "type": "string" }
+      }
+    },
+    "param_spec": {
+      "type": "object",
+      "required": ["unit"],
+      "additionalProperties": false,
+      "properties": {
+        "unit": { "$ref": "#/$defs/numeric_unit" },
+        "required": { "type": "boolean", "default": true },
+        "exclusive_min": { "type": "number" },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "description": { "type": "string" }
+      }
+    },
+    "port_spec_in": {
+      "type": "object",
+      "required": ["carrier"],
+      "additionalProperties": false,
+      "properties": {
+        "carrier": { "$ref": "#/$defs/carrier" },
+        "T_in_min": { "$ref": "#/$defs/name", "description": "Parameter (degC): the source must deliver >= this (heat)." },
+        "T_in_max": { "$ref": "#/$defs/name", "description": "Parameter (degC): the source must deliver <= this (cold)." }
+      }
+    },
+    "port_spec_out": {
+      "type": "object",
+      "required": ["carrier"],
+      "additionalProperties": false,
+      "properties": {
+        "carrier": { "$ref": "#/$defs/carrier" },
+        "T_out": { "$ref": "#/$defs/name", "description": "Parameter (degC): nominal delivery temperature." }
+      }
+    },
+    "rule": {
+      "type": "array",
+      "prefixItems": [{ "$ref": "#/$defs/name" }, { "enum": ["<", "<="] }, { "$ref": "#/$defs/name" }],
+      "items": false,
+      "minItems": 3,
+      "description": "Order rule between two parameters of the same unit, e.g. [\"T_min\", \"<\", \"T_max\"]."
+    },
+    "type_body": {
+      "type": "object",
+      "properties": {
+        "description": { "type": "string" },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/port_spec_in" } },
+        "outputs": { "type": "array", "items": { "$ref": "#/$defs/port_spec_out" } },
+        "params": { "type": "object", "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/param_spec" } },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
+        "variables": { "type": "array", "items": { "$ref": "#/$defs/variable" } }
+      }
+    },
+    "machine_type": {
+      "type": "object",
+      "required": ["description"],
+      "unevaluatedProperties": false,
+      "allOf": [{ "$ref": "#/$defs/type_body" }],
+      "properties": {
+        "emulates": { "type": "string" },
+        "variants": {
+          "type": "object",
+          "description": "Variants add inputs/outputs/params/rules/variables to the type. An instance of a type with variants must pick one.",
+          "propertyNames": { "$ref": "#/$defs/id" },
+          "additionalProperties": {
+            "type": "object", "required": ["description"], "unevaluatedProperties": false,
+            "allOf": [{ "$ref": "#/$defs/type_body" }]
+          }
+        }
+      }
+    },
+    "param_value": {
+      "type": "object",
+      "required": ["value", "unit"],
+      "additionalProperties": false,
+      "properties": {
+        "value": { "type": "number" },
+        "unit": { "$ref": "#/$defs/numeric_unit", "description": "Must equal the unit of the type's parameter." },
+        "source": { "enum": ["datasheet", "design", "constant"], "description": "Fixed value: from the datasheet, a design choice, or a physical constant." },
+        "estimated_by": { "enum": ["rls"], "description": "Prior value, refined online by this estimator (edge-ai)." },
+        "note": { "type": "string" }
+      },
+      "oneOf": [
+        { "required": ["source"], "not": { "required": ["estimated_by"] } },
+        { "required": ["estimated_by"], "not": { "required": ["source"] } }
+      ]
+    },
+    "machine": {
+      "type": "object",
+      "required": ["id", "type", "device", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id", "description": "Unique across the whole deployment." },
+        "type": { "$ref": "#/$defs/id", "description": "Key of machine_types." },
+        "variant": { "$ref": "#/$defs/id", "description": "Required when the type has variants." },
+        "name": { "type": "string" },
+        "twin_of": { "$ref": "#/$defs/id", "description": "Twin sites only: the measured machine (same type and variant) this one mirrors." },
+        "device": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "kid of the ESP32 allowed to sign this machine's telemetry. A kid signs for one site only." },
+        "params": { "type": "object", "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/param_value" } }
+      }
     },
     "site": {
       "type": "object",
@@ -44,56 +175,13 @@
         "hardware": { "type": "string" },
         "divergence_thresholds": {
           "type": "object",
-          "description": "Twin sites only: unit -> max |twin - measured| before a twin_divergence alert.",
+          "description": "Twin sites only: unit -> max |twin - measured| before a twin_divergence alert. Units without a threshold (and bool) are not compared.",
+          "propertyNames": { "$ref": "#/$defs/numeric_unit" },
           "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
         },
         "machines": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/machine" } },
         "links": { "type": "array", "items": { "$ref": "#/$defs/link" } },
         "ports": { "type": "array", "items": { "$ref": "#/$defs/port" } }
-      }
-    },
-    "port_in": {
-      "type": "object",
-      "required": ["carrier"],
-      "additionalProperties": false,
-      "properties": {
-        "carrier": { "$ref": "#/$defs/carrier" },
-        "T_in_min": { "type": "number", "description": "degC. Source T_out must be >= this (heat)." },
-        "T_in_max": { "type": "number", "description": "degC. Source T_out must be <= this (cold)." }
-      }
-    },
-    "port_out": {
-      "type": "object",
-      "required": ["carrier"],
-      "additionalProperties": false,
-      "properties": {
-        "carrier": { "$ref": "#/$defs/carrier" },
-        "T_out": { "type": "number", "description": "degC, nominal delivery temperature." }
-      }
-    },
-    "variable": {
-      "type": "object",
-      "required": ["name", "unit"],
-      "additionalProperties": false,
-      "properties": {
-        "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
-        "unit": { "type": "string", "description": "Variables with unit \"W\" are integrated to kWh in records." }
-      }
-    },
-    "machine": {
-      "type": "object",
-      "required": ["id", "type", "device", "params", "inputs", "outputs", "variables"],
-      "additionalProperties": false,
-      "properties": {
-        "id": { "$ref": "#/$defs/id", "description": "Unique across the whole deployment." },
-        "type": { "type": "string", "description": "heat_meter machines need variables flow (L/min), T_supply, T_return (degC)." },
-        "emulates": { "type": "string" },
-        "twin_of": { "$ref": "#/$defs/id", "description": "Twin sites only: the measured machine this one mirrors." },
-        "device": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "kid of the ESP32 allowed to sign this machine's telemetry. A kid signs for one site only." },
-        "params": { "type": "object", "additionalProperties": { "type": ["number", "string", "boolean"] } },
-        "inputs": { "type": "array", "items": { "$ref": "#/$defs/port_in" } },
-        "outputs": { "type": "array", "items": { "$ref": "#/$defs/port_out" } },
-        "variables": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/variable" } }
       }
     },
     "link": {
@@ -111,13 +199,13 @@
       "type": "object",
       "required": ["id", "direction", "carrier", "machine", "meter"],
       "additionalProperties": false,
-      "description": "Where a pipe leaves or enters a site, and the heat meter that measures it.",
+      "description": "Where a pipe leaves or enters a site, and the pipe meter that measures it.",
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "direction": { "enum": ["in", "out"] },
         "carrier": { "$ref": "#/$defs/carrier" },
         "machine": { "$ref": "#/$defs/id", "description": "out: the machine that delivers into the pipe; in: the machine the pipe feeds." },
-        "meter": { "$ref": "#/$defs/id", "description": "heat_meter machine of the same site." }
+        "meter": { "$ref": "#/$defs/id", "description": "pipe_meter machine of the same site." }
       }
     },
     "pipe": {

@@ -8,8 +8,8 @@ from argosec.envfile import parse_env  # noqa: E402
 from argosec.siteconfig import CONTRACT_DIR, load_site  # noqa: E402
 
 
-SITE1 = ("heater_1", "meter_out_1", "pump_1", "tank_hot_1")
-SITE3 = ("meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tank_cold_1", "twin_tank_hot_1")
+SITE1 = ("ambient_1", "heater_1", "meter_out_1", "pump_1", "tank_hot_1")
+SITE3 = ("ambient_3", "meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tank_cold_1", "twin_tank_hot_1")
 
 
 def test_least_privilege_per_device():

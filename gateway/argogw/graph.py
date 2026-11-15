@@ -43,7 +43,7 @@ MERGE (d)-[:HAS_SITE]->(x)
 WITH x, s
 UNWIND s.machines AS m
 MERGE (y:Machine {id: m.id})
-SET y.type = m.type, y.device = m.device, y.site = s.id, y.source = s.source,
+SET y.type = m.type, y.variant = m.variant, y.device = m.device, y.site = s.id, y.source = s.source,
     y.params = m.params, y.variables = m.variables
 MERGE (x)-[:HAS_MACHINE]->(y)
 """
@@ -182,12 +182,16 @@ class Neo4jGraph:
         self.driver.execute_query(query, **params)
 
     def write_site(self, dep: dict[str, Any]) -> None:
-        from argosec.siteconfig import pipes, twins
+        from argosec.siteconfig import pipes, resolve_machine, twins
+
+        def machine(m):
+            r = resolve_machine(dep, m)
+            return {"id": m["id"], "type": m["type"], "variant": m.get("variant"), "device": m["device"],
+                    "params": json.dumps(m["params"], sort_keys=True),
+                    "variables": json.dumps(r["variables"], sort_keys=True)}
 
         sites = [{"id": s["id"], "source": s["source"], "name": s.get("name"), "hardware": s.get("hardware"),
-                  "machines": [{"id": m["id"], "type": m["type"], "device": m["device"],
-                                "params": json.dumps(m["params"], sort_keys=True),
-                                "variables": json.dumps(m["variables"])} for m in s["machines"]]}
+                  "machines": [machine(m) for m in s["machines"]]}
                  for s in dep["sites"]]
         self._run(Q_SITE, deployment=dep["deployment"], sites=sites)
         self._run(Q_LINKS, links=[link for s in dep["sites"] for link in s["links"]])

@@ -128,9 +128,9 @@ def verify_envelope(raw: bytes | str, keyring: Keyring) -> Verified:
     if b["source"] not in SOURCES:
         raise EnvelopeError("malformed", "source must be 'measured' or 'simulated'", kid=kid)
     for k, v in b["values"].items():
-        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
-                              or not math.isfinite(v)):
-            raise EnvelopeError("malformed", f"value {k!r} not a finite number", kid=kid)
+        if v is not None and not isinstance(v, bool) and (not isinstance(v, (int, float))
+                                                          or not math.isfinite(v)):
+            raise EnvelopeError("malformed", f"value {k!r} not a finite number, bool or null", kid=kid)
     if b["device"] != kid:
         raise EnvelopeError("kid_mismatch", f"kid={kid} body.device={b['device']}", kid=kid)
     return Verified(kid=kid, body_str=body, sig_b64=sig, body=b)

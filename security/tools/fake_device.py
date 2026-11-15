@@ -40,7 +40,7 @@ sys.path.insert(0, str(SEC))
 from argosec.envelope import make_body, sign_envelope  # noqa: E402
 from argosec.envfile import load_env, repo_path  # noqa: E402
 from argosec.keys import DEFAULT_KEYS_DIR, load_signing_key  # noqa: E402
-from argosec.siteconfig import device_machines, iter_machines, load_site  # noqa: E402
+from argosec.siteconfig import device_machines, iter_machines, load_site, resolve_machine  # noqa: E402
 
 
 class SeqStore:
@@ -67,21 +67,30 @@ class SeqStore:
 
 
 def simulate(machine: dict, t: float) -> dict:
-    """Plausible values per declared variable (by unit), with slow drift + noise."""
+    """Plausible values for every variable of the machine's type (by unit), with slow
+    drift + noise. `machine` is resolved (siteconfig.resolve_machine)."""
     p = machine.get("params", {})
-    out = {}
+    out: dict = {}
     for i, v in enumerate(machine["variables"]):
         wave = math.sin(t / 120 + i)
-        if v["unit"] == "degC":
-            base = 52.0 if "cold" not in machine["id"] and "cold" not in v["name"].lower() else 10.0
-            out[v["name"]] = round(base + 2.5 * wave + random.gauss(0, 0.1), 2)
-        elif v["unit"] == "W":
-            nominal = float(p.get("P_nominal_w", 100))
-            out[v["name"]] = round(max(0.0, nominal * (0.85 + 0.1 * wave) + random.gauss(0, 1)), 1)
-        elif v["unit"] == "L/min":
-            out[v["name"]] = round(float(p.get("flow_max_lpm", 2)) * (0.7 + 0.1 * wave), 3)
-        else:
-            out[v["name"]] = round(wave, 3)
+        name, unit = v["name"], v["unit"]
+        if unit == "degC":
+            base = (23.0 if name == "T_amb" else
+                    10.0 if "cold" in machine["id"] or "cold" in name.lower() else 52.0)
+            out[name] = round(base + 2.5 * wave + random.gauss(0, 0.1), 2)
+        elif unit == "W":
+            nominal = float(p.get("P_nominal", 100))
+            if name == "Q_cold":
+                out[name] = round(float(p.get("COP_nominal", 0.7)) * out.get("P_peltier", nominal), 1)
+            else:
+                out[name] = round(max(0.0, nominal * (0.85 + 0.1 * wave) + random.gauss(0, 1)), 1)
+        elif unit == "L/min":
+            out[name] = round(float(p.get("flow_max", 2)) * (0.7 + 0.1 * wave), 3)
+        elif unit == "bool":
+            out[name] = False
+        else:  # ratio (duty): inside its declared range
+            lo, hi = v.get("range", [0, 1])
+            out[name] = round(min(hi, max(lo, 0.6 + 0.2 * wave)), 3)
     return out
 
 
@@ -107,7 +116,7 @@ def main(argv=None) -> int:
     if not machines:
         print(f"{a.kid} owns no machine in {a.site}", file=sys.stderr)
         return 1
-    by_id = {m["id"]: m for _, m in iter_machines(site)}
+    by_id = {m["id"]: resolve_machine(site, m) for _, m in iter_machines(site)}
     site_of = {m["id"]: s["id"] for s, m in iter_machines(site)}
     source_of = {m["id"]: s["source"] for s, m in iter_machines(site)}
     sk = load_signing_key(a.kid, a.keys_dir)

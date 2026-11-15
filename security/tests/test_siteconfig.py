@@ -2,12 +2,13 @@ import copy
 
 import pytest
 
-from argosec.siteconfig import (CONTRACT_DIR, device_machines, device_site, load_site, machine_index,
-                                pipes, site_hash, twins, validate_site)
+from argosec.siteconfig import (CONTRACT_DIR, check_values, device_machines, device_site, load_site,
+                                machine_index, pipes, resolve_machine, site_hash, twins, validate_site)
 
 VALID = CONTRACT_DIR / "site.example.json"
 INVALID = CONTRACT_DIR / "site.invalid.example.json"
 INVALID_PIPE = CONTRACT_DIR / "site.invalid-pipe.example.json"
+INVALID_UNITS = CONTRACT_DIR / "site.invalid-units.example.json"
 KIDS = {"esp32-01", "esp32-02", "esp32-03"}
 
 
@@ -33,9 +34,10 @@ def test_three_sites_and_binding(dep):
     assert [s["source"] for s in dep["sites"]] == ["measured", "measured", "simulated"]
     assert device_site(dep) == {"esp32-01": "site1", "esp32-02": "site2", "esp32-03": "site3"}
     assert device_machines(dep) == {
-        "esp32-01": ["heater_1", "meter_out_1", "pump_1", "tank_hot_1"],
-        "esp32-02": ["chiller_1", "meter_in_2", "pump_2", "tank_cold_1"],
-        "esp32-03": ["meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tank_cold_1", "twin_tank_hot_1"],
+        "esp32-01": ["ambient_1", "heater_1", "meter_out_1", "pump_1", "tank_hot_1"],
+        "esp32-02": ["ambient_2", "chiller_1", "meter_in_2", "pump_2", "tank_cold_1"],
+        "esp32-03": ["ambient_3", "meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tank_cold_1",
+                     "twin_tank_hot_1"],
     }
 
 
@@ -107,21 +109,21 @@ def test_carrier_mismatch_in_link(dep):
 
 
 def test_cold_must_be_cold_enough(dep):
-    machine(dep, "chiller_1")["outputs"][0]["T_out"] = 25
+    machine(dep, "chiller_1")["params"]["T_cold_nominal"]["value"] = 25
     assert any("<= 18" in e for e in validate_site(dep))
 
 
 def test_meter_needs_flow_and_temperatures(dep):
-    machine(dep, "meter_in_2")["variables"] = [{"name": "flow", "unit": "L/min"}]
+    dep["machine_types"]["pipe_meter"]["variables"] = [{"name": "flow", "unit": "L/min", "kind": "measured"}]
     errs = validate_site(dep)
-    assert any("meter_in_2: heat_meter needs variable T_supply" in e for e in errs)
+    assert any("machine type pipe_meter: needs variable T_supply [degC]" in e for e in errs)
 
 
 def test_port_meter_must_be_a_meter_of_the_same_site(dep):
     site(dep, "site2")["ports"][0]["meter"] = "pump_2"
     site(dep, "site1")["ports"][0]["meter"] = "meter_in_2"
     errs = validate_site(dep)
-    assert any("meter pump_2 is not a heat_meter" in e for e in errs)
+    assert any("meter pump_2 is not a pipe_meter" in e for e in errs)
     assert any("meter meter_in_2 belongs to site2, not site1" in e for e in errs)
 
 
@@ -165,5 +167,134 @@ def test_hash_ignores_formatting_but_not_content(dep):
 def test_machine_index(dep):
     idx = machine_index(dep)
     assert idx["heater_1"] | {} == {**idx["heater_1"], "site": "site1", "source": "measured", "device": "esp32-01",
-                                    "power_vars": ["P_el"], "twin_of": None}
+                                    "power_vars": ["P_heater"], "twin_of": None}
     assert idx["twin_heater_1"]["source"] == "simulated" and idx["twin_heater_1"]["twin_of"] == "heater_1"
+    assert idx["chiller_1"]["power_vars"] == ["P_peltier", "Q_cold"]
+    assert idx["meter_in_2"]["params"] == {"c_p": 4186, "rho": 1.0}
+
+
+# ----------------------------------------------------------------------------- types / units
+EXPECTED_VARS = {
+    "heater_1": {"P_heater": "W", "duty": "ratio", "cutoff_tripped": "bool"},
+    "tank_hot_1": {"T_top": "degC", "T_mid": "degC", "T_bot": "degC"},
+    "pump_1": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio"},
+    "pump_2": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio"},
+    "chiller_1": {"T_drive": "degC", "P_peltier": "W", "duty": "ratio", "Q_cold": "W"},
+    "tank_cold_1": {"T_cold": "degC"},
+    "meter_out_1": {"flow": "L/min", "T_supply": "degC", "T_return": "degC"},
+    "meter_in_2": {"flow": "L/min", "T_supply": "degC", "T_return": "degC"},
+    "ambient_1": {"T_amb": "degC"}, "ambient_2": {"T_amb": "degC"}, "ambient_3": {"T_amb": "degC"},
+}
+
+
+def test_variables_and_units_come_from_the_machine_type(dep):
+    idx = machine_index(dep)
+    for mid, want in EXPECTED_VARS.items():
+        assert idx[mid]["variables"] == want, mid
+    for twin, real in twins(dep).items():
+        assert idx[twin]["variables"] == idx[real]["variables"]
+    kinds = {n: s["kind"] for n, s in idx["chiller_1"]["var_specs"].items()}
+    assert kinds == {"T_drive": "measured", "P_peltier": "measured", "duty": "measured", "Q_cold": "estimated"}
+    assert idx["heater_1"]["var_specs"]["duty"]["range"] == [0, 1]
+
+
+def test_parameters_carry_unit_and_provenance(dep):
+    tank = machine(dep, "tank_hot_1")["params"]
+    assert tank["volume_m3"] == {"value": 0.002, "unit": "m3", "source": "datasheet"}
+    assert tank["UA_loss"] == {"value": 0.5, "unit": "W/K", "estimated_by": "rls"}
+    ch = machine(dep, "chiller_1")["params"]
+    assert ch["COP_nominal"] == {"value": 0.7, "unit": "ratio", "estimated_by": "rls"}
+    assert ch["T_drive_min"] == {"value": 45, "unit": "degC", "source": "datasheet"}
+
+
+def test_ports_take_their_temperature_from_parameters(dep):
+    r = resolve_machine(dep, machine(dep, "chiller_1"))
+    assert r["inputs"] == [{"carrier": "heat", "T_in_min": 45}, {"carrier": "elec"}]
+    assert r["outputs"] == [{"carrier": "cold", "T_out": 12}]
+    assert resolve_machine(dep, machine(dep, "tank_cold_1"))["inputs"] == [{"carrier": "cold", "T_in_max": 18}]
+
+
+def test_invalid_units_example_fails_on_the_parameter_unit():
+    assert validate_site(load_site(INVALID_UNITS), known_kids=KIDS) == [
+        "tank_hot_1.params.volume_m3: unit 'L/min' but type tank declares 'm3'"]
+
+
+def test_unit_outside_the_vocabulary_is_a_schema_error(dep):
+    machine(dep, "tank_hot_1")["params"]["volume_m3"]["unit"] = "L"
+    dep["machine_types"]["ambient"]["variables"][0]["unit"] = "\u00b0C"
+    errs = validate_site(dep)
+    assert errs and all(e.startswith("schema:") for e in errs)
+    assert any("volume_m3/unit" in e for e in errs) and any("ambient/variables/0/unit" in e for e in errs)
+
+
+def test_parameter_needs_exactly_one_provenance(dep):
+    machine(dep, "tank_hot_1")["params"]["UA_loss"]["source"] = "datasheet"   # both
+    del machine(dep, "chiller_1")["params"]["T_drive_min"]["source"]           # neither
+    errs = validate_site(dep)
+    assert errs and all(e.startswith("schema:") for e in errs)
+    assert any("UA_loss" in e for e in errs) and any("T_drive_min" in e for e in errs)
+
+
+def test_instance_type_and_variant(dep):
+    machine(dep, "pump_1")["type"] = "boiler"
+    del machine(dep, "tank_hot_1")["variant"]
+    machine(dep, "tank_cold_1")["variant"] = "warm"
+    machine(dep, "heater_1")["variant"] = "big"
+    errs = validate_site(dep)
+    assert any("pump_1: unknown machine type 'boiler'" in e for e in errs)
+    assert any('tank_hot_1: type tank has variants (cold_mixed, hot_stratified): set "variant"' in e for e in errs)
+    assert any("tank_cold_1: unknown variant 'warm' of type tank" in e for e in errs)
+    assert any("heater_1: unknown variant 'big' of type heater (it has none)" in e for e in errs)
+
+
+def test_parameter_presence_and_plausibility(dep):
+    """Ons's step-5 physical checks, now driven by the type templates."""
+    tank = machine(dep, "tank_hot_1")["params"]
+    del tank["UA_loss"]
+    tank["volume_m3"]["value"] = 0
+    tank["colour"] = {"value": 1, "unit": "ratio", "source": "design"}
+    machine(dep, "heater_1")["params"]["T_out_nominal"]["value"] = 65     # > T_max 60
+    machine(dep, "chiller_1")["params"]["COP_nominal"]["value"] = -0.2
+    errs = validate_site(dep)
+    assert "tank_hot_1.params.UA_loss: missing (required by type tank, unit W/K)" in errs
+    assert "tank_hot_1.params.volume_m3: 0 m3 must be > 0" in errs
+    assert "tank_hot_1.params.colour: unknown parameter for type tank" in errs
+    assert "heater_1: T_out_nominal (65) must be <= T_max (60)" in errs
+    assert "chiller_1.params.COP_nominal: -0.2 ratio must be > 0" in errs
+
+
+def test_type_template_rules(dep):
+    t = dep["machine_types"]
+    t["tank"]["variants"]["hot_stratified"]["variables"].append({"name": "T_top", "unit": "degC", "kind": "measured"})
+    t["chiller"]["inputs"][0]["T_in_min"] = "T_nowhere"
+    t["chiller"]["rules"].append(["COP_nominal", "<", "T_max"])
+    t["chiller"]["variables"][3].pop("formula")
+    t["heater"]["variables"][2]["range"] = [0, 1]
+    errs = validate_site(dep)
+    assert "machine type tank/hot_stratified: duplicate variable 'T_top'" in errs
+    assert "machine type chiller: inputs T_in_min names unknown parameter 'T_nowhere'" in errs
+    assert "machine type chiller: rule [COP_nominal < T_max] compares ratio with degC" in errs
+    assert "machine type chiller: estimated variable Q_cold needs a formula" in errs
+    assert "machine type heater: cutoff_tripped is bool, it cannot have a range" in errs
+
+
+def test_one_ambient_sensor_per_site(dep):
+    site(dep, "site2")["machines"] = [m for m in site(dep, "site2")["machines"] if m["type"] != "ambient"]
+    assert "site2: needs exactly one ambient machine (T_amb per site), has 0" in validate_site(dep)
+
+
+def test_twin_must_have_the_same_type_and_variant(dep):
+    machine(dep, "twin_tank_cold_1")["twin_of"] = "tank_hot_1"
+    assert ("twin_tank_cold_1: twin_of tank_hot_1 must have the same type (tank/hot_stratified), "
+            "not tank/cold_mixed") in validate_site(dep)
+
+
+def test_check_values_names_units_ranges(dep):
+    heater = machine_index(dep)["heater_1"]["var_specs"]
+    assert check_values(heater, {"P_heater": 280.5, "duty": 0.9, "cutoff_tripped": False}) is None
+    assert check_values(heater, {"P_heater": None, "cutoff_tripped": None}) is None   # missing sensor
+    assert check_values(heater, {}) is None                                          # heartbeat
+    assert check_values(heater, {"P_el": 280.5}) == "unknown variable 'P_el'"
+    assert check_values(heater, {"cutoff_tripped": 0}) == "cutoff_tripped [bool] must be true/false"
+    assert check_values(heater, {"P_heater": True}) == "P_heater [W] must be a number, not a bool"
+    assert check_values(heater, {"duty": 1.2}) == "duty=1.2 outside [0, 1] ratio"

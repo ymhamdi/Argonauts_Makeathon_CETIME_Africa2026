@@ -16,10 +16,10 @@ S1, S2 = f"site1:{int(T0)}", f"site2:{int(T0)}"
 def feed(gw, devices, start, seconds=60, step=5, twin=True):
     """Telemetry + heartbeat for heater_1 (site1), chiller_1 (site2) and the twin of heater_1 (site3)."""
     out = []
-    machines = [("esp32-01", "heater_1", {"T_out": 55.0, "P_el": 300.0}),
-                ("esp32-02", "chiller_1", {"T_hot_in": 50.0, "T_cold_out": 12.0, "P_el": 60.0})]
+    machines = [("esp32-01", "heater_1", {"P_heater": 300.0, "duty": 0.9, "cutoff_tripped": False}),
+                ("esp32-02", "chiller_1", {"T_drive": 50.0, "P_peltier": 60.0, "duty": 1.0, "Q_cold": 42.0})]
     if twin:
-        machines.append(("esp32-03", "twin_heater_1", {"T_out": 55.2, "P_el": 298.0}))
+        machines.append(("esp32-03", "twin_heater_1", {"P_heater": 298.0, "duty": 0.9, "cutoff_tripped": False}))
     for i in range(0, seconds, step):
         t = start + i
         for kid, m, vals in machines:
@@ -52,8 +52,9 @@ def test_one_batch_per_measured_site_and_twin_never_batched(settings, devices):
     assert set(recs) == {"argonauts.site1.heater_1.record", "argonauts.site2.chiller_1.record"}
     heater = recs["argonauts.site1.heater_1.record"]
     assert heater["batch"] == S1 and heater["record"]["site"] == "site1"
-    assert heater["record"]["n"] == 12 and heater["record"]["avg"]["P_el"] == 300.0
-    assert heater["record"]["kwh"]["P_el"] == pytest.approx(300 * 55 / 3600 / 1000, abs=1e-6)
+    assert heater["record"]["n"] == 12 and heater["record"]["avg"]["P_heater"] == 300.0
+    assert heater["record"]["avg"]["cutoff_tripped"] == 0.0      # bool -> fraction of the period tripped
+    assert heater["record"]["kwh"]["P_heater"] == pytest.approx(300 * 55 / 3600 / 1000, abs=1e-6)
     # the twin is stored (signed, simulated) but is in no batch
     assert gw.store.db.execute("SELECT COUNT(*) FROM readings WHERE source='simulated'").fetchone()[0] == 12
     assert [r["site"] for r in gw.store.db.execute("SELECT site FROM batches ORDER BY site")] == ["site1", "site2"]
@@ -149,12 +150,12 @@ def test_offline_after_15s_without_heartbeat(settings, devices):
 
 def test_rejects_published_on_the_site_of_the_subject(settings, devices):
     gw = Gateway(settings, FakeAnchor(), FakeGraph(), now=T0)
-    raw = devices.env("esp32-02", "chiller_1", T0, {"P_el": 1})
+    raw = devices.env("esp32-02", "chiller_1", T0, {"P_peltier": 1.0})
     gw.on_message(tsubj("chiller_1"), raw, now=T0)
     pubs = gw.on_message(tsubj("chiller_1"), raw, now=T0)
     assert pubs[0][0] == "argonauts.site2.security.reject"
     assert json.loads(pubs[0][1])["reason"] == "replay"
-    lie = devices.env("esp32-03", "twin_heater_1", T0, {"T_out": 55.0}, source="measured")
+    lie = devices.env("esp32-03", "twin_heater_1", T0, {"P_heater": 290.0}, source="measured")
     pubs = gw.on_message(tsubj("twin_heater_1"), lie, now=T0)
     assert pubs[0][0] == "argonauts.site3.security.reject"
     assert gw.rejected == {"replay": 1, "source_mismatch": 1}

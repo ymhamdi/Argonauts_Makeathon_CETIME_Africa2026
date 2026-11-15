@@ -30,9 +30,10 @@ def test_every_device_registered_on_hedera_and_neo4j(settings, devices):
     assert e3 == {"v": 1, "type": "config", "kind": "key", "kid": "esp32-03", "alg": "ed25519",
                   "pubkey": base64.b64encode(bytes(devices.keys["esp32-03"].verify_key)).decode(),
                   "site": "site3", "source": "simulated",
-                  "machines": ["meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tank_cold_1", "twin_tank_hot_1"],
+                  "machines": ["ambient_3", "meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tank_cold_1",
+                               "twin_tank_hot_1"],
                   "date": "2026-11-13T09:00:00+00:00"}
-    assert msgs["esp32-01"]["machines"] == ["heater_1", "meter_out_1", "pump_1", "tank_hot_1"]
+    assert msgs["esp32-01"]["machines"] == ["ambient_1", "heater_1", "meter_out_1", "pump_1", "tank_hot_1"]
     assert all(len(m) < MAX_MESSAGE for m in anchor.messages)
     assert graph.keys["esp32-02"]["anchor"]["topic"] == "0.0.4242"
     assert graph.keys["esp32-02"]["entry"]["site"] == "site2"

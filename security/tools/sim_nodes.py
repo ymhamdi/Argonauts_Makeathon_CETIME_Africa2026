@@ -9,9 +9,9 @@ One shared plant model drives all nodes, so the pipe meters agree (about 5 % pip
 and the twin follows the real values within its thresholds. Each node is a separate
 MQTT/TLS client with its OWN credentials and key, exactly like the boards:
 
-  site1  esp32-01  heater_1, tank_hot_1, pump_1, meter_out_1        source "measured"
-  site2  esp32-02  chiller_1, tank_cold_1, pump_2, meter_in_2       source "measured"
-  site3  esp32-03  twin_* + meter_in_3 (ESP32-S3 digital twin)      source "simulated"
+  site1  esp32-01  heater_1, tank_hot_1, pump_1, meter_out_1, ambient_1   source "measured"
+  site2  esp32-02  chiller_1, tank_cold_1, pump_2, meter_in_2, ambient_2  source "measured"
+  site3  esp32-03  twin_* + meter_in_3, ambient_3 (ESP32-S3 twin)         source "simulated"
 
 Dev keys stand in for hardware here: site1/site2 sign "measured" as the boards will.
 Never run this with real deployment keys (it refuses unless ARGONAUTS_DEV=1).
@@ -39,6 +39,8 @@ from fake_device import SeqStore  # noqa: E402
 PERIOD_S = 600.0          # slow "day" of the plant
 PIPE_LOSS = 0.05          # heat lost along pipe_12 (site.json expected_loss_pct = 5)
 T_RETURN = 44.5
+P_HEATER_NOM = 300.0      # heater_1 P_nominal [W]
+COP_NOMINAL = 0.7         # chiller_1 COP_nominal [ratio]: Q_cold = COP_nominal * P_peltier
 
 
 def _truthy(v: str | None) -> bool:
@@ -46,42 +48,66 @@ def _truthy(v: str | None) -> bool:
 
 
 def plant_values(t: float, rng: random.Random | None = None, overclaim_pct: float = 0.0,
-                 twin_offset: float = 0.0) -> dict[str, dict[str, float]]:
-    """Values every machine publishes at time t (seconds). Pure (given rng), tested.
+                 twin_offset: float = 0.0) -> dict[str, dict[str, Any]]:
+    """Values every machine publishes at time t (seconds): ALL the variables of its type
+    in site.json, in the type's order. Pure (given rng), tested.
 
     overclaim_pct  site1 reports this much MORE flow on its pipe outlet meter
-    twin_offset    degC added to the twin's heater prediction (divergence demo)"""
+    twin_offset    degC added to the twin's hot-tank prediction (divergence demo)"""
     rng = rng or random.Random(0)
     n = lambda s: rng.gauss(0.0, s)  # noqa: E731
     w = math.sin(2 * math.pi * t / PERIOD_S)
     flow = 1.2 + 0.05 * w
-    t_out = 55.0 + 0.8 * w
-    t_top, t_bot = 54.0 + 0.6 * w, 48.0 + 0.5 * w
+    duty_h = 0.85 + 0.05 * w                    # heater PWM
+    p_heat = P_HEATER_NOM * duty_h
+    t_top, t_mid, t_bot = 54.0 + 0.6 * w, 51.0 + 0.55 * w, 48.0 + 0.5 * w
     t_sup1 = t_top - 0.3
     t_sup2 = T_RETURN + (1 - PIPE_LOSS) * (t_sup1 - T_RETURN)
-    p_heat = 270.0 + 20.0 * w
-    t_cold = 12.0 + 0.5 * w
+    duty_c = 0.95 + 0.03 * w                    # Peltier PWM
+    p_pelt = 60.0 * duty_c
+    t_cold = 10.0 + 0.4 * w
+    duty_p, p_pump = 0.6, 5.5
+
+    def heater(sd):
+        return {"P_heater": p_heat + n(2.0 * sd), "duty": duty_h, "cutoff_tripped": False}
+
+    def tank_hot(sd, offset=0.0):
+        return {"T_top": t_top + offset + n(0.05 * sd), "T_mid": t_mid + offset + n(0.05 * sd),
+                "T_bot": t_bot + n(0.05 * sd)}
+
+    def chiller(sd):
+        pp = p_pelt + n(0.5 * sd)
+        return {"T_drive": t_sup2 - 0.2 + n(0.05 * sd), "P_peltier": pp, "duty": duty_c,
+                "Q_cold": COP_NOMINAL * pp}           # estimated by the firmware, not sensed
+
+    def tank_cold(sd):
+        return {"T_cold": t_cold + n(0.05 * sd)}
+
+    def pump(sd):
+        return {"flow_rate": flow + n(0.003 * sd), "P_pump": p_pump + n(0.05 * sd), "duty": duty_p}
+
+    def ambient(base, sd):
+        return {"T_amb": base + 0.3 * w + n(0.05 * sd)}
+
     real = {
-        "heater_1": {"T_out": t_out + n(0.1), "P_el": p_heat + n(2.0)},
-        "tank_hot_1": {"T_top": t_top + n(0.05), "T_bottom": t_bot + n(0.05)},
-        "pump_1": {"flow": flow + n(0.003), "P_el": 5.5 + n(0.05)},
+        "heater_1": heater(1), "tank_hot_1": tank_hot(1), "pump_1": pump(1),
         "meter_out_1": {"flow": (flow + n(0.002)) * (1 + overclaim_pct / 100.0),
                         "T_supply": t_sup1 + n(0.02), "T_return": T_RETURN + n(0.02)},
-        "chiller_1": {"T_hot_in": t_sup2 - 0.2 + n(0.05), "T_cold_out": t_cold + n(0.05), "P_el": 58.0 + 2 * w + n(0.5)},
-        "tank_cold_1": {"T_top": 11.0 + 0.4 * w + n(0.05), "T_bottom": 9.0 + 0.3 * w + n(0.05)},
-        "pump_2": {"flow": flow + n(0.003), "P_el": 5.5 + n(0.05)},
+        "ambient_1": ambient(24.0, 1),
+        "chiller_1": chiller(1), "tank_cold_1": tank_cold(1), "pump_2": pump(1),
         "meter_in_2": {"flow": flow + n(0.002), "T_supply": t_sup2 + n(0.02), "T_return": T_RETURN + n(0.02)},
+        "ambient_2": ambient(23.0, 1),
     }
     # digital twin: the model's prediction (noise-free plant + small model error)
     twin = {
-        "twin_heater_1": {"T_out": t_out + twin_offset + n(0.2), "P_el": p_heat + n(3.0)},
-        "twin_tank_hot_1": {"T_top": t_top + n(0.2), "T_bottom": t_bot + n(0.2)},
-        "twin_chiller_1": {"T_hot_in": t_sup2 - 0.2 + n(0.2), "T_cold_out": t_cold + n(0.2), "P_el": 58.0 + 2 * w + n(1.0)},
-        "twin_tank_cold_1": {"T_top": 11.0 + 0.4 * w + n(0.2), "T_bottom": 9.0 + 0.3 * w + n(0.2)},
+        "twin_heater_1": heater(1.5), "twin_tank_hot_1": tank_hot(4, twin_offset),
+        "twin_chiller_1": chiller(2), "twin_tank_cold_1": tank_cold(4),
         "meter_in_3": {"flow": flow + n(0.01), "T_supply": t_sup2 + n(0.1), "T_return": T_RETURN + n(0.05)},
+        "ambient_3": ambient(23.5, 1),
     }
     out = {**real, **twin}
-    return {m: {k: round(v, 3) for k, v in vals.items()} for m, vals in out.items()}
+    return {m: {k: (v if isinstance(v, bool) else round(v, 3)) for k, v in vals.items()}
+            for m, vals in out.items()}
 
 
 class Node:

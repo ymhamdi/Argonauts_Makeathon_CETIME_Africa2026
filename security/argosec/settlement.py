@@ -34,8 +34,8 @@ def meter_power_w(values: Mapping[str, Any], params: Mapping[str, Any]) -> float
     flow, t_sup, t_ret = values.get("flow"), values.get("T_supply"), values.get("T_return")
     if flow is None or t_sup is None or t_ret is None:
         return None
-    rho = float(params.get("rho_kg_per_l", DEFAULT_RHO))
-    cp = float(params.get("c_p_j_per_kg_k", DEFAULT_CP))
+    rho = float(params.get("rho", DEFAULT_RHO))   # kg/L
+    cp = float(params.get("c_p", DEFAULT_CP))      # J/(kg*K)
     return float(flow) / 60.0 * rho * cp * (float(t_sup) - float(t_ret))
 
 

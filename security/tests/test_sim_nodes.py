@@ -9,17 +9,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import sim_nodes  # noqa: E402
 from argosec.envelope import make_body  # noqa: E402
 from argosec.settlement import build_settlement  # noqa: E402
-from argosec.siteconfig import CONTRACT_DIR, iter_machines, load_site, pipes  # noqa: E402
+from argosec.siteconfig import CONTRACT_DIR, check_values, iter_machines, load_site, machine_index, pipes  # noqa: E402
 
 DEP = load_site(CONTRACT_DIR / "site.example.json")
 START = 1763028000
 
 
-def test_every_declared_variable_is_simulated():
-    vals = sim_nodes.plant_values(START, random.Random(1))
-    for _, m in iter_machines(DEP):
-        assert set(vals[m["id"]]) == {v["name"] for v in m["variables"]}, m["id"]
-    assert all(isinstance(x, float) for v in vals.values() for x in v.values())
+def test_every_declared_variable_is_simulated_with_its_unit():
+    """All variables of every machine's type, in the type's order, and the gateway's
+    contract check (names, bool vs number, duty in [0, 1]) accepts them."""
+    idx = machine_index(DEP)
+    for t in range(START, START + 600, 37):
+        vals = sim_nodes.plant_values(t, random.Random(t))
+        assert set(vals) == set(idx)
+        for mid, info in idx.items():
+            assert list(vals[mid]) == list(info["var_specs"]), mid
+            assert check_values(info["var_specs"], vals[mid]) is None, mid
+            for name, v in vals[mid].items():
+                assert isinstance(v, bool) == (info["variables"][name] == "bool"), (mid, name)
+
+
+def test_estimated_q_cold_follows_the_cop():
+    v = sim_nodes.plant_values(START, random.Random(3))["chiller_1"]
+    cop = machine_index(DEP)["chiller_1"]["params"]["COP_nominal"]
+    assert v["Q_cold"] == pytest.approx(cop * v["P_peltier"], abs=1e-3)
 
 
 def _settle(pipe_idx, overclaim=0.0, seed=2):

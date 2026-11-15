@@ -27,9 +27,9 @@ def anchored_db(settings, devices):
         start = T0 + 60 * p
         for i in range(0, 60, 5):
             t = start + i
-            for kid, m, v in (("esp32-01", "heater_1", {"T_out": 55.0 + i / 10, "P_el": 300.0}),
-                              ("esp32-02", "chiller_1", {"T_cold_out": 12.0, "P_el": 60.0}),
-                              ("esp32-03", "twin_heater_1", {"T_out": 55.0, "P_el": 300.0})):
+            for kid, m, v in (("esp32-01", "heater_1", {"P_heater": 300.0 + i / 10, "duty": 0.9}),
+                              ("esp32-02", "chiller_1", {"T_drive": 50.0, "P_peltier": 60.0}),
+                              ("esp32-03", "twin_heater_1", {"P_heater": 300.0, "duty": 0.9})):
                 gw.on_message(tsubj(m), devices.env(kid, m, t, v), now=t)
         gw.tick(start + 66)
         if p < 2:
@@ -102,7 +102,7 @@ def test_simulated_reading_slipped_into_real_data_detected(anchored_db, tmp_path
     """Insider with the site1 key signs a SIMULATED reading for heater_1 and inserts it
     into an anchored real period: the verifier refuses it (and the root breaks too)."""
     db, anchor, ring = anchored_db
-    raw = json.loads(devices.env("esp32-01", "heater_1", T0 + 30, {"T_out": 99.0, "P_el": 900.0},
+    raw = json.loads(devices.env("esp32-01", "heater_1", T0 + 30, {"P_heater": 900.0, "duty": 0.9},
                                  seq=9999, source="simulated"))
     copy = _tamper(db, tmp_path, "INSERT INTO readings(kid,site,machine,source,seq,ts,rx_ts,period_start,body,sig) "
                    "VALUES('esp32-01','site1','heater_1','simulated',9999,?,?,?,?,?)",

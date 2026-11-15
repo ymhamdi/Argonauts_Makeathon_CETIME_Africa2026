@@ -31,7 +31,7 @@ def test_heat_meter_power_formula():
     assert meter_power_w({"flow": 1.2, "T_supply": 55.0, "T_return": 45.0}, {}) == pytest.approx(837.2)
     assert meter_power_w({"flow": 1.2, "T_supply": 55.0}, {}) is None
     assert meter_power_w({"flow": 1.2, "T_supply": 55.0, "T_return": 45.0},
-                         {"c_p_j_per_kg_k": 4000, "rho_kg_per_l": 0.5}) == pytest.approx(400.0)
+                         {"c_p": 4000, "rho": 0.5}) == pytest.approx(400.0)
 
 
 def test_within_tolerance_is_ok():
