@@ -47,6 +47,10 @@ def cmd_start(a, R: L.Results) -> None:
         services = ["neo4j"] if a.native_nats else ["nats", "neo4j"]
         if a.native_nats:
             L.compose("stop", "nats")
+        elif L.native_nats_pid():        # same ports: the container replaces the native process
+            if not L.kill("nats-native"):
+                subprocess.run(["taskkill", "/PID", str(L.native_nats_pid()), "/F"], capture_output=True)
+            time.sleep(1)
         r = L.compose("up", "-d", "--wait", *services)
         R.check(r.returncode == 0, "docker compose up (WSL)",
                 ", ".join(f"{s} {L.container_health(s)}" for s in services) if r.returncode == 0
@@ -191,7 +195,7 @@ def cmd_tamper(a, R: L.Results) -> None:
     if not L.db_query("SELECT 1 FROM batches WHERE state='anchored' LIMIT 1"):
         R.check(False, "database tamper check", "no anchored batch yet: run `demo.py sim` and wait 1-2 min")
         return
-    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 600))
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 240))
     r = subprocess.run([PY, "security/verify.py", "--tamper-demo", "--from", since], cwd=L.ROOT,
                        capture_output=True, text=True, timeout=300)
     changed = next((ln for ln in r.stdout.splitlines() if ln.startswith("changed ")), "")
