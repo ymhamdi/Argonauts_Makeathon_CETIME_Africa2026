@@ -148,3 +148,42 @@ def test_body_without_source_is_malformed(ing, devices):
                         "values": {}}, separators=(",", ":"))
     assert reason(ing, tsubj("heater_1"), sign_envelope(body, "esp32-01", devices.keys["esp32-01"])) == "malformed"
 
+
+# ---------------------------------------------------------------- values vs the machine type (units)
+@pytest.mark.parametrize("machine,kid,values,why", [
+    ("heater_1", "esp32-01", {"T_out": 54.2}, "unknown variable 'T_out'"),             # old v2 name
+    ("heater_1", "esp32-01", {"cutoff_tripped": 1}, "cutoff_tripped [bool] must be true/false"),
+    ("chiller_1", "esp32-02", {"P_peltier": True}, "P_peltier [W] must be a number, not a bool"),
+    ("pump_2", "esp32-02", {"duty": 1.5}, "duty=1.5 outside [0, 1] ratio"),
+    ("tank_hot_1", "esp32-01", {"T_bottom": 48.0}, "unknown variable 'T_bottom'"),     # T_bot now
+])
+def test_values_must_fit_the_machine_type(ing, devices, machine, kid, values, why):
+    raw = devices.env(kid, machine, T0, values)
+    with pytest.raises(EnvelopeError) as e:
+        ing.handle(tsubj(machine), raw, int(T0 * 1000))
+    assert e.value.reason == "bad_values" and e.value.detail == f"{machine}: {why}"
+    assert ing.store.db.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == 0
+    # rejected before the replay window: the same seq still works for a correct reading
+    seq = json.loads(json.loads(raw)["body"])["seq"]
+    ing.handle(tsubj(machine), devices.env(kid, machine, T0, {}, seq=seq), int(T0 * 1000))
+
+
+def test_bool_and_null_values_accepted_and_stored_verbatim(ing, devices):
+    raw = devices.env("esp32-01", "heater_1", T0, {"P_heater": None, "duty": 0.0, "cutoff_tripped": True})
+    ing.handle(tsubj("heater_1"), raw, int(T0 * 1000))
+    row = ing.store.db.execute("SELECT body FROM readings").fetchone()
+    assert json.loads(row["body"])["values"] == {"P_heater": None, "duty": 0.0, "cutoff_tripped": True}
+
+
+def test_every_simulated_machine_passes_the_value_check(ing, devices):
+    import random
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "security" / "tools"))
+    import sim_nodes
+    from argosec.siteconfig import machine_index
+    idx = machine_index(SITE)
+    vals = sim_nodes.plant_values(T0, random.Random(1))
+    for m, info in idx.items():
+        ing.handle(tsubj(m), devices.env(info["device"], m, T0, vals[m]), int(T0 * 1000))
+    assert ing.store.db.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == len(idx) == 16

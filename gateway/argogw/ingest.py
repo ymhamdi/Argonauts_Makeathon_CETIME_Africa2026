@@ -3,7 +3,8 @@
 Order of checks (cheap and stateless first, state changes last, all in one transaction):
   subject shape (known site, machine of that site) -> signature/format (argosec) ->
   body.machine == subject machine -> site.json says this kid may sign this machine ->
-  body.source == the site's source -> clock skew -> late (period closed) ->
+  body.source == the site's source -> values fit the machine type (names, units,
+  ranges) -> clock skew -> late (period closed) ->
   anti-replay window -> store.
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import Any
 from argosec.envelope import EnvelopeError, Verified, verify_envelope
 from argosec.keys import Keyring
 from argosec.records import period_start
-from argosec.siteconfig import machine_index, site_index
+from argosec.siteconfig import check_values, machine_index, site_index
 
 from .store import Store
 
@@ -66,6 +67,10 @@ class Ingestor:
         if v.source != m["source"]:
             # a twin claiming "measured", or a real node sending "simulated" data
             raise EnvelopeError("source_mismatch", f"{site} is {m['source']}, body says {v.source}", kid=v.kid)
+        why = check_values(m["var_specs"], v.values)
+        if why:
+            # names, unit type (bool vs number) and range must match the machine's type in site.json
+            raise EnvelopeError("bad_values", f"{machine}: {why}", kid=v.kid)
         if self.max_skew_ms and abs(v.ts - now_ms) > self.max_skew_ms:
             raise EnvelopeError("clock_skew", f"ts off by {(v.ts - now_ms) / 1000:.0f} s", kid=v.kid)
         p_start = period_start(v.ts, self.period_s)
