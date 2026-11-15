@@ -333,7 +333,7 @@ def verify_settlement(db: sqlite3.Connection, s, dep: dict, keyring: Keyring, to
 def verify_db(db_path: str | Path, *, site: dict, keyring: Keyring, topic: str, fetch: Fetch,
               machine: str | None = None, t_from: int | None = None, t_to: int | None = None,
               margin_pct: float = DEFAULT_MARGIN_PCT) -> Report:
-    """`site` is the deployment config (site.json v2). Batches and settlements."""
+    """`site` is the deployment config (site.json v3). Batches and settlements."""
     db = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     try:

@@ -7,21 +7,24 @@ handover ("Final decisions") wins over anything older.
 
 | File | What |
 |---|---|
-| `site.example.json` | The 3-node Makeathon deployment (v2): sites, machines, the ESP32 that signs each machine, pipes. **Passes** the config check. |
-| `site.invalid.example.json` | Demo 5: `chiller_1` needs 75 °C but `pipe_12` delivers 55 °C from `tank_hot_1`. **Fails**. |
+| `site.example.json` | The 3-node Makeathon deployment (**v3**): machine types (variables + parameters, with units), sites, machines, the ESP32 that signs each machine, pipes. **Passes** the config check. The single canonical format. |
+| `site.invalid.example.json` | Demo 5: `chiller_1` needs a 75 °C drive (`T_drive_min`) but `pipe_12` delivers 55 °C from `tank_hot_1`. **Fails**. |
 | `site.invalid-pipe.example.json` | Virtual `pipe_13` carries heat into a *cold* port of site3. **Fails** (carrier mismatch). |
+| `site.invalid-units.example.json` | `tank_hot_1.volume_m3` given in `L/min`. **Fails** (units are part of the contract). |
 | `site.schema.json` | JSON Schema (structure). Semantic rules: `security/argosec/siteconfig.py`. |
 | `envelope.schema.json` | Signed message envelope + body. |
 
 The exact JSON the dashboard receives, with examples: [`docs/dashboard-api.md`](../docs/dashboard-api.md).
+Every variable per machine, with unit, measured/estimated, producer and users:
+[`docs/variables.md`](../docs/variables.md). Proposed STM32 ↔ ESP32 UART frames: [`docs/uart.md`](../docs/uart.md).
 
 ## 1. The three nodes
 
 | Site | Source | Hardware | Device (kid) | Machines |
 |---|---|---|---|---|
-| `site1` | `measured` | STM32 + ESP32 | `esp32-01` | `heater_1`, `tank_hot_1`, `pump_1`, `meter_out_1` (pipe outlet meter) |
-| `site2` | `measured` | STM32 + ESP32 | `esp32-02` | `chiller_1` (Peltier emulating an absorption chiller), `tank_cold_1`, `pump_2`, `meter_in_2` (pipe inlet meter) |
-| `site3` | `simulated` | ESP32-S3, wireless only, no pipe | `esp32-03` | `twin_heater_1`, `twin_tank_hot_1`, `twin_chiller_1`, `twin_tank_cold_1`, `meter_in_3` (each `twin_of` a real machine) |
+| `site1` | `measured` | STM32 + ESP32 | `esp32-01` | `heater_1`, `tank_hot_1`, `pump_1`, `meter_out_1` (pipe outlet meter), `ambient_1` |
+| `site2` | `measured` | STM32 + ESP32 | `esp32-02` | `chiller_1` (Peltier emulating an absorption chiller), `tank_cold_1`, `pump_2`, `meter_in_2` (pipe inlet meter), `ambient_2` |
+| `site3` | `simulated` | ESP32-S3, wireless only, no pipe | `esp32-03` | `twin_heater_1`, `twin_tank_hot_1`, `twin_chiller_1`, `twin_tank_cold_1`, `meter_in_3` (each `twin_of` a real machine), `ambient_3` |
 
 Pipes (between sites, declared in `site.json`):
 
@@ -30,12 +33,56 @@ Pipes (between sites, declared in `site.json`):
 | `pipe_12` | `site1.out` (meter `meter_out_1`) → `site2.in` (meter `meter_in_2`) | heat | physical | `settlement` |
 | `pipe_13` | `site1.out` → `site3.in` (meter `meter_in_3`) | heat | virtual (no water, for ADMM later) | `settlement_sim` only |
 
-Rules enforced by the config check (`python -m argogw.config_check <file>`): machine ids
-unique across sites; **one kid = one site**; links stay inside a site; ports name a
-machine + `heat_meter` of their own site; a pipe's carrier equals both ports' carrier;
-temperatures compatible across links and pipes (`T_out ≥ T_in_min`, `≤ T_in_max` for
-cold); `physical` pipes only between measured sites, anything touching a simulated site
-is `virtual`; `twin_of` only inside simulated sites, pointing at a measured machine.
+Rules enforced by the config check (`python -m argogw.config_check --no-anchor <file>`;
+without `--no-anchor` it also anchors the file's hash on Hedera): machine ids unique
+across sites; **one kid = one site**; one `ambient` machine per site; links stay inside a
+site; ports name a machine + `pipe_meter` of their own site; a pipe's carrier equals both
+ports' carrier; temperatures compatible across links and pipes (`T_out ≥ T_in_min`,
+`≤ T_in_max` for cold, all taken from parameters); `physical` pipes only between measured
+sites, anything touching a simulated site is `virtual`; `twin_of` only inside simulated
+sites, pointing at a measured machine of the **same type and variant**; plus the machine
+type rules of §1b.
+
+## 1b. Machine types, variables, units (v3)
+
+`machine_types` holds one **template** per kind of machine; a machine instance only says
+which type (and variant) it is, which board signs it, and its parameter values:
+
+```json
+"machine_types": {"tank": {
+   "params": {"volume_m3": {"unit": "m3", "required": true, "exclusive_min": 0}, "UA_loss": {"unit": "W/K", ...}},
+   "variants": {"hot_stratified": {
+       "inputs": [{"carrier": "heat", "T_in_min": "T_in_min"}], "outputs": [{"carrier": "heat", "T_out": "T_out_nominal"}],
+       "params": {"T_in_min": {"unit": "degC"}, "T_out_nominal": {"unit": "degC"}, "T_max": {"unit": "degC"}},
+       "rules": [["T_in_min", "<", "T_max"], ["T_out_nominal", "<=", "T_max"]],
+       "variables": [{"name": "T_top", "unit": "degC", "kind": "measured"}, {"name": "T_mid", ...}, {"name": "T_bot", ...}]}}}},
+"sites": [{"machines": [{"id": "tank_hot_1", "type": "tank", "variant": "hot_stratified", "device": "esp32-01",
+   "params": {"volume_m3": {"value": 0.002, "unit": "m3", "source": "datasheet"},
+              "UA_loss": {"value": 0.5, "unit": "W/K", "estimated_by": "rls"}, ...}}]}]
+```
+
+| Type | Variables (live, signed) | Parameters (not live) |
+|---|---|---|
+| `heater` | `P_heater` W, `duty` 0..1, `cutoff_tripped` bool | `P_nominal` W, `T_out_nominal` °C, `T_max` °C |
+| `tank` / `hot_stratified` | `T_top`, `T_mid`, `T_bot` °C | `volume_m3` m³, `UA_loss` W/K, `T_in_min`, `T_out_nominal`, `T_max` °C |
+| `tank` / `cold_mixed` | `T_cold` °C | `volume_m3` m³, `UA_loss` W/K, `T_in_max`, `T_min` °C |
+| `pump` | `flow_rate` L/min, `P_pump` W, `duty` 0..1 | `flow_max` L/min, `P_nominal` W |
+| `chiller` (Peltier) | `T_drive` °C, `P_peltier` W, `duty` 0..1, `Q_cold` W (**estimated**: `COP_nominal * P_peltier`) | `COP_nominal` ratio, `T_drive_min` °C, `T_cold_nominal` °C, `P_nominal` W, `T_max` °C |
+| `pipe_meter` | `flow` L/min, `T_supply`, `T_return` °C | `c_p` J/(kg*K), `rho` kg/L |
+| `ambient` (one per site) | `T_amb` °C | – |
+
+* **Units** are a closed list (schema `$defs/unit`): `degC` (shown °C), `W`, `L/min`,
+  `ratio` (duty 0..1, COP), `bool` (JSON `true`/`false`), `m3`, `W/K`, `J/(kg*K)`, `kg/L`.
+  Every variable and parameter declares one; an instance parameter must repeat its
+  type's unit (`site.invalid-units.example.json` fails on that).
+* **Variable `kind`**: `measured` (a sensor) or `estimated` (computed; needs a `formula`).
+  `range` (e.g. duty `[0, 1]`) is enforced by the gateway on every reading.
+* **Parameter provenance**: exactly one of `source` (`datasheet` | `design` | `constant`)
+  or `estimated_by` (`rls`: the value is the prior, refined online by edge-ai).
+* **Plausibility** (Ons's step-5 compatibility rules, now part of this one type-check):
+  required parameters present, no unknown parameter, `exclusive_min`/`min`/`max`, and
+  order `rules` between parameters of the same unit (`T_out_nominal <= T_max`, ...).
+* Variables in `W` are integrated to kWh in records (`P_heater`, `P_pump`, `P_peltier`, `Q_cold`).
 
 ## 2. Transport
 
@@ -74,7 +121,7 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
 ## 4. Signed envelope (`envelope.schema.json`)
 
 ```json
-{"v":1,"kid":"esp32-01","body":"{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":42,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"T_out\":54.2,\"P_el\":301.5}}","sig":"<base64>"}
+{"v":1,"kid":"esp32-01","body":"{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":42,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"P_heater\":301.5,\"duty\":0.85,\"cutoff_tripped\":false}}","sig":"<base64>"}
 ```
 
 * `body` is a **string**. `sig` = Ed25519 over the exact UTF-8 bytes of `body`
@@ -88,11 +135,14 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
 * `seq` strictly increases per device across **all** its messages (telemetry and
   heartbeats share one counter), survives reboots (NVS). Gaps are normal.
 * `ts` = Unix **milliseconds**, SNTP-synced. The gateway rejects |ts − now| > 5 min.
-* `values`: variable names exactly as in `site.json`. Heartbeat: `{}`.
+* `values`: only variables of the machine's type (any subset), numbers for numeric
+  units, `true`/`false` for `bool`, `null` for a missing sensor, within `range`.
+  Heartbeat: `{}`.
 
 Gateway rejects (and reports on `security.reject`) with reasons:
 `malformed`, `unknown_kid`, `bad_sig`, `kid_mismatch`, `machine_not_allowed`,
-`subject_mismatch`, `source_mismatch`, `replay`, `clock_skew`, `late`.
+`subject_mismatch`, `source_mismatch`, `bad_values` (values do not fit the machine
+type), `replay`, `clock_skew`, `late`.
 
 ## 5. Raw data, records, batches
 
@@ -110,13 +160,14 @@ Gateway rejects (and reports on `security.reject`) with reasons:
 Canonical JSON (keys sorted, no spaces, floats rounded to 6 decimals):
 
 ```json
-{"avg":{"P_el":301.2,"T_out":54.9},"device":"esp32-01","kwh":{"P_el":0.075299},
+{"avg":{"P_heater":301.2,"cutoff_tripped":0.0,"duty":0.86},"device":"esp32-01","kwh":{"P_heater":0.075299},
  "machine":"heater_1","max":{...},"min":{...},"n":180,"period_end":1763028900,
  "period_start":1763028000,"raw_digest":"<hex>","seq_first":1201,"seq_last":1560,
  "site":"site1","v":1}
 ```
 
 * `kwh`: every variable with unit `W`, trapezoid rule over `ts` (no energy across gaps > 30 s).
+* `bool` variables are averaged as 0/1 (fraction of samples that were `true`).
 * `raw_digest` = SHA-256( SHA-256(body₁) ‖ SHA-256(body₂) ‖ … ) in `seq` order.
 
 NATS message: `{"record": <record>, "leaf": "<hex>", "batch": "site1:<start>", "index": i}`.
@@ -129,7 +180,7 @@ NATS message: `{"record": <record>, "leaf": "<hex>", "batch": "site1:<start>", "
 
 Batch:
 ```json
-{"kind":"batch","site":"site1","batch":"site1:1763028000","root":"<hex>","n":4,"state":"anchored",
+{"kind":"batch","site":"site1","batch":"site1:1763028000","root":"<hex>","n":5,"state":"anchored",
  "hedera":{"topic":"0.0.123","seq":17,"tx":"0.0.456@1763028901.000000000"},
  "neo4j":"written","attempts":1,"ts":1763028901500}
 ```
@@ -146,10 +197,10 @@ Settlement (published to the sites of the pipe; `settlement_sim` only to the twi
 
 ## 9. Settlement (`argonauts.<site>.settlement` / `.settlement_sim`)
 
-Per pipe and period. Each side signs its own meter (`flow` L/min, `T_supply`,
+Per pipe and period. Each side signs its own `pipe_meter` (`flow` L/min, `T_supply`,
 `T_return` °C). The gateway computes, from the **signed raw readings**,
 
-    Q [W] = m_dot · c_p · (T_supply − T_return),   m_dot = flow/60 · rho   (c_p 4186 J/kg·K, rho 1 kg/L, from meter params)
+    Q [W] = m_dot · c_p · (T_supply − T_return),   m_dot = flow/60 · rho   (meter params c_p 4186 J/(kg*K), rho 1 kg/L)
 
 integrated over the period (trapezoid, no energy across gaps > 30 s) → `E_sent` (from
 meter) and `E_received` (to meter), and `loss_pct = (E_sent − E_received) / E_sent · 100`.
@@ -186,14 +237,15 @@ are never mixed with real settlements (separate Hedera type, separate Neo4j labe
 `severity` is `info` for `settlement_sim`.
 
 ```json
-{"type":"twin_divergence","state":"raised","severity":"warning","site":"site1","machine":"heater_1",
- "twin_site":"site3","twin":"twin_heater_1","variable":"T_out","unit":"degC",
- "measured":54.9,"simulated":58.3,"diff":3.4,"threshold":2.0,"ts":1763028001000}
+{"type":"twin_divergence","state":"raised","severity":"warning","site":"site1","machine":"tank_hot_1",
+ "twin_site":"site3","twin":"twin_tank_hot_1","variable":"T_top","unit":"degC",
+ "measured":54.3,"simulated":57.9,"diff":3.6,"threshold":2.0,"ts":1763028001000}
 ```
 Published on the measured machine's site **and** the twin's site, once when the
 difference goes above the threshold (`raised`) and once when it is back (`cleared`).
-Thresholds per unit: `divergence_thresholds` of the twin site. Values are compared only
-when both are fresh (≤ 15 s apart).
+Thresholds per unit: `divergence_thresholds` of the twin site (`degC` 2, `W` 25, `L/min`
+0.3, `ratio` 0.1); units without a threshold, and `bool`, are not compared. Values are
+compared only when both are fresh (≤ 15 s apart).
 
 ## 11. Reject notice (`argonauts.<site>.security.reject`)
 
@@ -208,4 +260,4 @@ when both are fresh (≤ 15 s apart).
   (`"type":"settlement_sim"` for the twin).
 * Config (deployment file): `{"v":1,"type":"config","kind":"site","deployment":"argonauts-makeathon","sha256":"<hex>"}`
 * Key registry (one per device, at commissioning and after every key change):
-  `{"v":1,"type":"config","kind":"key","kid":"esp32-01","alg":"ed25519","pubkey":"<b64>","site":"site1","source":"measured","machines":["heater_1",…],"date":"2026-11-13T09:29:56+00:00"}`
+  `{"v":1,"type":"config","kind":"key","kid":"esp32-01","alg":"ed25519","pubkey":"<b64>","site":"site1","source":"measured","machines":["ambient_1","heater_1",…],"date":"2026-11-13T09:29:56+00:00"}`

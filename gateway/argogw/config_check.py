@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Config check: validate the deployment file (site.json v2: sites, pipes, twin), hash it,
+"""Config check: validate the deployment file (site.json v3: machine types with units, sites, pipes, twin), hash it,
 anchor the hash on Hedera, write a Config node.
 
     python -m argogw.config_check                                   # SITE_JSON from infra/.env
     python -m argogw.config_check contract/site.invalid.example.json       # Demo 5: FAILS (75 degC)
     python -m argogw.config_check contract/site.invalid-pipe.example.json  # FAILS (pipe carrier)
+    python -m argogw.config_check contract/site.invalid-units.example.json # FAILS (parameter unit)
     python -m argogw.config_check --no-anchor contract/site.example.json
 
 Exit code 0 = valid (anchoring queued/done), 1 = invalid (nothing anchored).

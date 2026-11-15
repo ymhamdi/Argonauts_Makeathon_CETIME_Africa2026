@@ -79,3 +79,25 @@ def test_every_doc_example_has_exactly_the_published_fields(settings, devices):
             inner = ex["settlement" if k == "settlement" else "record"]
             assert set(inner) == real[k + ":inner"], k
     assert seen == set(k for k in real if ":" not in k or k.startswith("proof:")), seen
+
+
+def test_doc_examples_use_the_contract_variables():
+    """Variable names in the doc examples are those of the machine's type (units contract)."""
+    from argosec.siteconfig import CONTRACT_DIR, check_values, load_site, machine_index
+    idx = machine_index(load_site(CONTRACT_DIR / "site.example.json"))
+    seen = 0
+    for ex in doc_examples():
+        if "body" in ex:
+            body = json.loads(ex["body"])
+            assert check_values(idx[body["machine"]]["var_specs"], body["values"]) is None
+            seen += 1
+        if "record" in ex:
+            rec = ex["record"]
+            for part in ("avg", "min", "max", "kwh"):
+                assert set(rec[part]) <= set(idx[rec["machine"]]["variables"]), part
+            assert set(rec["kwh"]) == set(idx[rec["machine"]]["power_vars"])
+            seen += 1
+        if ex.get("type") == "twin_divergence":
+            assert idx[ex["machine"]]["variables"][ex["variable"]] == ex["unit"]
+            seen += 1
+    assert seen == 4
