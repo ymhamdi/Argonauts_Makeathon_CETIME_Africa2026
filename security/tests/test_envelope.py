@@ -86,7 +86,11 @@ def test_revoked_key_not_in_keyring(tmp_path, k1):
     assert reason(env(k1), Keyring.from_devices_json(p)) == "unknown_kid"
 
 
-def test_bool_values_accepted_strings_not(k1, ring):
+def test_bool_values_accepted_long_strings_not(k1, ring):
+    """Bools (cutoff_tripped) and short strings (heartbeat mode) pass the envelope; which
+    names/types a machine may send is the gateway's check (check_values / heartbeat)."""
     v = verify_envelope(env(k1, values={"cutoff_tripped": True, "P_heater": None}), ring)
     assert v.values == {"cutoff_tripped": True, "P_heater": None}
-    assert reason(env(k1, values={"P_heater": "301"}), ring) == "malformed"
+    assert verify_envelope(env(k1, values={"mode": "local_fallback"}), ring).values == {"mode": "local_fallback"}
+    assert reason(env(k1, values={"mode": "x" * 33}), ring) == "malformed"
+    assert reason(env(k1, values={"P_heater": [301]}), ring) == "malformed"

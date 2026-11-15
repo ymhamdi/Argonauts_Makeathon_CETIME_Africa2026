@@ -4,9 +4,14 @@
     ARGONAUTS_DEV=1 python security/tools/sim_nodes.py                 # every 5 s, forever
     ARGONAUTS_DEV=1 python security/tools/sim_nodes.py --overclaim 30  # site1 over-claims its pipe meter
     ARGONAUTS_DEV=1 python security/tools/sim_nodes.py --twin-offset 4 # twin drifts: divergence alert
+    ARGONAUTS_DEV=1 python security/tools/sim_nodes.py --mode local_fallback  # nodes lost the controller
 
 One shared plant model drives all nodes, so the pipe meters agree (about 5 % pipe loss)
-and the twin follows the real values within its thresholds. Each node is a separate
+and the twin follows the real values within its thresholds. Like the firmware, each
+packet is a 5 s window of 1 Hz STM32 samples aggregated per variable (`agg` in
+site.json: mean / last / any), then the ESP32's own estimates (chiller Q_drive,
+COP_used, Q_cold from the pipe meter on its port). Real nodes put their STM32 control
+mode in every heartbeat ({"mode": "remote"} unless --mode says otherwise). Each node is a separate
 MQTT/TLS client with its OWN credentials and key, exactly like the boards:
 
   site1  esp32-01  heater_1, tank_hot_1, pump_1, meter_out_1, ambient_1   source "measured"
@@ -33,32 +38,42 @@ sys.path[:0] = [str(SEC), str(Path(__file__).resolve().parent)]
 from argosec.envelope import make_body, sign_envelope  # noqa: E402
 from argosec.envfile import load_env, repo_path  # noqa: E402
 from argosec.keys import DEFAULT_KEYS_DIR, load_signing_key  # noqa: E402
-from argosec.siteconfig import device_machines, iter_machines, load_site  # noqa: E402
+from argosec.siteconfig import (CONTRACT_DIR, CONTROL_MODES, device_machines, iter_machines,  # noqa: E402
+                                 load_site, machine_index)
+from argosec.window import aggregate, window_estimates  # noqa: E402
 from fake_device import SeqStore  # noqa: E402
 
 PERIOD_S = 600.0          # slow "day" of the plant
 PIPE_LOSS = 0.05          # heat lost along pipe_12 (site.json expected_loss_pct = 5)
 T_RETURN = 44.5
 P_HEATER_NOM = 300.0      # heater_1 P_nominal [W]
-COP_NOMINAL = 0.7         # chiller_1 COP_nominal [ratio]: Q_cold = COP_nominal * P_peltier
 P_PUMP_NOM = 6.0          # pump P_nominal [W]: P_pump estimated as P_nominal * duty
+WINDOW_S = 5              # ESP32: one signed packet per machine per 5 s window
+_INDEX: dict | None = None
+
+
+def example_index() -> dict:
+    """machine_index of contract/site.example.json (what plant_values follows by default)."""
+    global _INDEX
+    if _INDEX is None:
+        _INDEX = machine_index(load_site(CONTRACT_DIR / "site.example.json"))
+    return _INDEX
 
 
 def _truthy(v: str | None) -> bool:
     return (v or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def plant_values(t: float, rng: random.Random | None = None, overclaim_pct: float = 0.0,
+def plant_sample(t: float, rng: random.Random, overclaim_pct: float = 0.0,
                  twin_offset: float = 0.0) -> dict[str, dict[str, Any]]:
-    """Values every machine publishes at time t (seconds): the variables of its type in
-    site.json, in the type's order, as the firmware sends them: pump_1.flow_rate is NOT
-    sent (shared_sensor = meter_out_1.flow, the one flowmeter of the pipe outlet),
-    pump_2.flow_rate is not sent (no flowmeter), P_pump is the estimate P_nominal * duty
-    (no power sensor on the pumps). Pure (given rng), tested.
+    """One STM32 frame per node at time t (seconds): what the sensors read, as the frame
+    carries it: pump_1.flow_rate is NOT there (shared_sensor = meter_out_1.flow, the one
+    flowmeter of the pipe outlet), pump_2.flow_rate neither (no flowmeter), P_pump is
+    the STM32's estimate P_nominal * duty (no power sensor on the pumps), and nothing
+    the ESP32 computes (chiller Q_drive, COP_used, Q_cold).
 
     overclaim_pct  site1 reports this much MORE flow on its pipe outlet meter
     twin_offset    degC added to the twin's hot-tank prediction (divergence demo)"""
-    rng = rng or random.Random(0)
     n = lambda s: rng.gauss(0.0, s)  # noqa: E731
     w = math.sin(2 * math.pi * t / PERIOD_S)
     flow = 1.2 + 0.05 * w
@@ -80,9 +95,7 @@ def plant_values(t: float, rng: random.Random | None = None, overclaim_pct: floa
                 "T_bot": t_bot + n(0.05 * sd)}
 
     def chiller(sd):
-        pp = p_pelt + n(0.5 * sd)
-        return {"T_drive": t_sup2 - 0.2 + n(0.05 * sd), "P_peltier": pp, "duty": duty_c,
-                "Q_cold": COP_NOMINAL * pp}           # estimated by the firmware, not sensed
+        return {"T_drive": t_sup2 - 0.2 + n(0.05 * sd), "P_peltier": p_pelt + n(0.5 * sd), "duty": duty_c}
 
     def tank_cold(sd):
         return {"T_cold": t_cold + n(0.05 * sd)}
@@ -109,9 +122,28 @@ def plant_values(t: float, rng: random.Random | None = None, overclaim_pct: floa
         "meter_in_3": {"flow": flow + n(0.01), "T_supply": t_sup2 + n(0.1), "T_return": T_RETURN + n(0.05)},
         "ambient_3": ambient(23.5, 1),
     }
-    out = {**real, **twin}
-    return {m: {k: (v if isinstance(v, bool) else round(v, 3)) for k, v in vals.items()}
-            for m, vals in out.items()}
+    return {**real, **twin}
+
+
+def _r(v: Any) -> Any:
+    return v if v is None or isinstance(v, bool) else round(v, 3)
+
+
+def plant_values(t: float, rng: random.Random | None = None, overclaim_pct: float = 0.0,
+                 twin_offset: float = 0.0, index: dict | None = None) -> dict[str, dict[str, Any]]:
+    """Values every machine publishes for the 5 s window ending at t (seconds), as the
+    ESP32 signs them: the 1 Hz samples t-4 .. t aggregated per variable (`agg`), rounded
+    like the firmware's printf, then the `agg: formula` estimates computed from those
+    signed values (so anyone can recompute Q_drive from meter_in_2's packet). The
+    variables of each machine's type, in the type's order. Pure (given rng), tested."""
+    rng = rng or random.Random(0)
+    index = index or example_index()
+    samples = [plant_sample(t - (WINDOW_S - 1 - k), rng, overclaim_pct, twin_offset) for k in range(WINDOW_S)]
+    out = {m: {k: _r(v) for k, v in aggregate([s[m] for s in samples], index[m]["var_specs"]).items()}
+           for m in samples[0]}
+    for m in out:
+        out[m].update({k: _r(v) for k, v in window_estimates(m, index, out).items()})
+    return out
 
 
 class Node:
@@ -121,6 +153,8 @@ class Node:
         import paho.mqtt.client as mqtt
 
         self.kid, self.machines = kid, machines
+        # the twin (ESP32-S3 model) has no STM32 and no setpoint path: no control mode
+        self.mode: str | None = None if source_of[machines[0]] == "simulated" else args.mode
         self.site_of, self.source_of = site_of, source_of
         self.sk = load_signing_key(kid, args.keys_dir)
         self.seq = SeqStore(Path(args.keys_dir) / f"{kid}.seq")
@@ -160,7 +194,8 @@ class Node:
             base = f"argonauts/{self.site_of[m]}/{m}"
             env = sign_envelope(make_body(self.kid, m, self.seq.next(), now_ms, values[m], src), self.kid, self.sk)
             self.cli.publish(f"{base}/telemetry", env, qos=1).wait_for_publish(timeout=5)
-            hb = sign_envelope(make_body(self.kid, m, self.seq.next(), now_ms, {}, src), self.kid, self.sk)
+            hb_values = {"mode": self.mode} if self.mode else {}
+            hb = sign_envelope(make_body(self.kid, m, self.seq.next(), now_ms, hb_values, src), self.kid, self.sk)
             self.cli.publish(f"{base}/heartbeat", hb, qos=0)
 
     def close(self) -> None:
@@ -173,6 +208,7 @@ class Simulator:
 
     def __init__(self, args, env: dict):
         dep = load_site(repo_path(args.site))
+        self.index = machine_index(dep)
         site_of = {m["id"]: s["id"] for s, m in iter_machines(dep)}
         source_of = {m["id"]: s["source"] for s, m in iter_machines(dep)}
         kid_site = {m["device"]: s["id"] for s, m in iter_machines(dep)}
@@ -194,7 +230,8 @@ class Simulator:
         try:
             while not stop.is_set() and (count == 0 or self.ticks < count):
                 now = time.time()
-                vals = plant_values(now, self.rng, self.overclaim_pct, self.twin_offset)
+                vals = plant_values(now, self.rng, self.overclaim_pct, self.twin_offset,
+                                    getattr(self, "index", None))
                 for node in self.nodes:
                     node.publish(vals, int(now * 1000))
                 self.ticks += 1
@@ -218,6 +255,8 @@ def parser(env: dict) -> argparse.ArgumentParser:
                     help="site1 reports PCT %% more flow on its pipe outlet meter (settlement mismatch demo)")
     ap.add_argument("--twin-offset", type=float, default=0.0, metavar="DEGC",
                     help="bias of the twin's heater temperature (divergence demo)")
+    ap.add_argument("--mode", choices=CONTROL_MODES, default="remote",
+                    help="STM32 control mode the real nodes report in their heartbeats (default remote)")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--host", default=env.get("NATS_MQTT_HOST", "localhost"))
     ap.add_argument("--port", type=int, default=int(env.get("NATS_MQTT_PORT", "8883")))

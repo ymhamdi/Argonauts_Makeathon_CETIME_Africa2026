@@ -24,8 +24,8 @@
         "source": { "enum": ["measured", "simulated"], "description": "Signed. Must equal the source of the machine's site in site.json: real nodes send measured, the digital twin sends simulated. Simulated data never enters real records." },
         "values": {
           "type": "object",
-          "additionalProperties": { "type": ["number", "null"] },
-          "description": "Variable name -> value, names as declared in site.json. Empty object {} for heartbeats."
+          "additionalProperties": { "type": ["number", "boolean", "string", "null"], "maxLength": 32 },
+          "description": "Telemetry: variable name -> number / true|false (bool units) / null, names as declared in site.json. Heartbeat: {} or {\"mode\": \"boot_safe\" | \"remote\" | \"local_fallback\"} (the node's control mode, docs/uart.md section 5)."
         }
       }
     }

@@ -1,28 +1,33 @@
-# STM32 ↔ ESP32 UART frames (PROPOSAL: to confirm with Haffouz)
+# STM32 ↔ ESP32 UART frames
 
-> **Status: proposal, to confirm with Haffouz** (framing, baud, scales). The four
-> hardware questions are **answered** (§6) and applied here. Nothing in the trust layer depends on
-> it yet: the ESP32 can build its signed packets from any frame format. It is written so
-> that the STM32 and ESP32 firmware can start from the same page. Field order follows
+> **Status: decided 2026-11-15 (decided by Mayssam, Haffouz to confirm on hardware).**
+> The hardware answers are in §6, the link, `Q_cold`, window and setpoint decisions in
+> §7; everything below already applies them. Field order follows
 > [`docs/variables.md`](variables.md) (machines in `site.json` order, variables in their
 > type's order), except `bool` variables, which are bits of the `flags` byte at the
-> start of the payload, and **one flow field per physical flowmeter** (not one per
-> variable: see §4); units and scales are the contract's.
+> start of the payload, the node's control `mode` byte right after it, **one flow field
+> per physical flowmeter** (not one per variable: see §4), and the values the ESP32
+> computes itself (`agg: formula`: chiller `Q_drive`, `COP_used`, `Q_cold`), which are
+> not in any frame. Units and scales are the contract's.
 > `gateway/tests/test_uart_doc.py` decodes the example frames below with the tables
-> below and checks the CRCs, so the examples stay correct when the tables change.
+> below and checks the CRCs, the field order and the 5 s column against `site.json`, so
+> the examples stay correct when the tables change.
 
 ```
 sensors ─► STM32 (1 Hz read, interlocks, PWM) ─UART─► ESP32 (5 s window, sign_packet, MQTT/TLS) ─► laptop
                      ▲                                  │
-                     └──────── setpoint frame ◄─────────┘  (from argonauts.<site>.<machine>.setpoint)
+                     └──────── setpoint frame ◄─────────┘  (from argonauts.<site>.<machine>.setpoint, every 10 s)
 ```
 
 ## 1. Link
 
 | | |
 |---|---|
-| UART | 115200 baud, 8N1, no flow control, 3.3 V levels. Pins: *to confirm* |
-| Direction | STM32 → ESP32: one telemetry frame per second. ESP32 → STM32: setpoint frames when the controller sends one; STM32 answers each with an ack |
+| UART | **115200 baud, 8N1**, no flow control |
+| STM32 pins | **USART1: PA9 = TX, PA10 = RX** (USART2 is wired to the ST-Link virtual COM port on Nucleo boards: keep it for debug logs) |
+| ESP32 pins | **UART2: GPIO16 = RX, GPIO17 = TX** |
+| Wiring | STM32 PA9 (TX) → ESP32 GPIO16 (RX); ESP32 GPIO17 (TX) → STM32 PA10 (RX); **common ground**. Both sides are **3.3 V**: no level shifter |
+| Direction | STM32 → ESP32: **one telemetry frame per second**, pushed by the STM32 (the ESP32 never polls). ESP32 → STM32: every setpoint the controller sends (keep-alive every 10 s, §5); the STM32 answers each with an ack |
 | Byte order | little-endian (both MCUs); pack fields explicitly, do not `memcpy` a C struct (padding) |
 
 ## 2. Frame
@@ -65,84 +70,94 @@ Scaled integers, so the STM32 never formats floats:
 | `L/min` | `uint16` | raw / 1000 | 0 … 65.534 L/min | `0xFFFF` |
 | `ratio` (duty) | `uint16` | raw / 10000 | 0 … 1 (raw ≤ 10000) | `0xFFFF` |
 | `bool` | bit of `flags` | 1 = `true` | | – |
+| control mode | `uint8` | code (§5.2) | `0` … `2` | – |
 
 A missing value becomes JSON `null` in the signed packet (the gateway accepts `null`).
-The STM32 sends what it **measured** (and, for `duty`, what it **commanded**), never a
+The STM32 sends what it **measured** (and, for `duty`, what it **applied**), never a
 setpoint it was asked for.
 
 ## 4. Telemetry (STM32 → ESP32, 1 Hz)
 
+The last column is how the ESP32 turns the 5 samples of a window into the signed value
+(`agg` in `site.json`, §4.3).
+
 ### Telemetry node 1 (type 0x10)
 
-| # | Field | Type | Scale | Unit | Maps to |
-|---|---|---|---|---|---|
-| 1 | `t_ms` | `uint32` | 1 | ms | STM32 uptime (frame time; not sent to the laptop) |
-| 2 | `flags` | `uint8` | bit0 | bool | `heater_1.cutoff_tripped` (status bit: GPIO after the KSD301, debounced; bits 1–7 reserved, 0) |
-| 3 | `P_heater` | `uint16` | 0.1 | W | `heater_1.P_heater` |
-| 4 | `duty` | `uint16` | 0.0001 | ratio | `heater_1.duty` |
-| 5 | `T_top` | `int16` | 0.01 | degC | `tank_hot_1.T_top` |
-| 6 | `T_mid` | `int16` | 0.01 | degC | `tank_hot_1.T_mid` |
-| 7 | `T_bot` | `int16` | 0.01 | degC | `tank_hot_1.T_bot` |
-| 8 | `P_pump` | `uint16` | 0.1 | W | `pump_1.P_pump` (**estimated** `P_nominal × duty`, or `0xFFFF`: no power sensor on the pumps) |
-| 9 | `duty` | `uint16` | 0.0001 | ratio | `pump_1.duty` |
-| 10 | `flow` | `uint16` | 0.001 | L/min | `meter_out_1.flow`: flowmeter 1 (pipe_12 outlet). Also `pump_1.flow_rate` (`shared_sensor`): **not sent twice** |
-| 11 | `T_supply` | `int16` | 0.01 | degC | `meter_out_1.T_supply` |
-| 12 | `T_return` | `int16` | 0.01 | degC | `meter_out_1.T_return` |
-| 13 | `T_amb` | `int16` | 0.01 | degC | `ambient_1.T_amb` (the node's one DS18B20 in the air) |
+| # | Field | Type | Scale | Unit | Maps to | 5 s value |
+|---|---|---|---|---|---|---|
+| 1 | `t_ms` | `uint32` | 1 | ms | STM32 uptime (frame time; not sent to the laptop) | – |
+| 2 | `flags` | `uint8` | bit0 | bool | `heater_1.cutoff_tripped` (status bit: GPIO after the KSD301, debounced; bits 1–7 reserved, 0) | any |
+| 3 | `mode` | `uint8` | 1 | – | node control mode (§5.2), sent in the heartbeat of every machine of the node | last |
+| 4 | `P_heater` | `uint16` | 0.1 | W | `heater_1.P_heater` | mean |
+| 5 | `duty` | `uint16` | 0.0001 | ratio | `heater_1.duty` (applied; 0 while `cutoff_tripped`) | last |
+| 6 | `T_top` | `int16` | 0.01 | degC | `tank_hot_1.T_top` | mean |
+| 7 | `T_mid` | `int16` | 0.01 | degC | `tank_hot_1.T_mid` | mean |
+| 8 | `T_bot` | `int16` | 0.01 | degC | `tank_hot_1.T_bot` | mean |
+| 9 | `P_pump` | `uint16` | 0.1 | W | `pump_1.P_pump` (**estimated** `P_nominal × duty`, or `0xFFFF`: no power sensor on the pumps) | mean |
+| 10 | `duty` | `uint16` | 0.0001 | ratio | `pump_1.duty` | last |
+| 11 | `flow` | `uint16` | 0.001 | L/min | `meter_out_1.flow`: flowmeter 1 (pipe_12 outlet). Also `pump_1.flow_rate` (`shared_sensor`): **not sent twice** | mean |
+| 12 | `T_supply` | `int16` | 0.01 | degC | `meter_out_1.T_supply` | mean |
+| 13 | `T_return` | `int16` | 0.01 | degC | `meter_out_1.T_return` | mean |
+| 14 | `T_amb` | `int16` | 0.01 | degC | `ambient_1.T_amb` (the node's one DS18B20 in the air) | mean |
 
-Payload 27 bytes, frame 35 bytes (≈ 3 ms at 115200 baud). Example:
+Payload 28 bytes, frame 36 bytes (≈ 3 ms at 115200 baud). Example (mode `1` = remote):
 
 ```text node1
-A5 5A 01 10 2A 1B 40 E2 01 00 00 C7 0B 34 21 22 15 EC 13 B6 12 24 00 70 17 B0 04 5E 15 62 11 24 09 32 04
+A5 5A 01 10 2A 1C 40 E2 01 00 00 01 C7 0B 34 21 22 15 EC 13 B6 12 24 00 70 17 B0 04 5E 15 62 11 24 09 91 D6
 ```
 ```json node1
 {"heater_1": {"P_heater": 301.5, "duty": 0.85, "cutoff_tripped": false},
  "tank_hot_1": {"T_top": 54.1, "T_mid": 51.0, "T_bot": 47.9},
  "pump_1": {"P_pump": 3.6, "duty": 0.6},
  "meter_out_1": {"flow": 1.2, "T_supply": 54.7, "T_return": 44.5},
- "ambient_1": {"T_amb": 23.4}}
+ "ambient_1": {"T_amb": 23.4},
+ "heartbeat": {"mode": "remote"}}
 ```
 
 ### Telemetry node 2 (type 0x11)
 
-| # | Field | Type | Scale | Unit | Maps to |
-|---|---|---|---|---|---|
-| 1 | `t_ms` | `uint32` | 1 | ms | STM32 uptime (frame time; not sent to the laptop) |
-| 2 | `flags` | `uint8` | – | – | reserved (0) |
-| 3 | `T_drive` | `int16` | 0.01 | degC | `chiller_1.T_drive` |
-| 4 | `P_peltier` | `uint16` | 0.1 | W | `chiller_1.P_peltier` |
-| 5 | `duty` | `uint16` | 0.0001 | ratio | `chiller_1.duty` |
-| 6 | `Q_cold` | `uint16` | 0.1 | W | `chiller_1.Q_cold` (**estimated** on the STM32: `COP_nominal * P_peltier`) |
-| 7 | `T_cold` | `int16` | 0.01 | degC | `tank_cold_1.T_cold` |
-| 8 | `P_pump` | `uint16` | 0.1 | W | `pump_2.P_pump` (**estimated** `P_nominal × duty`, or `0xFFFF`) |
-| 9 | `duty` | `uint16` | 0.0001 | ratio | `pump_2.duty` |
-| 10 | `flow` | `uint16` | 0.001 | L/min | `meter_in_2.flow`: flowmeter 2 (pipe_12 inlet), a **different physical sensor** from flowmeter 1 |
-| 11 | `T_supply` | `int16` | 0.01 | degC | `meter_in_2.T_supply` |
-| 12 | `T_return` | `int16` | 0.01 | degC | `meter_in_2.T_return` |
-| 13 | `T_amb` | `int16` | 0.01 | degC | `ambient_2.T_amb` (the node's one DS18B20 in the air) |
+| # | Field | Type | Scale | Unit | Maps to | 5 s value |
+|---|---|---|---|---|---|---|
+| 1 | `t_ms` | `uint32` | 1 | ms | STM32 uptime (frame time; not sent to the laptop) | – |
+| 2 | `flags` | `uint8` | – | – | reserved (0) | – |
+| 3 | `mode` | `uint8` | 1 | – | node control mode (§5.2), sent in the heartbeat of every machine of the node | last |
+| 4 | `T_drive` | `int16` | 0.01 | degC | `chiller_1.T_drive` | mean |
+| 5 | `P_peltier` | `uint16` | 0.1 | W | `chiller_1.P_peltier` | mean |
+| 6 | `duty` | `uint16` | 0.0001 | ratio | `chiller_1.duty` | last |
+| 7 | `T_cold` | `int16` | 0.01 | degC | `tank_cold_1.T_cold` | mean |
+| 8 | `P_pump` | `uint16` | 0.1 | W | `pump_2.P_pump` (**estimated** `P_nominal × duty`, or `0xFFFF`) | mean |
+| 9 | `duty` | `uint16` | 0.0001 | ratio | `pump_2.duty` | last |
+| 10 | `flow` | `uint16` | 0.001 | L/min | `meter_in_2.flow`: flowmeter 2 (pipe_12 inlet), a **different physical sensor** from flowmeter 1 | mean |
+| 11 | `T_supply` | `int16` | 0.01 | degC | `meter_in_2.T_supply` | mean |
+| 12 | `T_return` | `int16` | 0.01 | degC | `meter_in_2.T_return` | mean |
+| 13 | `T_amb` | `int16` | 0.01 | degC | `ambient_2.T_amb` (the node's one DS18B20 in the air) | mean |
 
-`pump_2.flow_rate` has no field: pump_2 has no flowmeter (optional, `null`). Payload 27
-bytes, frame 35 bytes. Example (here the STM32 sends no `P_pump` estimate: `FF FF` → `null`):
+No `Q_cold` field: node 2's **ESP32** computes `chiller_1.Q_drive`, `COP_used` and
+`Q_cold` at the end of each window (§4.3). `pump_2.flow_rate` has no field either:
+pump_2 has no flowmeter (optional, `null`). Payload 26 bytes, frame 34 bytes. Example
+(here the STM32 sends no `P_pump` estimate, `FF FF` → `null`, and runs its local
+schedule, mode `2` = local_fallback):
 
 ```text node2
-A5 5A 01 11 2B 1B 40 E2 01 00 00 B4 14 40 02 80 25 93 01 E8 03 FF FF 70 17 B0 04 2C 15 62 11 06 09 7E 81
+A5 5A 01 11 2B 1A 40 E2 01 00 00 02 B4 14 40 02 80 25 E8 03 FF FF 70 17 B0 04 2C 15 62 11 06 09 E6 8B
 ```
 ```json node2
-{"chiller_1": {"T_drive": 53.0, "P_peltier": 57.6, "duty": 0.96, "Q_cold": 40.3},
+{"chiller_1": {"T_drive": 53.0, "P_peltier": 57.6, "duty": 0.96},
  "tank_cold_1": {"T_cold": 10.0},
  "pump_2": {"P_pump": null, "duty": 0.6},
  "meter_in_2": {"flow": 1.2, "T_supply": 54.2, "T_return": 44.5},
- "ambient_2": {"T_amb": 23.1}}
+ "ambient_2": {"T_amb": 23.1},
+ "heartbeat": {"mode": "local_fallback"}}
 ```
 
-### Flowmeters: one field per physical sensor
+### 4.1 Flowmeters: one field per physical sensor
 
 The rig has exactly **2 flowmeters**, one at each end of `pipe_12`:
 
 | Flowmeter | Frame field | Signed once as | Also fills (`site.json` `shared_sensor`) |
 |---|---|---|---|
 | 1, site1 outlet (pump_1 drives pipe_12) | node 1 `flow` | `meter_out_1.flow` | `pump_1.flow_rate`: the gateway copies `meter_out_1`'s signed readings into pump_1's record and lists them under `"shared"` |
-| 2, site2 inlet | node 2 `flow` | `meter_in_2.flow` | nothing (`pump_2.flow_rate` stays `null`) |
+| 2, site2 inlet | node 2 `flow` | `meter_in_2.flow` | nothing (`pump_2.flow_rate` stays `null`); also the input of `chiller_1.Q_drive` (§4.3) |
 
 The ESP32 publishes the flow **only** in `meter_out_1`; a `pump_1` packet that carries
 `flow_rate` is rejected (`bad_values`), so one sensor never appears as two independent
@@ -151,27 +166,63 @@ compares them, and the config check refuses a `shared_sensor` on a pipe meter. W
 pump_1 gets its own flowmeter later, delete its `shared_sensor` line in `site.json`,
 add a field to the frame, and publish `pump_1.flow_rate`: no gateway code change.
 
-### What the ESP32 does with them
+### 4.2 What the ESP32 does with the frames
 
 1. Check SOF, `ver`, `len`, CRC; drop bad frames (keep counters: bad CRC, `seq` gaps).
-2. Collect the frames of a **5 s window** (B2: STM32 1 Hz, ESP32 one packet per 5 s).
-3. At the end of the window, per machine, build `values` in the order of the tables:
-   numbers = **mean** of the valid samples (`null` if none), `duty` = mean,
-   `bool` = **OR** over the window (a cutoff seen once in 5 s is reported). Each
-   frame field goes to the machine it maps to; a shared flowmeter value goes only to
-   the pipe meter (`meter_out_1`), never also to `pump_1`.
-   Format e.g. `%.2f` °C, `%.1f` W, `%.3f` L/min, `%.4f` duty.
-4. `sign_packet(machine, ts_ms, values, …)` with `ts_ms` = the ESP32's SNTP Unix time at
+2. Collect the frames of a **5 s window** (STM32 1 frame/s, ESP32 one packet per machine
+   per 5 s).
+3. At the end of the window, per machine, build `values` in the order of the tables,
+   per variable as in the **5 s value** column (§4.3). Each frame field goes to the
+   machine it maps to; a shared flowmeter value goes only to the pipe meter
+   (`meter_out_1`), never also to `pump_1`. Format e.g. `%.2f` °C, `%.1f` W, `%.3f`
+   L/min, `%.4f` duty.
+4. Node 2 only: compute `chiller_1.Q_drive`, `COP_used`, `Q_cold` from the
+   `meter_in_2` values **just built for this window** (§4.3).
+5. `sign_packet(machine, ts_ms, values, …)` with `ts_ms` = the ESP32's SNTP Unix time at
    the end of the window (the STM32 `t_ms` is only used to order and gap-check frames).
-5. Publish `argonauts/<site>/<machine>/telemetry` (+ heartbeat) per machine.
-6. No valid frame for 3 s: stop publishing telemetry **and** heartbeats for this node's
+6. Publish `argonauts/<site>/<machine>/telemetry` per machine, and the heartbeat
+   `{"mode": "<mode of the last valid frame>"}` per machine (§5.2).
+7. No valid frame for 3 s: stop publishing telemetry **and** heartbeats for this node's
    machines, so the gateway shows them offline (15 s) instead of stale values.
+
+### 4.3 5 s window, per variable (decided)
+
+| 5 s value | Rule | Variables |
+|---|---|---|
+| `mean` | mean of the valid samples of the window | every temperature (`T_*`), power (`P_heater`, `P_peltier`, `P_pump`) and flow (`flow`) |
+| `last` | last valid sample | every `duty` (the duty in force at the end of the window); the control `mode` (heartbeat) |
+| `any` | `true` if `true` at **any** sample | `cutoff_tripped` (a trip seen once in 5 s is reported) |
+| `formula` | computed by node 2's ESP32 at the end of the window, from the values it signs in that window | `chiller_1.Q_drive`, `COP_used`, `Q_cold` |
+
+No valid sample of a variable in the window (all `0x8000`/`0xFFFF`, or no frame) → `null`.
+The per-variable list is `docs/variables.md` (column "5 s value") and `site.json`
+(`agg`); the reference code is `security/argosec/window.py`.
+
+**`Q_cold` (node 2's ESP32, every window):**
+
+```
+Q_drive  = meter_in_2.flow / 60 * rho * c_p * (meter_in_2.T_supply - meter_in_2.T_return)   [W]
+COP_used = COP_nominal                (the value configured on the ESP32 when it computed this window)
+Q_cold   = COP_used * Q_drive         [W]
+```
+
+`rho` (1.0 kg/L) and `c_p` (4186 J/(kg·K)) are `meter_in_2`'s parameters. The inputs
+are the `meter_in_2` window values the ESP32 signs in the same window, so anyone can
+recompute `Q_drive` and `Q_cold` from the two signed packets. With the node 2 example
+above: `Q_drive = 1.2/60 · 1.0 · 4186 · (54.2 − 44.5) = 812.1 W`, `Q_cold = 0.7 · 812.1 =
+568.5 W`, signed as
+`{"T_drive":53.0,"P_peltier":57.6,"duty":0.96,"Q_drive":812.1,"COP_used":0.7,"Q_cold":568.5}`.
+A `null` meter value gives `null` `Q_drive`/`Q_cold`. When the RLS (later) refines the
+COP, `COP_nominal` is updated in `site.json` and on the ESP32: new windows carry the new
+`COP_used`; past signed values are never rewritten.
 
 ## 5. Setpoint (ESP32 → STM32) and ack (STM32 → ESP32)
 
 The controller publishes on `argonauts.<site>.<machine>.setpoint` (payload format owned
-by the control team, not defined yet; NATS lets only the `controller` user publish there
-and each ESP32 subscribe only to its own machines). The ESP32 turns a valid setpoint into:
+by the control team; NATS lets only the `controller` user publish there and each ESP32
+subscribe only to its own machines). It **decides every 5 min** and **republishes the
+current setpoint of every actuator every 10 s** as a keep-alive (`site.json` →
+`control`). The ESP32 turns each valid setpoint into:
 
 ### Setpoint (type 0x20)
 
@@ -181,15 +232,15 @@ and each ESP32 subscribe only to its own machines). The ESP32 turns a valid setp
 | 2 | `machine_idx` | `uint8` | 1 | – | index in the node's machine list (§5.1) |
 | 3 | `var` | `uint8` | 1 | – | `0x01` = `duty` (only one for now) |
 | 4 | `value` | `uint16` | 0.0001 | ratio | requested duty 0 … 1 |
-| 5 | `ttl_s` | `uint16` | 1 | s | after `ttl_s` without a new setpoint the STM32 returns to its safe default (duty 0 / local schedule) |
+| 5 | `ttl_s` | `uint16` | 1 | s | setpoint timeout: always `site.json` `control.setpoint_timeout_s` = **60** (§5.2) |
 
-Example (pump of node 1 → 0.75 for 30 s):
+Example (pump of node 1 → 0.75; a keep-alive is the same frame with the current value):
 
 ```text setpoint
-A5 5A 01 20 05 08 07 00 02 01 4C 1D 1E 00 90 20
+A5 5A 01 20 05 08 07 00 02 01 4C 1D 3C 00 14 40
 ```
 ```json setpoint
-{"setpoint_id": 7, "machine_idx": 2, "var": 1, "value": 0.75, "ttl_s": 30}
+{"setpoint_id": 7, "machine_idx": 2, "var": 1, "value": 0.75, "ttl_s": 60}
 ```
 
 ### Setpoint ack (type 0x21)
@@ -197,7 +248,7 @@ A5 5A 01 20 05 08 07 00 02 01 4C 1D 1E 00 90 20
 | # | Field | Type | Scale | Unit | Maps to |
 |---|---|---|---|---|---|
 | 1 | `setpoint_id` | `uint16` | 1 | – | the setpoint answered |
-| 2 | `status` | `uint8` | 1 | – | `0` applied, `1` clipped, `2` refused by an interlock, `3` unknown machine/var |
+| 2 | `status` | `uint8` | 1 | – | `0` applied, `1` clipped, `2` refused by an interlock (e.g. heater while `cutoff_tripped`), `3` unknown machine/var |
 | 3 | `applied` | `uint16` | 0.0001 | ratio | duty actually applied |
 
 ```text ack
@@ -212,9 +263,11 @@ interlocks (`T_max`, chiller off below `T_drive_min`): a setpoint is a request, 
 command. The **KSD301 60 °C thermostat is a hard interlock in series with the heater
 power**: it cuts the heater by itself, with no software. The STM32 GPIO that reads the
 line after it (`cutoff_tripped`, debounced a few ms) is a **status bit for logging and
-alerts only**; no firmware, gateway or controller logic may rely on it to enforce the
-cutoff. The setpoint path is not signed yet (only NATS permissions
-protect it); the STM32 clipping is what keeps the rig safe.
+alerts**; no firmware, gateway or controller logic may rely on it to enforce the
+cutoff. In addition (never instead), **while `cutoff_tripped` the STM32 forces the
+heater duty to 0 whatever the setpoint or mode**, so the heater does not restart at full
+duty when the thermostat closes again. The setpoint path is not signed yet (only NATS
+permissions protect it); the STM32 clipping is what keeps the rig safe.
 
 ### 5.1 `machine_idx`
 
@@ -226,6 +279,25 @@ protect it); the STM32 clipping is what keeps the rig safe.
 | 3 | `meter_out_1` | `meter_in_2` | – |
 | 4 | `ambient_1` | `ambient_2` | – |
 
+### 5.2 Control mode (STM32)
+
+| Code | `mode` | When | Actuators |
+|---|---|---|---|
+| `0` | `boot_safe` | after power-on / reset, until the first valid setpoint | each at its `duty_boot_safe` (`site.json`): **heater 0, pumps 0.3, Peltier 0** |
+| `1` | `remote` | a valid setpoint arrived less than 60 s ago | the controller's setpoints (an actuator without one yet keeps its boot-safe duty) |
+| `2` | `local_fallback` | no valid setpoint for **60 s** (`ttl_s`) | the STM32's **local fixed schedule** (in its firmware, written by Haffouz; not all-off) |
+
+* The 60 s timer restarts on every valid setpoint frame of the node; the keep-alive
+  (every 10 s) means 6 lost setpoints in a row before the fallback. The next valid
+  setpoint switches `local_fallback` back to `remote`. Only a reset returns to
+  `boot_safe`.
+* Interlocks win in every mode: `cutoff_tripped` → heater duty 0; `T_max`; chiller off
+  below `T_drive_min`; and the KSD301 cuts the heater by itself.
+* The mode is byte 3 of every telemetry frame; the ESP32 puts the mode of the last
+  valid frame in every heartbeat of the node's machines (`{"mode": "remote"}`); the
+  gateway shows it in `<machine>.status` (`docs/dashboard-api.md` §4). The twin
+  (site3) has no STM32 and sends no mode.
+
 ## 6. Hardware answers (Haffouz, applied)
 
 | Question | Answer |
@@ -233,11 +305,16 @@ protect it); the STM32 clipping is what keeps the rig safe.
 | `P_pump` | No power sensor on the pumps for now: `P_pump` is **optional, estimated** (`P_nominal × duty`, or `0xFFFF` → `null`), never blocking. Cheap upgrade later: INA219/INA226 current sensor on the pump driver line (current × known supply voltage); then set its kind to `measured` in `site.json`. |
 | `T_amb` | Exactly **one DS18B20 per node** (per site, not per machine): `ambient_N.T_amb`, required. It feeds the tank loss term `UA_loss·(T − T_amb)` and the RLS estimate of `UA_loss`. |
 | `cutoff_tripped` | GPIO on the line after the KSD301, debounced in firmware (a few ms). A digital **status** bit (kind `status`), not a measurement; logging/alerts only. The KSD301 alone enforces the cutoff. |
-| Flowmeters | Exactly **2**, one per end of `pipe_12` (above). `pump_1.flow_rate` = flowmeter 1 (`shared_sensor`), `pump_2.flow_rate` none (optional, `null`). |
+| Flowmeters | Exactly **2**, one per end of `pipe_12` (§4.1). `pump_1.flow_rate` = flowmeter 1 (`shared_sensor`), `pump_2.flow_rate` none (optional, `null`). |
 
-## 7. Still to confirm with Haffouz
+## 7. Decided (2026-11-15, decided by Mayssam, Haffouz to confirm on hardware)
 
-1. Baud rate, pins, and whether the STM32 sends 1 frame/s (proposed) or the ESP32 polls.
-2. Who computes `Q_cold`: STM32 (proposed, it already applies the COP) or ESP32.
-3. Mean vs last sample over the 5 s window (proposed: mean; bool: OR).
-4. Setpoint TTL and the safe default per actuator.
+| # | Question | Decision |
+|---|---|---|
+| 1 | Link | **115200 baud, 8N1**, the STM32 pushes **one frame per second** (no polling). STM32 **USART1 (PA9 TX, PA10 RX)**, because USART2 goes to the ST-Link on Nucleo boards; ESP32 **UART2 (GPIO16 RX, GPIO17 TX)**. Common ground, 3.3 V both sides, no level shifter (§1). |
+| 2 | Who computes `Q_cold` | **Node 2's ESP32**, every 5 s window: `Q_cold = COP_nominal × Q_drive`, `Q_drive = ṁ·c_p·(T_supply − T_return)` from `meter_in_2` (same board). Signed in the body, kind `estimated`, with the COP used (`COP_used`). The RLS (later) refines the COP; it never rewrites past signed values (§4.3). |
+| 3 | 5 s window | **mean** for temperatures, powers and flows; **last** for duty; `cutoff_tripped` = **true if true at any sample**. Per variable: §4 tables, §4.3, `docs/variables.md`. |
+| 4 | Setpoints | Controller republishes the current setpoint **every 10 s** (keep-alive; decisions still every 5 min). STM32 timeout **60 s** → **local fixed schedule** (not all-off). Mode `remote` / `local_fallback` / `boot_safe` in the frame and the heartbeat. Boot-safe before any setpoint: **heater 0, pumps 0.3, Peltier 0**. `cutoff_tripped` forces heater duty 0 whatever the setpoint (§5, §5.2). |
+
+To check on the hardware (Haffouz): the pins on the actual boards, the local fixed
+schedule itself (§5.2), and that 115200 baud is clean over the wire length used.

@@ -115,8 +115,14 @@ class Gateway:
             return [(self.subject(site, "security", "reject"),
                      _j({"kid": e.kid, "subject": subject, "reason": e.reason, "ts": int(now * 1000)}))]
         out: list[Pub] = []
-        if self.liveness.seen(acc.machine, now):
+        came_online = self.liveness.seen(acc.machine, now)
+        mode_changed = acc.kind == "heartbeat" and self.liveness.set_mode(acc.machine, acc.verified.values.get("mode"))
+        if came_online:
             log.info("%s online", acc.machine)
+        if mode_changed:
+            mode = self.liveness.mode[acc.machine]
+            (log.info if mode == "remote" else log.warning)("%s control mode %s", acc.machine, mode)
+        if came_online or mode_changed:
             out.append(self._status(acc.machine, now))
         if acc.kind == "telemetry":
             for a in self.twin.observe(acc.machine, acc.verified.values, acc.verified.ts, int(now * 1000)):

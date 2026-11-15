@@ -51,8 +51,9 @@ def published(settings, devices):
                 env = devices.env(info["device"], m, t, vals[m])
                 out.append(json.loads(env))
                 out += [json.loads(p) for _, p in gw.on_message(f"{subj}.telemetry", env, now=t)]
+                hb = {"mode": "remote"} if info["source"] == "measured" else None   # STM32 control mode
                 out += [json.loads(p) for _, p in gw.on_message(f"{subj}.heartbeat",
-                                                                devices.env(info["device"], m, t), now=t)]
+                                                                devices.env(info["device"], m, t, hb), now=t)]
         out += [json.loads(p) for _, p in gw.tick(T0 + 60 * period + 66)]
         out += [json.loads(p) for _, p in gw.outbox_step(T0 + 60 * period + 67)]
     e = devices.env("esp32-01", "heater_1", T0 + 130, {"P_heater": 290.0})
@@ -83,13 +84,17 @@ def test_every_doc_example_has_exactly_the_published_fields(settings, devices):
 
 def test_doc_examples_use_the_contract_variables():
     """Variable names in the doc examples are those of the machine's type (units contract)."""
-    from argosec.siteconfig import CONTRACT_DIR, check_values, load_site, machine_index
+    from argosec.siteconfig import CONTRACT_DIR, check_heartbeat_values, check_values, load_site, machine_index
     idx = machine_index(load_site(CONTRACT_DIR / "site.example.json"))
     seen = 0
+    envelopes = [ex for ex in doc_examples() if "body" in ex]
+    assert [json.loads(e["body"])["values"].get("mode") for e in envelopes] == [None, "remote"]  # telemetry, heartbeat
     for ex in doc_examples():
         if "body" in ex:
             body = json.loads(ex["body"])
-            assert check_values(idx[body["machine"]]["var_specs"], body["values"]) is None
+            check = check_heartbeat_values(body["values"]) if "mode" in body["values"] else \
+                check_values(idx[body["machine"]]["var_specs"], body["values"])
+            assert check is None
             seen += 1
         if "record" in ex:
             rec = ex["record"]

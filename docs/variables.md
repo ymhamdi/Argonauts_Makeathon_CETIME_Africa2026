@@ -5,8 +5,8 @@ Haffouz's proposal (`docs/design/07_machine_variables_proposal.md`) plus the tea
 additions (duty, cutoff, ambient, pipe meters, estimated `Q_cold`).
 
 **Source of truth: `contract/site.example.json` → `machine_types`.** This page explains
-it; `gateway/tests/test_variables_doc.py` fails if a name, unit or measured/estimated tag
-here differs from the contract. Change the contract first (PR + team ping), then this page.
+it; `gateway/tests/test_variables_doc.py` fails if a name, unit, kind or 5 s value here
+differs from the contract. Change the contract first (PR + team ping), then this page.
 
 ## How to read the tables
 
@@ -16,6 +16,14 @@ here differs from the contract. Change the contract first (PR + team ping), then
 * **Kind**: `measured` = a sensor (or the STM32's own actuator command, for `duty`);
   `estimated` = computed from other values (`formula`), not sensed: show it as such;
   `status` = a digital state bit (`bool`) for logging and alerts, never an interlock.
+* **5 s value** (`agg` in the contract): how the ESP32 turns the STM32's 1 Hz samples
+  into the one value it signs per 5 s window. `mean` = mean of the valid samples
+  (temperatures, powers, flows); `last` = last valid sample (`duty`: the command in force
+  at the end of the window); `any` = `true` if it was `true` at any sample
+  (`cutoff_tripped`: a trip seen once is reported); `formula` = not sampled, computed by
+  the ESP32 at the end of the window from the values it signs in that window (chiller
+  `Q_drive`, `COP_used`, `Q_cold`). No valid sample in the window → `null`. Reference
+  code: `security/argosec/window.py`.
 * **Optional**: may be `null` or missing in every reading (no sensor yet). Nothing may
   depend on it: no settlement, alert or check is ever blocked by an optional variable.
 * **Shared sensor**: one physical sensor behind two variables (`shared_sensor` in
@@ -51,29 +59,33 @@ here differs from the contract. Change the contract first (PR + team ping), then
 
 Pure input → output, no internal state of its own.
 
-| Variable | Unit | Kind | Produced by | Used by |
-|---|---|---|---|---|
-| `P_heater` | `W` | measured | STM32: power sensor on the heater supply (INA219/INA226) | records (kWh of electricity), RLS (tank energy balance), KPI, twin, dashboard |
-| `duty` | `ratio` | measured | STM32: its own PWM command, 0..1 | MPC (actuator state), twin, dashboard |
-| `cutoff_tripped` | `bool` | status | STM32: GPIO on the line after the KSD301 thermostat, debounced in firmware (a few ms) | logging and alerts only: dashboard safety indicator, MPC (heater unavailable), records (fraction of the period tripped) |
+| Variable | Unit | Kind | 5 s value | Produced by | Used by |
+|---|---|---|---|---|---|
+| `P_heater` | `W` | measured | mean | STM32: power sensor on the heater supply (INA219/INA226) | records (kWh of electricity), RLS (tank energy balance), KPI, twin, dashboard |
+| `duty` | `ratio` | measured | last | STM32: its own PWM command, 0..1; **forced to 0 while `cutoff_tripped`**, whatever the setpoint | MPC (actuator state), twin, dashboard |
+| `cutoff_tripped` | `bool` | status | any | STM32: GPIO on the line after the KSD301 thermostat, debounced in firmware (a few ms) | logging and alerts only: dashboard safety indicator, MPC (heater unavailable), records (fraction of the period tripped) |
 
 **Safety:** the KSD301 60 °C thermostat is a **hard interlock** in series with the heater
 power: it cuts the heater by itself, without software. `cutoff_tripped` only *reports*
 it. No firmware, gateway or controller logic may use this GPIO to enforce the cutoff.
+On top of that (not instead), while the GPIO reads tripped the STM32 holds the heater
+PWM at 0 whatever the setpoint, so the heater does not restart at full duty when the
+thermostat closes again; it answers a heater setpoint with ack status 2 (interlock).
 
 Parameters (not live): `P_nominal` W (datasheet), `T_out_nominal` °C (design),
-`T_max` °C (datasheet; rule `T_out_nominal <= T_max`).
+`T_max` °C (datasheet; rule `T_out_nominal <= T_max`), `duty_boot_safe` ratio = **0**
+(design: no heat before the first setpoint).
 
 ## `tank` / `hot_stratified`: hot buffer tank (node 1)
 
 Hot water rises: three layers are the minimum to tell a real gradient from a mixed
 tank (the older handover said 4 sensors; the team chose **3**).
 
-| Variable | Unit | Kind | Produced by | Used by |
-|---|---|---|---|---|
-| `T_top` | `degC` | measured | STM32: temperature sensor at the top (DS18B20 on 1-wire) | MPC (usable heat / SOC), RLS (UA_loss), twin, dashboard |
-| `T_mid` | `degC` | measured | STM32: sensor at mid height | MPC (SOC, gradient shape), RLS, twin, dashboard |
-| `T_bot` | `degC` | measured | STM32: sensor at the bottom (cold inflow) | MPC (SOC), RLS, twin, dashboard |
+| Variable | Unit | Kind | 5 s value | Produced by | Used by |
+|---|---|---|---|---|---|
+| `T_top` | `degC` | measured | mean | STM32: temperature sensor at the top (DS18B20 on 1-wire) | MPC (usable heat / SOC), RLS (UA_loss), twin, dashboard |
+| `T_mid` | `degC` | measured | mean | STM32: sensor at mid height | MPC (SOC, gradient shape), RLS, twin, dashboard |
+| `T_bot` | `degC` | measured | mean | STM32: sensor at the bottom (cold inflow) | MPC (SOC), RLS, twin, dashboard |
 
 Parameters: `volume_m3` m³ (datasheet), `UA_loss` W/K (**estimated_by: rls**, the value
 in site.json is the prior), `T_in_min`, `T_out_nominal` °C (design), `T_max` °C
@@ -84,9 +96,9 @@ in site.json is the prior), `T_in_min`, `T_out_nominal` °C (design), `T_max` °
 
 Small and stirred by the Peltier loop: no gradient worth measuring, one temperature.
 
-| Variable | Unit | Kind | Produced by | Used by |
-|---|---|---|---|---|
-| `T_cold` | `degC` | measured | STM32: one temperature sensor in the tank | MPC (cold SOC), RLS (UA_loss, COP), twin, dashboard |
+| Variable | Unit | Kind | 5 s value | Produced by | Used by |
+|---|---|---|---|---|---|
+| `T_cold` | `degC` | measured | mean | STM32: one temperature sensor in the tank | MPC (cold SOC), RLS (UA_loss, COP), twin, dashboard |
 
 Parameters: `volume_m3` m³ (datasheet), `UA_loss` W/K (estimated_by: rls),
 `T_in_max` °C (design), `T_min` °C (datasheet; rule `T_min < T_in_max`).
@@ -95,13 +107,14 @@ Parameters: `volume_m3` m³ (datasheet), `UA_loss` W/K (estimated_by: rls),
 
 One variable for its function (flow), one for its health (power).
 
-| Variable | Unit | Kind | Produced by | Used by |
-|---|---|---|---|---|
-| `flow_rate` | `L/min` | measured | `pump_1`: **shared sensor** = flowmeter 1, signed as `meter_out_1.flow` (pump_1 drives pipe_12; pump_1 never sends it). `pump_2`: **no flowmeter**: overridden to *estimated, optional* (`flow_max * duty`), sent as `null` | MPC, PdM, twin, dashboard |
-| `P_pump` | `W` | estimated | STM32: `P_nominal * duty` (no power sensor on the pumps). **Optional**: `null` allowed, never blocking | PdM (more W for the same flow = wear or blockage), records (kWh, when present), KPI, dashboard |
-| `duty` | `ratio` | measured | STM32: its own PWM command, 0..1 | MPC, PdM, dashboard |
+| Variable | Unit | Kind | 5 s value | Produced by | Used by |
+|---|---|---|---|---|---|
+| `flow_rate` | `L/min` | measured | mean | `pump_1`: **shared sensor** = flowmeter 1, signed as `meter_out_1.flow` (pump_1 drives pipe_12; pump_1 never sends it). `pump_2`: **no flowmeter**: overridden to *estimated, optional* (`flow_max * duty`), sent as `null` | MPC, PdM, twin, dashboard |
+| `P_pump` | `W` | estimated | mean | STM32: `P_nominal * duty` (no power sensor on the pumps). **Optional**: `null` allowed, never blocking | PdM (more W for the same flow = wear or blockage), records (kWh, when present), KPI, dashboard |
+| `duty` | `ratio` | measured | last | STM32: its own PWM command, 0..1 | MPC, PdM, dashboard |
 
-Parameters: `flow_max` L/min, `P_nominal` W (datasheet).
+Parameters: `flow_max` L/min, `P_nominal` W (datasheet), `duty_boot_safe` ratio = **0.3**
+(design: water keeps moving past the sensors before the first setpoint).
 
 **Decided (Haffouz):** the rig has exactly 2 flowmeters, one at each end of `pipe_12`.
 
@@ -120,23 +133,35 @@ cheap `P_pump` upgrade is an **INA219/INA226 current sensor on the pump driver l
 
 ## `chiller`: Peltier module emulating the absorption chiller (node 2)
 
-The chiller is one equation: `Q_cold = COP · drive`. `T_drive` is its input side,
-`Q_cold` its output side.
+The chiller is one equation: `Q_cold = COP · Q_drive`, where `Q_drive` is the heat it
+receives from `pipe_12`. `T_drive` is its input side, `Q_cold` its output side.
 
-| Variable | Unit | Kind | Produced by | Used by |
-|---|---|---|---|---|
-| `T_drive` | `degC` | measured | STM32: temperature of the heat arriving from `pipe_12` (drive side) | MPC (runs only if `T_drive >= T_drive_min`), twin, dashboard |
-| `P_peltier` | `W` | measured | STM32: power sensor on the Peltier supply | records (kWh), KPI, RLS (COP), twin, dashboard |
-| `duty` | `ratio` | measured | STM32: its own PWM command, 0..1 | MPC, twin, dashboard |
-| `Q_cold` | `W` | **estimated** | STM32 firmware: `COP_nominal * P_peltier` (not sensed) | records (kWh of cold), KPI (cold delivered), twin, dashboard (label "estimated") |
+| Variable | Unit | Kind | 5 s value | Produced by | Used by |
+|---|---|---|---|---|---|
+| `T_drive` | `degC` | measured | mean | STM32: temperature of the heat arriving from `pipe_12` (drive side) | MPC (runs only if `T_drive >= T_drive_min`), twin, dashboard |
+| `P_peltier` | `W` | measured | mean | STM32: power sensor on the Peltier supply | records (kWh), KPI, RLS (COP), twin, dashboard |
+| `duty` | `ratio` | measured | last | STM32: its own PWM command, 0..1 | MPC, twin, dashboard |
+| `Q_drive` | `W` | **estimated** | formula | **node 2's ESP32**, every 5 s window: `meter.flow / 60 * meter.rho * meter.c_p * (meter.T_supply - meter.T_return)` = ṁ·c_p·ΔT of `meter_in_2` (`meter` = the pipe meter on the chiller's site port, same board), from the values `meter_in_2` signs in the same window | records (kWh of heat used), KPI, RLS (COP), twin, dashboard |
+| `COP_used` | `ratio` | **estimated** | formula | node 2's ESP32: `COP_nominal`, the value it used for `Q_cold` in this window, signed with it | records, RLS, dashboard |
+| `Q_cold` | `W` | **estimated** | formula | node 2's ESP32: `COP_used * Q_drive` (not sensed) | records (kWh of cold), KPI (cold delivered), twin, dashboard (label "estimated") |
 
 Parameters: `COP_nominal` ratio (**estimated_by: rls**, prior 0.7), `T_drive_min` °C
 (datasheet; scaled to 45 °C on the rig because the thermostat caps water at 60 °C),
-`T_cold_nominal` °C (design), `P_nominal` W, `T_max` °C (datasheet).
+`T_cold_nominal` °C (design), `P_nominal` W, `T_max` °C (datasheet), `duty_boot_safe`
+ratio = **0** (design: Peltier off before the first setpoint).
 
-> Note for RLS: `Q_cold` is computed *from* `COP_nominal`, so it cannot be used to
-> re-estimate the COP. Estimate COP from the cold tank instead
-> (`m·c_p·dT_cold/dt + UA_loss·(T_cold − T_amb)` vs `P_peltier`).
+**Decided (§7 of `docs/uart.md`):** `Q_cold` is computed by node 2's **ESP32**, not the
+STM32 (the STM32 frame has no `Q_cold` field), once per 5 s window, from `meter_in_2`'s
+window values on the same board. Anyone can recompute `Q_drive` and `Q_cold` from the
+signed `meter_in_2` packet of the same window and the signed `COP_used`. Missing meter
+value → `Q_drive` and `Q_cold` are `null`, never guessed.
+
+> Note for RLS: `Q_cold` is computed *from* the COP, so it cannot re-estimate the COP.
+> Estimate it from the cold tank instead: cold actually produced
+> (`m·c_p·dT_cold/dt + UA_loss·(T_cold − T_amb)`) / `Q_drive`. When RLS refines
+> `COP_nominal`, the new value goes into `site.json` (new config hash, anchored) and the
+> ESP32: windows signed after that carry the new `COP_used`; **past signed values are
+> never rewritten** (each packet says which COP it used).
 
 ## `pipe_meter`: heat meter at each end of `pipe_12`
 
@@ -146,11 +171,11 @@ temperature sensors): settlement compares them, so the config check refuses a
 `shared_sensor` on a pipe meter and refuses making these variables estimated or optional. `meter_in_3` is the twin's simulated inlet (virtual
 `pipe_13`, `settlement_sim` only).
 
-| Variable | Unit | Kind | Produced by | Used by |
-|---|---|---|---|---|
-| `flow` | `L/min` | measured | STM32: turbine flowmeter at that end of the pipe | settlement (Q = flow/60 · rho · c_p · (T_supply − T_return)), twin, dashboard |
-| `T_supply` | `degC` | measured | STM32: temperature sensor on the hot leg | settlement, twin, dashboard |
-| `T_return` | `degC` | measured | STM32: temperature sensor on the return leg | settlement, twin, dashboard |
+| Variable | Unit | Kind | 5 s value | Produced by | Used by |
+|---|---|---|---|---|---|
+| `flow` | `L/min` | measured | mean | STM32: turbine flowmeter at that end of the pipe | settlement (Q = flow/60 · rho · c_p · (T_supply − T_return)), twin, dashboard |
+| `T_supply` | `degC` | measured | mean | STM32: temperature sensor on the hot leg | settlement, twin, dashboard |
+| `T_return` | `degC` | measured | mean | STM32: temperature sensor on the return leg | settlement, twin, dashboard |
 
 Parameters: `c_p` J/(kg*K) and `rho` kg/L (constant, water: 4186 and 1.0).
 
@@ -161,12 +186,31 @@ every site. It feeds the tank loss term `UA_loss · (T − T_amb)` (hot tank wit
 layer temperatures, cold tank with `T_cold`) and therefore the **RLS estimate of
 `UA_loss`**, which needs `T_amb` at every step.
 
-| Variable | Unit | Kind | Produced by | Used by |
-|---|---|---|---|---|
-| `T_amb` | `degC` | measured | STM32: the node's DS18B20 in the air next to the tanks (site3: the ESP32-S3's own sensor or model input) | RLS (UA_loss of both tanks), MPC (loss term), KPI, dashboard |
+| Variable | Unit | Kind | 5 s value | Produced by | Used by |
+|---|---|---|---|---|---|
+| `T_amb` | `degC` | measured | mean | STM32: the node's DS18B20 in the air next to the tanks (site3: the ESP32-S3's own sensor or model input) | RLS (UA_loss of both tanks), MPC (loss term), KPI, dashboard |
 
 `ambient_3` has no `twin_of`: the twin's room temperature is its own, it is not
 compared with site1/site2.
+
+## Setpoints and control mode (not variables)
+
+Decided (§7 of `docs/uart.md`); timings in `site.json` → `control`:
+
+* The controller decides every **5 min** (`decision_period_s` 300) and republishes the
+  current setpoint of every actuator (`heater`, `pump`, `chiller`: their `duty`)
+  every **10 s** (`setpoint_keepalive_s`) as a keep-alive.
+* The STM32 reports its **control mode** in every UART frame and the ESP32 puts it in
+  every heartbeat of the node's machines (`{"mode": "remote"}`); the gateway shows it in
+  `<machine>.status`:
+  * `boot_safe`: after power-on, before the first valid setpoint: each actuator at its
+    `duty_boot_safe` (heater 0, pumps 0.3, Peltier 0).
+  * `remote`: following the controller's setpoints.
+  * `local_fallback`: no valid setpoint for **60 s** (`setpoint_timeout_s`): the STM32
+    runs its own local fixed schedule (not all-off). The next valid setpoint returns to
+    `remote`.
+* In every mode the interlocks win: `cutoff_tripped` forces heater duty 0, and the
+  KSD301 cuts the heater by itself.
 
 ## Twin (site3)
 
@@ -182,7 +226,7 @@ variant: the config check enforces it). Divergence thresholds per unit:
 | `heater_1.P_el`, `heater_1.T_out` | `P_heater` (+ `duty`, `cutoff_tripped`; the heater has no temperature of its own) |
 | `tank_*.T_bottom` | `T_bot` (hot tank, + `T_mid`); cold tank `T_top`/`T_bottom` → one `T_cold` |
 | `pump_*.flow`, `pump_*.P_el` | `flow_rate`, `P_pump` (+ `duty`); `pump_1.flow_rate` shared with `meter_out_1.flow`, `pump_2.flow_rate` optional |
-| `chiller_1.T_hot_in`, `.P_el` | `T_drive`, `P_peltier` (+ `duty`, + `Q_cold` estimated) |
+| `chiller_1.T_hot_in`, `.P_el` | `T_drive`, `P_peltier` (+ `duty`, + `Q_drive`, `COP_used`, `Q_cold` estimated by the ESP32) |
 | `chiller_1.T_cold_out` | removed: the cold side is `tank_cold_1.T_cold` |
 | (none) | `ambient_1/2/3.T_amb` (new machines, type `ambient`) |
 | type `heat_meter` | type `pipe_meter` (variables unchanged) |

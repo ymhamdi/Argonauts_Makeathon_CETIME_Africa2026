@@ -1,7 +1,9 @@
 """Online/offline per machine: offline after `timeout` seconds without a heartbeat.
 
 Only *verified* heartbeats (or telemetry) count, so a spoofed message cannot keep a
-dead machine "online".
+dead machine "online". The last control `mode` a verified heartbeat reported
+(boot_safe / remote / local_fallback, docs/uart.md section 5) is kept per machine and
+shown in its status; None = never reported (twin, older firmware).
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ class Liveness:
         self.timeout = timeout_s
         self.last_seen: dict[str, float | None] = {m: None for m in machines}
         self.online: dict[str, bool] = {m: False for m in machines}
+        self.mode: dict[str, str | None] = {m: None for m in self.last_seen}
         self.started = now
 
     def seen(self, machine: str, now: float | None = None) -> bool:
@@ -27,6 +30,13 @@ class Liveness:
             self.online[machine] = True
             return True
         return False
+
+    def set_mode(self, machine: str, mode: str | None) -> bool:
+        """Record the control mode of a verified heartbeat; True if it changed."""
+        if machine not in self.mode or mode is None or self.mode[machine] == mode:
+            return False
+        self.mode[machine] = mode
+        return True
 
     def check(self, now: float | None = None) -> list[str]:
         """Machines that just went offline."""
@@ -42,4 +52,4 @@ class Liveness:
         now = time.time() if now is None else now
         t = self.last_seen.get(machine)
         return {"machine": machine, "online": self.online.get(machine, False),
-                "last_seen": int(t * 1000) if t else None, "ts": int(now * 1000)}
+                "last_seen": int(t * 1000) if t else None, "mode": self.mode.get(machine), "ts": int(now * 1000)}

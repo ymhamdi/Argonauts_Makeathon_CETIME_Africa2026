@@ -52,7 +52,7 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 |---|---|---|
 | `argonauts.<site>.<machine>.telemetry` | raw signed reading (§3) | every 5 s per machine |
 | `argonauts.<site>.<machine>.heartbeat` | signed heartbeat (§3) | every 5 s per machine |
-| `argonauts.<site>.<machine>.status` | online / offline (§4) | on change + every 30 s |
+| `argonauts.<site>.<machine>.status` | online / offline + control mode (§4) | on change + every 30 s |
 | `argonauts.<site>.<machine>.record` | period record (§5) | once per machine per period (real sites only) |
 | `argonauts.<site>.proof.status` | batch or settlement proof state (§6) | every state change |
 | `argonauts.<site>.settlement` | pipe settlement, real (§7) | once per period, site1 and site2 |
@@ -64,26 +64,33 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 
 `argonauts.site1.heater_1.telemetry`
 ```json
-{"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":1,\"ts\":1794600000000,\"source\":\"measured\",\"values\":{\"P_heater\":252.642,\"duty\":0.85,\"cutoff_tripped\":false}}", "sig": "2W7V8c63e2/HbMXoM4QpSNFXwQCTIy0+JzZ2j5cL1QwAxVRtzhtSfiJ/9HIuPB5cnBTz3YoLQgNVzKa6gLeHDQ=="}
+{"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":1,\"ts\":1794600000000,\"source\":\"measured\",\"values\":{\"P_heater\":255.111,\"duty\":0.85,\"cutoff_tripped\":false}}", "sig": "IbgTxIvxZTPSbT/M6EMLVNyBESfdB1C89+RHIO+1FtVU6+2Hi3BwWC11dk9WY7nBhNQZWRITxh7V8PIq5LqyCQ=="}
 ```
 
 `argonauts.site1.heater_1.heartbeat`
 ```json
-{"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":1,\"ts\":1794600000000,\"source\":\"measured\",\"values\":{\"P_heater\":252.642,\"duty\":0.85,\"cutoff_tripped\":false}}", "sig": "2W7V8c63e2/HbMXoM4QpSNFXwQCTIy0+JzZ2j5cL1QwAxVRtzhtSfiJ/9HIuPB5cnBTz3YoLQgNVzKa6gLeHDQ=="}
+{"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":2,\"ts\":1794600000000,\"source\":\"measured\",\"values\":{\"mode\":\"remote\"}}", "sig": "HTbvYMdWuDQFRzYIZcb5sqpKcq68n25ZfT4u631x7grba/V+akmrwsa4blLeoMsa/fObix89AlrGg4/bsQZmDg=="}
 ```
 
 * `body` is a **string**: `JSON.parse(msg.body)` to get `{device, machine, seq, ts, source, values}`.
 * `ts` = Unix **milliseconds**. `values` = variable → number, `true`/`false` (unit `bool`,
   e.g. `cutoff_tripped`) or `null` (sensor missing). A machine may send a subset of its
-  variables. Units: `docs/variables.md` (`T_*` °C, `P_*` and `Q_cold` W, `flow`/`flow_rate`
-  L/min, `duty` 0..1). `Q_cold` is **estimated** (computed by the firmware from
-  `COP_nominal × P_peltier`), not sensed: label it so. `P_pump` is **estimated and
+  variables. Units: `docs/variables.md` (`T_*` °C, `P_*`, `Q_drive` and `Q_cold` W,
+  `flow`/`flow_rate` L/min, `duty` and `COP_used` ratio). Every value is one **5 s window**
+  of 1 Hz STM32 samples: the mean for temperatures, powers and flows, the last value for
+  `duty`, and `cutoff_tripped = true` if it tripped at any sample.
+* `chiller_1.Q_drive`, `COP_used` and `Q_cold` are **estimated** by node 2's ESP32 from
+  the pipe meter `meter_in_2` in the same window: `Q_drive = ṁ·c_p·(T_supply − T_return)`,
+  `Q_cold = COP_used × Q_drive` (`COP_used` = the COP it used). Label them "estimated",
+  never as sensors. `P_pump` is **estimated and
   optional** (no power sensor on the pumps: `P_nominal × duty` or `null`).
   `heater_1.cutoff_tripped` is a **status** bit (thermostat open), not a measurement.
 * **Shared flowmeter:** `pump_1` never sends `flow_rate`: its flowmeter *is*
   `meter_out_1.flow` (`shared_sensor` in `site.json`). Live, show `meter_out_1.flow` as
   pump_1's flow; in records it is filled for you and marked `"shared"`. `pump_2` has no
   flowmeter: `flow_rate` is absent or `null` (optional).
+* **Heartbeat** `values`: `{"mode": "remote"}` on the real nodes: the STM32's control
+  mode (§4); `{}` on the twin.
 * `source`: `"measured"` (site1/site2) or `"simulated"` (site3 twin). Show twin values as
   *predictions*, never as measurements.
 * The dashboard sees raw telemetry **before** the gateway checks it. For anything
@@ -94,9 +101,21 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 
 `argonauts.site1.heater_1.status`
 ```json
-{"machine": "heater_1", "online": true, "last_seen": 1794600000000, "ts": 1794600000000}
+{"machine": "heater_1", "online": true, "last_seen": 1794600000000, "mode": "remote", "ts": 1794600000000}
 ```
 `online: false` after 15 s without a verified heartbeat. `last_seen` is ms (or `null`).
+Also published whenever `mode` changes.
+
+`mode` = the control mode of the node's STM32 (the last one its heartbeats reported):
+
+| `mode` | Meaning | Show |
+|---|---|---|
+| `"remote"` | the controller's setpoints arrive (republished every 10 s) | normal (green) |
+| `"local_fallback"` | no valid setpoint for **60 s**: the STM32 runs its own fixed schedule | warning: controller lost (amber) |
+| `"boot_safe"` | STM32 just started, no setpoint yet: heater 0, pumps 0.3, Peltier 0 | starting (grey) |
+| `null` | never reported (the twin has no STM32) | nothing |
+
+All machines of a node report the same mode; show it once per site tile.
 
 ## 5. Record (verified period summary, real sites only)
 
@@ -105,7 +124,7 @@ Published when a period closes (15 min; 1 min in dev mode), one per machine.
 ```json
 {
   "record": {
-    "avg": {"P_pump": 3.6, "duty": 0.6, "flow_rate": 1.2145},
+    "avg": {"P_pump": 3.6, "duty": 0.6, "flow_rate": 1.2135},
     "device": "esp32-01",
     "kwh": {"P_pump": 5.5e-05},
     "machine": "pump_1",
@@ -121,14 +140,15 @@ Published when a period closes (15 min; 1 min in dev mode), one per machine.
     "site": "site1",
     "v": 2
   },
-  "leaf": "df528358842c32fc086282c84a0627d8727b33a1b60610d4ff317d948a79c94f",
+  "leaf": "e8f61d593994d34dfd8f8306eb3f78b23db792c113dceb79ccae809d81b4e00a",
   "batch": "site1:1794600000",
   "index": 3
 }
 ```
 * `period_start` / `period_end` in **seconds**. `kwh` has one entry per `W` variable:
-  `P_heater`, `P_pump`, `P_peltier` (electricity used) and `Q_cold` on `chiller_1` (cold
-  produced, estimated). Meters, tanks and ambient sensors have none.
+  `P_heater`, `P_pump`, `P_peltier` (electricity used), and on `chiller_1` `Q_drive` (heat
+  received from the pipe) and `Q_cold` (cold produced), both estimated. Meters, tanks and
+  ambient sensors have none.
 * A `bool` variable is averaged as 0/1: `avg.cutoff_tripped = 0.25` means the cutoff was
   open for a quarter of the samples.
 * `shared` (record v2): variables copied from another machine's physical sensor. Here
@@ -148,7 +168,7 @@ Published when a period closes (15 min; 1 min in dev mode), one per machine.
   "kind": "batch",
   "site": "site1",
   "batch": "site1:1794600000",
-  "root": "5fd7c8914f186e237bf4e12c8e3f8de7e0ad7aab0a0835fa4ac1677aca4937b0",
+  "root": "b640e6c7f3d6f79a99dc18f93d8d9831a454c963002d699e7860b29a5166cc66",
   "n": 5,
   "state": "anchored",
   "hedera": {"topic": "0.0.11444106", "seq": 5, "tx": "0.0.9397741@1794600066.512345678"},
@@ -171,7 +191,7 @@ Just after closing, the same batch arrives with `"state": "pending"`, `"hedera":
   "status": "ok",
   "mismatch": false,
   "state": "anchored",
-  "sha256": "f8a9ec67147f17936c9a6153b8338fa247685f83fb2260d8f1c7a96b4645cc8d",
+  "sha256": "2ff26f00ade0042581260098d2b31ed26af62fd2b3d699a1baa339ce56845861",
   "hedera": {"topic": "0.0.11444106", "seq": 7, "tx": "0.0.9397741@1794600066.723456789"},
   "neo4j": "written",
   "attempts": 1,
@@ -200,26 +220,26 @@ returns its `consensus_timestamp`; then `https://hashscan.io/testnet/transaction
 {
   "settlement": {
     "carrier": "heat",
-    "e_received_kwh": 0.011512,
-    "e_sent_kwh": 0.012116,
+    "e_received_kwh": 0.011489,
+    "e_sent_kwh": 0.012103,
     "expected_loss_pct": 5.0,
     "id": "pipe_12:1794600000",
     "kind": "physical",
     "lambda": null,
-    "loss_pct": 4.985111,
+    "loss_pct": 5.074585,
     "margin_pct": 5.0,
     "period_end": 1794600060,
     "period_start": 1794600000,
     "pipe": "pipe_12",
     "reason": null,
-    "received": {"kwh": 0.011512, "meter": "meter_in_2", "n": 12, "raw_digest": "fc7f2e7b092d89e070229a5b9c68e22ddeaa0b73239da14657a4b212ed38de54", "seq_first": 7, "seq_last": 117, "site": "site2", "source": "measured"},
-    "sent": {"kwh": 0.012116, "meter": "meter_out_1", "n": 12, "raw_digest": "d215ece04f62b5048b525229a6d6dd06d6ba7a11ca2225e383ff6af7e64ecb15", "seq_first": 7, "seq_last": 117, "site": "site1", "source": "measured"},
+    "received": {"kwh": 0.011489, "meter": "meter_in_2", "n": 12, "raw_digest": "b23ba03df968ddb4e895eab5c18feb6d1faaae22641bf6a0fcad2385855f1bd1", "seq_first": 7, "seq_last": 117, "site": "site2", "source": "measured"},
+    "sent": {"kwh": 0.012103, "meter": "meter_out_1", "n": 12, "raw_digest": "e0180dfff61937acdd17bcfe9c1c5d6ec35655f45e9f9c2e15226cf1ac447960", "seq_first": 7, "seq_last": 117, "site": "site1", "source": "measured"},
     "status": "ok",
     "tolerance_pct": 10.0,
     "type": "settlement",
     "v": 1
   },
-  "sha256": "f8a9ec67147f17936c9a6153b8338fa247685f83fb2260d8f1c7a96b4645cc8d",
+  "sha256": "2ff26f00ade0042581260098d2b31ed26af62fd2b3d699a1baa339ce56845861",
   "state": "pending"
 }
 ```
@@ -227,7 +247,7 @@ returns its `consensus_timestamp`; then `https://hashscan.io/testnet/transaction
   over the period. `loss_pct = (sent − received) / sent × 100`.
 * `status: "ok"` if `−margin_pct ≤ loss_pct ≤ tolerance_pct`, else `"mismatch"` with a
   `reason`, e.g. site1 over-claiming:
-  `"e_sent_kwh": 0.016599, "e_received_kwh": 0.012139, "loss_pct": 26.866992, "status": "mismatch", "reason": "loss 26.9 % outside [-5.0, 10.0] %"` and `"state": "flagged"`.
+  `"e_sent_kwh": 0.01659, "e_received_kwh": 0.012122, "loss_pct": 26.932548, "status": "mismatch", "reason": "loss 26.9 % outside [-5.0, 10.0] %"` and `"state": "flagged"`.
 * `lambda`: ADMM price, `null` until ADMM runs.
 * **Twin**: `argonauts.site3.settlement_sim` carries the same JSON with
   `"type": "settlement_sim"`, `"kind": "virtual"`, `"pipe": "pipe_13"`,
@@ -247,9 +267,9 @@ returns its `consensus_timestamp`; then `https://hashscan.io/testnet/transaction
   "from": "site1",
   "to": "site2",
   "period_start": 1794600060,
-  "e_sent_kwh": 0.016599,
-  "e_received_kwh": 0.012139,
-  "loss_pct": 26.866992,
+  "e_sent_kwh": 0.01659,
+  "e_received_kwh": 0.012122,
+  "loss_pct": 26.932548,
   "tolerance_pct": 10.0,
   "reason": "loss 26.9 % outside [-5.0, 10.0] %",
   "ts": 1794600126000
@@ -270,9 +290,9 @@ For the twin (`settlement_sim`) the same alert comes on `argonauts.site3.alert` 
   "twin": "twin_tank_hot_1",
   "variable": "T_top",
   "unit": "degC",
-  "measured": 54.284,
-  "simulated": 58.447,
-  "diff": 4.163,
+  "measured": 54.348,
+  "simulated": 58.309,
+  "diff": 3.961,
   "threshold": 2.0,
   "ts": 1794600060000
 }
@@ -295,10 +315,11 @@ reverse, `duty` outside 0..1), `replay`, `clock_skew`, `late`. `kid` may be `nul
 
 ## 10. Checklist for the dashboard
 
-- 3 site tiles (`site3` visibly marked as *digital twin*), machines online/offline from `.status`.
+- 3 site tiles (`site3` visibly marked as *digital twin*), machines online/offline from `.status`,
+  and the node's control **mode** badge (`remote` / `local_fallback` / `boot_safe`, §4) on site1 and site2.
 - Pipe `pipe_12`: last settlement (`e_sent_kwh`, `e_received_kwh`, `loss_pct`, status colour).
 - Twin vs reality: plot twin and measured telemetry of each `twin_of` pair; show `twin_divergence` alerts.
-- Units from `docs/variables.md` / `machine_types`; mark `Q_cold` and `P_pump` as estimated; `T_amb` per site.
+- Units from `docs/variables.md` / `machine_types`; mark `Q_drive`, `Q_cold`, `COP_used` and `P_pump` as estimated; `T_amb` per site.
 - `cutoff_tripped` as a safety status light (the KSD301 thermostat cuts the heater by itself).
 - Pump 1 flow = `meter_out_1.flow` (shared sensor); pump 2 flow "n/a" (no flowmeter).
 - Proof panel: latest batch per site + latest settlement, `state` colours, HashScan links.

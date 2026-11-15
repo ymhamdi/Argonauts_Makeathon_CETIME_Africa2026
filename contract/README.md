@@ -9,7 +9,7 @@ handover ("Final decisions") wins over anything older.
 |---|---|
 | `site.example.json` | The 3-node Makeathon deployment (**v3**): machine types (variables + parameters, with units), sites, machines, the ESP32 that signs each machine, pipes. **Passes** the config check. The single canonical format. |
 | `site.invalid.example.json` | Demo 5: `chiller_1` needs a 75 °C drive (`T_drive_min`) but `pipe_12` delivers 55 °C from `tank_hot_1`. **Fails**. |
-| `site.invalid-pipe.example.json` | Virtual `pipe_13` carries heat into a *cold* port of site3. **Fails** (carrier mismatch). |
+| `site.invalid-pipe.example.json` | Virtual `pipe_13` carries heat into a *cold* port of site3 (`site3.in_cold`). **Fails** (carrier mismatch). |
 | `site.invalid-units.example.json` | `tank_hot_1.volume_m3` given in `L/min`. **Fails** (units are part of the contract). |
 | `site.schema.json` | JSON Schema (structure). Semantic rules: `security/argosec/siteconfig.py`. |
 | `envelope.schema.json` | Signed message envelope + body. |
@@ -63,11 +63,11 @@ which type (and variant) it is, which board signs it, and its parameter values:
 
 | Type | Variables (live, signed) | Parameters (not live) |
 |---|---|---|
-| `heater` | `P_heater` W, `duty` 0..1, `cutoff_tripped` bool (**status**: GPIO after the KSD301; the thermostat itself is the interlock) | `P_nominal` W, `T_out_nominal` °C, `T_max` °C |
+| `heater` | `P_heater` W, `duty` 0..1, `cutoff_tripped` bool (**status**: GPIO after the KSD301; the thermostat itself is the interlock) | `P_nominal` W, `T_out_nominal` °C, `T_max` °C, `duty_boot_safe` 0 |
 | `tank` / `hot_stratified` | `T_top`, `T_mid`, `T_bot` °C | `volume_m3` m³, `UA_loss` W/K, `T_in_min`, `T_out_nominal`, `T_max` °C |
 | `tank` / `cold_mixed` | `T_cold` °C | `volume_m3` m³, `UA_loss` W/K, `T_in_max`, `T_min` °C |
-| `pump` | `flow_rate` L/min, `P_pump` W (**estimated, optional**: `P_nominal * duty`, no power sensor yet), `duty` 0..1 | `flow_max` L/min, `P_nominal` W |
-| `chiller` (Peltier) | `T_drive` °C, `P_peltier` W, `duty` 0..1, `Q_cold` W (**estimated**: `COP_nominal * P_peltier`) | `COP_nominal` ratio, `T_drive_min` °C, `T_cold_nominal` °C, `P_nominal` W, `T_max` °C |
+| `pump` | `flow_rate` L/min, `P_pump` W (**estimated, optional**: `P_nominal * duty`, no power sensor yet), `duty` 0..1 | `flow_max` L/min, `P_nominal` W, `duty_boot_safe` 0.3 |
+| `chiller` (Peltier) | `T_drive` °C, `P_peltier` W, `duty` 0..1, and computed by node 2's ESP32 (**estimated**): `Q_drive` W = ṁ·c_p·ΔT of the pipe meter on its port (`meter_in_2`), `COP_used` = `COP_nominal`, `Q_cold` W = `COP_used * Q_drive` | `COP_nominal` ratio, `T_drive_min` °C, `T_cold_nominal` °C, `P_nominal` W, `T_max` °C, `duty_boot_safe` 0 |
 | `pipe_meter` | `flow` L/min, `T_supply`, `T_return` °C | `c_p` J/(kg*K), `rho` kg/L |
 | `ambient` (one per site) | `T_amb` °C | – |
 
@@ -75,11 +75,22 @@ which type (and variant) it is, which board signs it, and its parameter values:
   `ratio` (duty 0..1, COP), `bool` (JSON `true`/`false`), `m3`, `W/K`, `J/(kg*K)`, `kg/L`.
   Every variable and parameter declares one; an instance parameter must repeat its
   type's unit (`site.invalid-units.example.json` fails on that).
-* **Variable `kind`**: `measured` (a sensor), `estimated` (computed; needs a `formula`
-  naming known parameters/variables) or `status` (a `bool` state bit for logging and
-  alerts, e.g. `cutoff_tripped`; never an interlock). `optional: true` = may be `null`
-  or missing in every reading; nothing may depend on it. `range` (e.g. duty `[0, 1]`) is
-  enforced by the gateway on every reading.
+* **Variable `kind`**: `measured` (a sensor), `estimated` (computed; needs a `formula`)
+  or `status` (a `bool` state bit for logging and alerts, e.g. `cutoff_tripped`; never an
+  interlock). `optional: true` = may be `null` or missing in every reading; nothing may
+  depend on it. `range` (e.g. duty `[0, 1]`) is enforced by the gateway on every reading.
+* **`formula`**: `+ - * /` and parentheses over numbers, the machine's parameters and
+  variables, and `meter.<x>` = a variable or parameter of the pipe meter on the
+  machine's own site port, which must be on the same board (the chiller's `Q_drive` uses
+  `meter_in_2`). No cycles. Reference evaluator: `siteconfig.evaluate_formula`.
+* **`agg`** (every variable): how the ESP32 turns the STM32's 1 Hz samples into the value
+  it signs per 5 s window: `mean` (temperatures, powers, flows), `last` (`duty`), `any`
+  (`bool`: true if true at any sample), `formula` (estimated, computed by the ESP32 from
+  the window's values: `Q_drive`, `COP_used`, `Q_cold`). Reference: `argosec/window.py`.
+* **`control`** (top level): `decision_period_s` 300, `setpoint_keepalive_s` 10 (the
+  controller republishes every actuator's current setpoint), `setpoint_timeout_s` 60
+  (the STM32 then runs its local schedule). With `duty_boot_safe` per actuator, this is
+  the setpoint contract of `docs/uart.md` §5.
 * **Per-instance sensors** (only `site.json` changes when the rig changes, no code):
   * `"variable_overrides": {"flow_rate": {"kind": "estimated", "optional": true, "formula": "flow_max * duty"}}`
     on `pump_2` (no flowmeter). Name and unit stay the type's.
@@ -96,7 +107,7 @@ which type (and variant) it is, which board signs it, and its parameter values:
 * **Plausibility** (Ons's step-5 compatibility rules, now part of this one type-check):
   required parameters present, no unknown parameter, `exclusive_min`/`min`/`max`, and
   order `rules` between parameters of the same unit (`T_out_nominal <= T_max`, ...).
-* Variables in `W` are integrated to kWh in records (`P_heater`, `P_pump`, `P_peltier`, `Q_cold`).
+* Variables in `W` are integrated to kWh in records (`P_heater`, `P_pump`, `P_peltier`, `Q_drive`, `Q_cold`).
 
 ## 2. Transport
 
@@ -113,8 +124,8 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
 | Subject (NATS) | Producer | Payload | Notes |
 |---|---|---|---|
 | `argonauts.<site>.<machine>.telemetry` | ESP32 (MQTT, QoS 1) | signed envelope | every 5 s |
-| `argonauts.<site>.<machine>.heartbeat` | ESP32 (MQTT, QoS 0/1) | signed envelope, `values: {}` | every 5 s; machine **offline after 15 s** without one |
-| `argonauts.<site>.<machine>.setpoint` | controller | owned by control team | an ESP32 may only subscribe to its own machines' setpoints |
+| `argonauts.<site>.<machine>.heartbeat` | ESP32 (MQTT, QoS 0/1) | signed envelope, `values: {"mode": …}` (real nodes) or `{}` (twin) | every 5 s; machine **offline after 15 s** without one |
+| `argonauts.<site>.<machine>.setpoint` | controller | owned by control team | decisions every 5 min, current setpoint **republished every 10 s** (keep-alive); an ESP32 may only subscribe to its own machines' setpoints |
 | `argonauts.<site>.<machine>.record` | gateway | record (§6) | measured sites only; one per machine per closed period |
 | `argonauts.<site>.<machine>.status` | gateway | online/offline (§7) | on change and every 30 s |
 | `argonauts.<site>.proof.status` | gateway | proof status (§8) | `kind: batch` or `kind: settlement` |
@@ -152,7 +163,8 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
 * `values`: only variables of the machine's type (any subset), numbers for numeric
   units, `true`/`false` for `bool`, `null` for a missing sensor, within `range`, and
   never a variable that comes from a `shared_sensor` (it is sent by its own machine).
-  Heartbeat: `{}`.
+  Heartbeat: `{}` or `{"mode": "boot_safe" | "remote" | "local_fallback"}`, the control
+  mode of the node's STM32 (`docs/uart.md` §5.2); nothing else (`bad_values`).
 
 Gateway rejects (and reports on `security.reject`) with reasons:
 `malformed`, `unknown_kid`, `bad_sig`, `kid_mismatch`, `machine_not_allowed`,
@@ -192,7 +204,10 @@ NATS message: `{"record": <record>, "leaf": "<hex>", "batch": "site1:<start>", "
 
 ## 7. Status (`argonauts.<site>.<machine>.status`)
 
-`{"machine":"heater_1","online":true,"last_seen":1763028000123,"ts":1763028001000}`
+`{"machine":"heater_1","online":true,"last_seen":1763028000123,"mode":"remote","ts":1763028001000}`
+
+`mode` = the last control mode a verified heartbeat reported (`null` if never: the
+twin); a change of mode is published at once.
 
 ## 8. Proof status (`argonauts.<site>.proof.status`)
 

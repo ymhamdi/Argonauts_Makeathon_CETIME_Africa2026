@@ -100,6 +100,20 @@ def test_heartbeat_not_stored_but_consumes_seq(ing, devices):
     assert reason(ing, tsubj("heater_1", "heartbeat"), hb) == "replay"
 
 
+def test_heartbeat_carries_the_control_mode_only(ing, devices):
+    """{"mode": boot_safe | remote | local_fallback} (STM32, docs/uart.md section 5); nothing else."""
+    acc = ing.handle(tsubj("heater_1", "heartbeat"), devices.env("esp32-01", "heater_1", T0, {"mode": "remote"}),
+                     int(T0 * 1000))
+    assert acc.verified.values == {"mode": "remote"}
+    assert reason(ing, tsubj("heater_1", "heartbeat"),
+                  devices.env("esp32-01", "heater_1", T0, {"mode": "manual"})) == "bad_values"
+    assert reason(ing, tsubj("heater_1", "heartbeat"),
+                  devices.env("esp32-01", "heater_1", T0, {"P_heater": 300.0})) == "bad_values"
+    assert reason(ing, tsubj("heater_1"),
+                  devices.env("esp32-01", "heater_1", T0, {"mode": "remote"})) == "bad_values"   # telemetry
+    assert ing.store.db.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == 0
+
+
 # ---------------------------------------------------------------- multi-site / source
 def test_rows_carry_site_and_source(ing, devices):
     ing.handle(tsubj("chiller_1"), devices.env("esp32-02", "chiller_1", T0, {"P_peltier": 60.0}), int(T0 * 1000))

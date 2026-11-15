@@ -50,8 +50,8 @@ def test_demo5_invalid_example_fails_on_temperature_across_the_pipe():
 
 def test_invalid_pipe_example_fails_on_carrier_mismatch():
     errs = validate_site(load_site(INVALID_PIPE), known_kids=KIDS)
-    assert errs == ["pipe pipe_13 (site1.out -> site3.in, heat): carrier mismatch - "
-                    "pipe carries heat but site3.in is a cold port"]
+    assert errs == ["pipe pipe_13 (site1.out -> site3.in_cold, heat): carrier mismatch - "
+                    "pipe carries heat but site3.in_cold is a cold port"]
 
 
 def test_pipes_resolved(dep):
@@ -114,7 +114,8 @@ def test_cold_must_be_cold_enough(dep):
 
 
 def test_meter_needs_flow_and_temperatures(dep):
-    dep["machine_types"]["pipe_meter"]["variables"] = [{"name": "flow", "unit": "L/min", "kind": "measured"}]
+    dep["machine_types"]["pipe_meter"]["variables"] = [{"name": "flow", "unit": "L/min", "kind": "measured",
+                                                        "agg": "mean"}]
     errs = validate_site(dep)
     assert any("machine type pipe_meter: needs variable T_supply [degC]" in e for e in errs)
 
@@ -169,8 +170,11 @@ def test_machine_index(dep):
     assert idx["heater_1"] | {} == {**idx["heater_1"], "site": "site1", "source": "measured", "device": "esp32-01",
                                     "power_vars": ["P_heater"], "twin_of": None}
     assert idx["twin_heater_1"]["source"] == "simulated" and idx["twin_heater_1"]["twin_of"] == "heater_1"
-    assert idx["chiller_1"]["power_vars"] == ["P_peltier", "Q_cold"]
+    assert idx["chiller_1"]["power_vars"] == ["P_peltier", "Q_cold", "Q_drive"]
     assert idx["meter_in_2"]["params"] == {"c_p": 4186, "rho": 1.0}
+    # meter.<x> in the chiller's formulas = the pipe meter on its site port
+    assert (idx["chiller_1"]["meter"], idx["twin_chiller_1"]["meter"], idx["heater_1"]["meter"]) == \
+        ("meter_in_2", "meter_in_3", None)
 
 
 # ----------------------------------------------------------------------------- types / units
@@ -179,7 +183,8 @@ EXPECTED_VARS = {
     "tank_hot_1": {"T_top": "degC", "T_mid": "degC", "T_bot": "degC"},
     "pump_1": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio"},
     "pump_2": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio"},
-    "chiller_1": {"T_drive": "degC", "P_peltier": "W", "duty": "ratio", "Q_cold": "W"},
+    "chiller_1": {"T_drive": "degC", "P_peltier": "W", "duty": "ratio", "Q_drive": "W", "COP_used": "ratio",
+                  "Q_cold": "W"},
     "tank_cold_1": {"T_cold": "degC"},
     "meter_out_1": {"flow": "L/min", "T_supply": "degC", "T_return": "degC"},
     "meter_in_2": {"flow": "L/min", "T_supply": "degC", "T_return": "degC"},
@@ -194,7 +199,8 @@ def test_variables_and_units_come_from_the_machine_type(dep):
     for twin, real in twins(dep).items():
         assert idx[twin]["variables"] == idx[real]["variables"]
     kinds = {n: s["kind"] for n, s in idx["chiller_1"]["var_specs"].items()}
-    assert kinds == {"T_drive": "measured", "P_peltier": "measured", "duty": "measured", "Q_cold": "estimated"}
+    assert kinds == {"T_drive": "measured", "P_peltier": "measured", "duty": "measured", "Q_drive": "estimated",
+                     "COP_used": "estimated", "Q_cold": "estimated"}
     assert idx["heater_1"]["var_specs"]["duty"]["range"] == [0, 1]
 
 
@@ -265,10 +271,11 @@ def test_parameter_presence_and_plausibility(dep):
 
 def test_type_template_rules(dep):
     t = dep["machine_types"]
-    t["tank"]["variants"]["hot_stratified"]["variables"].append({"name": "T_top", "unit": "degC", "kind": "measured"})
+    t["tank"]["variants"]["hot_stratified"]["variables"].append({"name": "T_top", "unit": "degC", "kind": "measured",
+                                                                 "agg": "mean"})
     t["chiller"]["inputs"][0]["T_in_min"] = "T_nowhere"
     t["chiller"]["rules"].append(["COP_nominal", "<", "T_max"])
-    t["chiller"]["variables"][3].pop("formula")
+    next(v for v in t["chiller"]["variables"] if v["name"] == "Q_cold").pop("formula")
     t["heater"]["variables"][2]["range"] = [0, 1]
     errs = validate_site(dep)
     assert "machine type tank/hot_stratified: duplicate variable 'T_top'" in errs
@@ -358,7 +365,8 @@ def test_shared_sensor_must_be_one_real_sensor_on_the_same_board(dep):
 def test_shared_sensor_cannot_chain(dep):
     machine(dep, "tank_hot_1")["shared_sensor"] = {"T_top": "meter_out_1.T_supply"}
     machine(dep, "heater_1")["variable_overrides"] = {}
-    dep["machine_types"]["heater"]["variables"].append({"name": "T_body", "unit": "degC", "kind": "measured"})
+    dep["machine_types"]["heater"]["variables"].append({"name": "T_body", "unit": "degC", "kind": "measured",
+                                                        "agg": "mean"})
     machine(dep, "heater_1")["shared_sensor"] = {"T_body": "tank_hot_1.T_top"}
     assert ("heater_1.shared_sensor.T_body: tank_hot_1.T_top must be a real sensor "
             "(measured, non-optional, not itself shared)") in validate_site(dep)

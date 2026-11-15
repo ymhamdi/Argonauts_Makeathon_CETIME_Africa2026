@@ -21,6 +21,7 @@ from .keys import Keyring
 MAX_ENVELOPE_BYTES = 4096
 BODY_FIELDS = ("device", "machine", "seq", "ts", "source", "values")
 SOURCES = ("measured", "simulated")
+MAX_STRING_VALUE = 32      # heartbeat {"mode": "local_fallback"}; telemetry values are never strings
 
 
 class EnvelopeError(Exception):
@@ -128,9 +129,13 @@ def verify_envelope(raw: bytes | str, keyring: Keyring) -> Verified:
     if b["source"] not in SOURCES:
         raise EnvelopeError("malformed", "source must be 'measured' or 'simulated'", kid=kid)
     for k, v in b["values"].items():
-        if v is not None and not isinstance(v, bool) and (not isinstance(v, (int, float))
-                                                          or not math.isfinite(v)):
-            raise EnvelopeError("malformed", f"value {k!r} not a finite number, bool or null", kid=kid)
+        if isinstance(v, str):
+            if len(v) > MAX_STRING_VALUE:
+                raise EnvelopeError("malformed", f"value {k!r} longer than {MAX_STRING_VALUE} characters", kid=kid)
+        elif v is not None and not isinstance(v, bool) and (not isinstance(v, (int, float))
+                                                            or not math.isfinite(v)):
+            raise EnvelopeError("malformed", f"value {k!r} not a finite number, bool, short string or null",
+                                kid=kid)
     if b["device"] != kid:
         raise EnvelopeError("kid_mismatch", f"kid={kid} body.device={b['device']}", kid=kid)
     return Verified(kid=kid, body_str=body, sig_b64=sig, body=b)

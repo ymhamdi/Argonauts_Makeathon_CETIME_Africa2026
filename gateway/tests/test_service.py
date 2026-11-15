@@ -123,6 +123,22 @@ def test_outbox_retries_when_hedera_and_neo4j_down(settings, devices):
     assert st == {**st, "state": "anchored", "neo4j": "written"}
 
 
+def test_status_shows_the_control_mode_and_publishes_its_changes(settings, devices):
+    gw = Gateway(settings, FakeAnchor(), FakeGraph(), now=T0)
+
+    def hb(t, values=None, m="heater_1", kid="esp32-01"):
+        return {s: json.loads(p) for s, p in gw.on_message(tsubj(m, "heartbeat"), devices.env(kid, m, t, values), now=t)}
+    st = hb(T0, {"mode": "boot_safe"})["argonauts.site1.heater_1.status"]
+    assert (st["online"], st["mode"]) == (True, "boot_safe")
+    assert hb(T0 + 5, {"mode": "boot_safe"}) == {}                      # no change: no extra message
+    assert hb(T0 + 10, {"mode": "remote"})["argonauts.site1.heater_1.status"]["mode"] == "remote"
+    assert hb(T0 + 15, {}) == {}                                         # no mode: keeps the last one
+    st = hb(T0 + 80, {"mode": "local_fallback"})["argonauts.site1.heater_1.status"]
+    assert (st["online"], st["mode"]) == (True, "local_fallback")
+    twin = hb(T0, None, "twin_heater_1", "esp32-03")["argonauts.site3.twin_heater_1.status"]
+    assert twin["mode"] is None                                          # the twin has no STM32
+
+
 def test_outbox_survives_restart(settings, devices):
     gw = Gateway(settings, FakeAnchor(fail=99), FakeGraph(down=True), now=T0)
     feed(gw, devices, T0)

@@ -37,6 +37,13 @@
           "unit": "degC",
           "required": true,
           "description": "thermal cutoff temperature"
+        },
+        "duty_boot_safe": {
+          "unit": "ratio",
+          "required": true,
+          "min": 0,
+          "max": 1,
+          "description": "STM32 duty in mode boot_safe (after power-on, before the first setpoint): 0, no heat until the controller is seen"
         }
       },
       "rules": [
@@ -51,22 +58,25 @@
           "name": "P_heater",
           "unit": "W",
           "kind": "measured",
+          "agg": "mean",
           "description": "electric power drawn"
         },
         {
           "name": "duty",
           "unit": "ratio",
           "kind": "measured",
+          "agg": "last",
           "range": [
             0,
             1
           ],
-          "description": "PWM duty commanded by the STM32"
+          "description": "PWM duty commanded by the STM32 (forced to 0 while cutoff_tripped)"
         },
         {
           "name": "cutoff_tripped",
           "unit": "bool",
           "kind": "status",
+          "agg": "any",
           "description": "KSD301 60 degC thermostat open (heater power cut by the thermostat itself). GPIO on the line after the thermostat, debounced: logging/alerts only, never the interlock"
         }
       ]
@@ -136,18 +146,21 @@
               "name": "T_top",
               "unit": "degC",
               "kind": "measured",
+              "agg": "mean",
               "description": "top layer (usable heat)"
             },
             {
               "name": "T_mid",
               "unit": "degC",
               "kind": "measured",
+              "agg": "mean",
               "description": "middle layer (gradient shape)"
             },
             {
               "name": "T_bot",
               "unit": "degC",
               "kind": "measured",
+              "agg": "mean",
               "description": "bottom layer (cold inflow)"
             }
           ]
@@ -185,6 +198,7 @@
               "name": "T_cold",
               "unit": "degC",
               "kind": "measured",
+              "agg": "mean",
               "description": "tank water temperature (well mixed)"
             }
           ]
@@ -211,6 +225,13 @@
           "required": true,
           "exclusive_min": 0,
           "description": "rated electric power"
+        },
+        "duty_boot_safe": {
+          "unit": "ratio",
+          "required": true,
+          "min": 0,
+          "max": 1,
+          "description": "STM32 duty in mode boot_safe (after power-on, before the first setpoint): 0.3, keeps water moving past the sensors"
         }
       },
       "variables": [
@@ -218,12 +239,14 @@
           "name": "flow_rate",
           "unit": "L/min",
           "kind": "measured",
+          "agg": "mean",
           "description": "flow it moves (function)"
         },
         {
           "name": "P_pump",
           "unit": "W",
           "kind": "estimated",
+          "agg": "mean",
           "optional": true,
           "formula": "P_nominal * duty",
           "description": "electric power (health: more W for the same flow = wear/blockage). No power sensor on the pumps yet: estimated or null; later an INA219/INA226 on the driver line"
@@ -232,6 +255,7 @@
           "name": "duty",
           "unit": "ratio",
           "kind": "measured",
+          "agg": "last",
           "range": [
             0,
             1
@@ -263,7 +287,7 @@
           "unit": "ratio",
           "required": true,
           "exclusive_min": 0,
-          "description": "Q_cold / P_peltier at nominal point (RLS-refined; drift = degradation)"
+          "description": "Q_cold / Q_drive (cold produced per heat received; RLS-refined, drift = degradation)"
         },
         "T_drive_min": {
           "unit": "degC",
@@ -285,6 +309,13 @@
           "unit": "degC",
           "required": true,
           "description": "maximum hot-side temperature"
+        },
+        "duty_boot_safe": {
+          "unit": "ratio",
+          "required": true,
+          "min": 0,
+          "max": 1,
+          "description": "STM32 duty in mode boot_safe (after power-on, before the first setpoint): 0, Peltier off"
         }
       },
       "rules": [
@@ -304,18 +335,21 @@
           "name": "T_drive",
           "unit": "degC",
           "kind": "measured",
-          "description": "drive (hot-side) temperature: input side of Q_cold = COP * drive"
+          "agg": "mean",
+          "description": "drive (hot-side) temperature: input side of Q_cold = COP * Q_drive"
         },
         {
           "name": "P_peltier",
           "unit": "W",
           "kind": "measured",
+          "agg": "mean",
           "description": "Peltier electric power"
         },
         {
           "name": "duty",
           "unit": "ratio",
           "kind": "measured",
+          "agg": "last",
           "range": [
             0,
             1
@@ -323,11 +357,28 @@
           "description": "PWM duty commanded by the STM32"
         },
         {
+          "name": "Q_drive",
+          "unit": "W",
+          "kind": "estimated",
+          "agg": "formula",
+          "formula": "meter.flow / 60 * meter.rho * meter.c_p * (meter.T_supply - meter.T_return)",
+          "description": "heat received from the pipe, m_dot * c_p * (T_supply - T_return) of the pipe meter on the chiller's port (meter_in_2), from the same window values that meter signs"
+        },
+        {
+          "name": "COP_used",
+          "unit": "ratio",
+          "kind": "estimated",
+          "agg": "formula",
+          "formula": "COP_nominal",
+          "description": "the COP the ESP32 used for Q_cold in this window (signed with it: a later RLS refinement changes new packets only, never past ones)"
+        },
+        {
           "name": "Q_cold",
           "unit": "W",
           "kind": "estimated",
-          "formula": "COP_nominal * P_peltier",
-          "description": "cold produced: computed by the firmware, not sensed"
+          "agg": "formula",
+          "formula": "COP_used * Q_drive",
+          "description": "cold produced: computed by the ESP32 every 5 s window, not sensed"
         }
       ]
     },
@@ -354,18 +405,21 @@
           "name": "flow",
           "unit": "L/min",
           "kind": "measured",
+          "agg": "mean",
           "description": "flow through the pipe"
         },
         {
           "name": "T_supply",
           "unit": "degC",
           "kind": "measured",
+          "agg": "mean",
           "description": "hot leg temperature"
         },
         {
           "name": "T_return",
           "unit": "degC",
           "kind": "measured",
+          "agg": "mean",
           "description": "return leg temperature"
         }
       ]
@@ -380,10 +434,17 @@
           "name": "T_amb",
           "unit": "degC",
           "kind": "measured",
+          "agg": "mean",
           "description": "room temperature at the node"
         }
       ]
     }
+  },
+  "control": {
+    "description": "Setpoints: the controller decides every 5 min and republishes the current setpoint of every actuator every 10 s (keep-alive). An STM32 without a valid setpoint for 60 s falls back to its local fixed schedule (mode local_fallback); before the first one it runs boot_safe (duty_boot_safe of each machine). docs/uart.md section 5.",
+    "decision_period_s": 300,
+    "setpoint_keepalive_s": 10,
+    "setpoint_timeout_s": 60
   },
   "sites": [
     {
@@ -411,6 +472,11 @@
               "value": 60,
               "unit": "degC",
               "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0,
+              "unit": "ratio",
+              "source": "design"
             }
           }
         },
@@ -464,6 +530,11 @@
               "value": 6,
               "unit": "W",
               "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0.3,
+              "unit": "ratio",
+              "source": "design"
             }
           }
         },
@@ -543,6 +614,11 @@
               "value": 60,
               "unit": "degC",
               "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0,
+              "unit": "ratio",
+              "source": "design"
             }
           }
         },
@@ -596,6 +672,11 @@
               "value": 6,
               "unit": "W",
               "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0.3,
+              "unit": "ratio",
+              "source": "design"
             }
           }
         },
@@ -672,6 +753,11 @@
               "value": 60,
               "unit": "degC",
               "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0,
+              "unit": "ratio",
+              "source": "design"
             }
           }
         },
@@ -739,6 +825,11 @@
               "value": 60,
               "unit": "degC",
               "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0,
+              "unit": "ratio",
+              "source": "design"
             }
           }
         },

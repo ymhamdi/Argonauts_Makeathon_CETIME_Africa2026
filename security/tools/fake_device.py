@@ -40,7 +40,9 @@ sys.path.insert(0, str(SEC))
 from argosec.envelope import make_body, sign_envelope  # noqa: E402
 from argosec.envfile import load_env, repo_path  # noqa: E402
 from argosec.keys import DEFAULT_KEYS_DIR, load_signing_key  # noqa: E402
-from argosec.siteconfig import device_machines, iter_machines, load_site, resolve_machine  # noqa: E402
+from argosec.siteconfig import (CONTROL_MODES, device_machines, iter_machines, load_site,  # noqa: E402
+                                 machine_index, resolve_machine)
+from argosec.window import window_estimates  # noqa: E402
 
 
 class SeqStore:
@@ -74,18 +76,15 @@ def simulate(machine: dict, t: float) -> dict:
     for i, v in enumerate(machine["variables"]):
         wave = math.sin(t / 120 + i)
         name, unit = v["name"], v["unit"]
-        if v.get("shared"):
-            continue  # read from another machine's sensor: sent once, by that machine
+        if v.get("shared") or v["agg"] == "formula":
+            continue  # shared: sent once, by the sensor's machine; formula: computed after (window_estimates)
         if unit == "degC":
             base = (23.0 if name == "T_amb" else
                     10.0 if "cold" in machine["id"] or "cold" in name.lower() else 52.0)
             out[name] = round(base + 2.5 * wave + random.gauss(0, 0.1), 2)
         elif unit == "W":
             nominal = float(p.get("P_nominal", 100))
-            if name == "Q_cold":
-                out[name] = round(float(p.get("COP_nominal", 0.7)) * out.get("P_peltier", nominal), 1)
-            else:
-                out[name] = round(max(0.0, nominal * (0.85 + 0.1 * wave) + random.gauss(0, 1)), 1)
+            out[name] = round(max(0.0, nominal * (0.85 + 0.1 * wave) + random.gauss(0, 1)), 1)
         elif unit == "L/min":
             out[name] = round(float(p.get("flow_max", 2)) * (0.7 + 0.1 * wave), 3)
         elif unit == "bool":
@@ -108,6 +107,8 @@ def main(argv=None) -> int:
     ap.add_argument("--interval", type=float, default=5.0)
     ap.add_argument("--count", type=int, default=0, help="ticks to send (0 = forever)")
     ap.add_argument("--no-heartbeat", action="store_true", help="stop heartbeats (test offline detection)")
+    ap.add_argument("--mode", choices=CONTROL_MODES, default="remote",
+                    help="control mode in the heartbeats of a real node (the twin sends none)")
     ap.add_argument("--attack", choices=["badsig", "replay", "wrongkey", "foreign", "lie-source"])
     ap.add_argument("--keys-dir", type=Path, default=DEFAULT_KEYS_DIR)
     a = ap.parse_args(argv)
@@ -119,6 +120,7 @@ def main(argv=None) -> int:
         print(f"{a.kid} owns no machine in {a.site}", file=sys.stderr)
         return 1
     by_id = {m["id"]: resolve_machine(site, m) for _, m in iter_machines(site)}
+    index = machine_index(site)
     site_of = {m["id"]: s["id"] for s, m in iter_machines(site)}
     source_of = {m["id"]: s["source"] for s, m in iter_machines(site)}
     sk = load_signing_key(a.kid, a.keys_dir)
@@ -146,14 +148,19 @@ def main(argv=None) -> int:
     try:
         while a.count == 0 or tick < a.count:
             now_ms = int(time.time() * 1000)
+            window = {m: simulate(by_id[m], now_ms / 1000) for m in dict.fromkeys([*owned, *machines])}
+            for m in window:   # ESP32-side estimates (chiller Q_drive/COP_used/Q_cold from its port meter)
+                window[m].update({k: None if v is None else round(v, 1)
+                                  for k, v in window_estimates(m, index, window).items()})
             for m in machines:
-                vals = simulate(by_id[m], now_ms / 1000)
+                vals = window[m]
                 src = source_of[m]
                 env_bytes = sign_envelope(make_body(a.kid, m, seq.next(), now_ms, vals, src), a.kid, sk)
                 send(topic(m, "telemetry"), env_bytes)
                 if not a.no_heartbeat:
+                    hb = {"mode": a.mode} if src == "measured" else {}
                     send(topic(m, "heartbeat"),
-                         sign_envelope(make_body(a.kid, m, seq.next(), now_ms, {}, src), a.kid, sk), qos=0)
+                         sign_envelope(make_body(a.kid, m, seq.next(), now_ms, hb, src), a.kid, sk), qos=0)
                 if a.attack == "badsig":
                     e = json.loads(env_bytes)
                     e["body"] = e["body"].replace('"values":{', '"values":{"injected":1,', 1)

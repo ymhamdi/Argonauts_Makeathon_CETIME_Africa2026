@@ -4,7 +4,7 @@
   "title": "ARGONAUTS deployment configuration (v3: machine types with units, several sites, pipes, digital twin)",
   "description": "Structural schema. Semantic rules (template resolution, units of every parameter, parameter limits and order rules, unique ids, carrier match, temperature compatibility, per-kid machine binding, twin/virtual rules, pipe meters, one ambient sensor per site, known devices) are enforced by security/argosec/siteconfig.py (python -m argogw.config_check).",
   "type": "object",
-  "required": ["version", "deployment", "carriers", "machine_types", "sites", "pipes"],
+  "required": ["version", "deployment", "carriers", "machine_types", "control", "sites", "pipes"],
   "additionalProperties": false,
   "properties": {
     "version": { "type": "integer", "const": 3 },
@@ -22,6 +22,7 @@
       "propertyNames": { "$ref": "#/$defs/id" },
       "additionalProperties": { "$ref": "#/$defs/machine_type" }
     },
+    "control": { "$ref": "#/$defs/control" },
     "sites": {
       "type": "array",
       "minItems": 1,
@@ -49,12 +50,16 @@
     },
     "variable": {
       "type": "object",
-      "required": ["name", "unit", "kind"],
+      "required": ["name", "unit", "kind", "agg"],
       "additionalProperties": false,
       "properties": {
         "name": { "$ref": "#/$defs/name" },
         "unit": { "$ref": "#/$defs/unit" },
         "kind": { "$ref": "#/$defs/var_kind" },
+        "agg": {
+          "enum": ["mean", "last", "any", "formula"],
+          "description": "How the ESP32 turns the STM32's 1 Hz samples into the value it signs every 5 s. mean = mean of the valid samples (numbers); last = last valid sample; any = true if true at any sample (bool); formula = computed by the ESP32 at the end of the window from the window values of its inputs (estimated variables). null if no valid sample."
+        },
         "optional": {
           "type": "boolean", "default": false,
           "description": "May be null or missing in every reading (no sensor yet). Nothing (settlement, alerts, records) may depend on it."
@@ -63,13 +68,28 @@
           "type": "array", "prefixItems": [{ "type": "number" }, { "type": "number" }], "items": false, "minItems": 2,
           "description": "Inclusive [min, max]; the gateway rejects telemetry outside it (bad_values)."
         },
-        "formula": { "type": "string" },
+        "formula": {
+          "type": "string",
+          "description": "Arithmetic (+ - * / parentheses) over numbers, the machine's parameters and variables, and meter.<name> = a variable or parameter of the pipe meter on the machine's own site port (same board)."
+        },
         "description": { "type": "string" }
       }
     },
     "var_kind": {
       "enum": ["measured", "estimated", "status"],
       "description": "measured = read from a sensor; estimated = computed from other values (see formula), not sensed; status = a digital state bit (unit bool) for logging/alerts, e.g. a GPIO after a hardware interlock. A status never enforces anything."
+    },
+    "control": {
+      "type": "object",
+      "required": ["decision_period_s", "setpoint_keepalive_s", "setpoint_timeout_s"],
+      "additionalProperties": false,
+      "description": "Setpoint path controller -> ESP32 -> STM32 (docs/uart.md section 5).",
+      "properties": {
+        "description": { "type": "string" },
+        "decision_period_s": { "type": "number", "exclusiveMinimum": 0, "description": "how often the controller decides new setpoints" },
+        "setpoint_keepalive_s": { "type": "number", "exclusiveMinimum": 0, "description": "the controller republishes the current setpoint of every actuator this often" },
+        "setpoint_timeout_s": { "type": "number", "exclusiveMinimum": 0, "description": "STM32: no valid setpoint for this long -> mode local_fallback (local fixed schedule)" }
+      }
     },
     "var_ref": { "type": "string", "pattern": "^[a-z][a-z0-9_]*\\.[A-Za-z][A-Za-z0-9_]*$", "description": "<machine>.<variable>" },
     "param_spec": {
@@ -182,7 +202,7 @@
             "properties": {
               "kind": { "$ref": "#/$defs/var_kind" },
               "optional": { "type": "boolean" },
-              "formula": { "type": "string" },
+              "formula": { "type": "string", "description": "same rules as a type variable's formula" },
               "note": { "type": "string" }
             }
           }

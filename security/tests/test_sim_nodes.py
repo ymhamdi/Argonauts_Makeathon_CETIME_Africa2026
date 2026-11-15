@@ -25,16 +25,46 @@ def test_every_declared_variable_is_simulated_with_its_unit():
         for mid, info in idx.items():
             sent = [n for n, s in info["var_specs"].items()
                     if not s.get("shared") and (mid, n) != ("pump_2", "flow_rate")]   # no flowmeter
+            # ESP32-computed values are in every window (chiller Q_drive, COP_used, Q_cold)
+            assert all(vals[mid][n] is not None for n, s in info["var_specs"].items() if s["agg"] == "formula")
             assert list(vals[mid]) == sent, mid
             assert check_values(info["var_specs"], vals[mid]) is None, mid
             for name, v in vals[mid].items():
                 assert isinstance(v, bool) == (info["variables"][name] == "bool"), (mid, name)
 
 
-def test_estimated_q_cold_follows_the_cop():
-    v = sim_nodes.plant_values(START, random.Random(3))["chiller_1"]
-    cop = machine_index(DEP)["chiller_1"]["params"]["COP_nominal"]
-    assert v["Q_cold"] == pytest.approx(cop * v["P_peltier"], abs=1e-3)
+def test_q_cold_is_computed_from_the_signed_meter_in_2_window():
+    """Node 2's ESP32: Q_drive = m_dot * c_p * dT from the values meter_in_2 signs in the
+    same window, Q_cold = COP_used * Q_drive, COP_used = COP_nominal: recomputable."""
+    for name, meter in (("chiller_1", "meter_in_2"), ("twin_chiller_1", "meter_in_3")):
+        vals = sim_nodes.plant_values(START, random.Random(3))
+        v, mv = vals[name], vals[meter]
+        q_drive = mv["flow"] / 60 * 1.0 * 4186 * (mv["T_supply"] - mv["T_return"])
+        assert v["Q_drive"] == pytest.approx(q_drive, abs=1e-3)
+        assert v["COP_used"] == machine_index(DEP)["chiller_1"]["params"]["COP_nominal"]
+        assert v["Q_cold"] == pytest.approx(v["COP_used"] * v["Q_drive"], abs=1e-3)
+
+
+def test_packets_are_5_s_windows_of_1_hz_samples(monkeypatch):
+    """mean for temperatures/powers/flows, last for duty, any for cutoff_tripped."""
+    calls = []
+    real = sim_nodes.plant_sample
+
+    def sample(t, rng, *a):
+        calls.append(t)
+        s = real(t, rng, *a)
+        s["heater_1"]["cutoff_tripped"] = t == START - 2           # tripped at one sample only
+        s["heater_1"]["duty"] = 0.1 * (t - START + 5)
+        return s
+    monkeypatch.setattr(sim_nodes, "plant_sample", sample)
+    v = sim_nodes.plant_values(START, random.Random(0))["heater_1"]
+    assert calls == [START - 4, START - 3, START - 2, START - 1, START]
+    assert v["cutoff_tripped"] is True and v["duty"] == 0.5
+
+
+def test_real_nodes_report_their_control_mode():
+    assert sim_nodes.parser({}).parse_args([]).mode == "remote"
+    assert sim_nodes.parser({}).parse_args(["--mode", "local_fallback"]).mode == "local_fallback"
 
 
 def _settle(pipe_idx, overclaim=0.0, seed=2):
