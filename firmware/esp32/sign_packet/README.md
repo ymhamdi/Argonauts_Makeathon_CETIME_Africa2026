@@ -22,8 +22,14 @@ Owner of this folder's content: trust layer (Mayssam). Integration into the firm
 | `esp32-03` (ESP32-S3 twin) | `site3` | `simulated` | `twin_heater_1`, `twin_tank_hot_1`, `twin_chiller_1`, `twin_tank_cold_1`, `meter_in_3`, `ambient_3` |
 
 **Which variables each machine sends, with units: [`docs/variables.md`](../../../docs/variables.md)**
-(generated from the `machine_types` in `contract/site.example.json`). Proposed STM32 → ESP32
-UART frame carrying them: [`docs/uart.md`](../../../docs/uart.md) (to confirm with you).
+(generated from the `machine_types` in `contract/site.example.json`). STM32 → ESP32 UART
+frames carrying them: [`docs/uart.md`](../../../docs/uart.md) (decided 2026-11-15, please
+confirm on the hardware): 115200 8N1, STM32 USART1 (PA9 TX, PA10 RX) ↔ ESP32 UART2 (GPIO16
+RX, GPIO17 TX), common ground, 3.3 V, one frame per second.
+
+Each signed value is one **5 s window** of those 1 Hz frames (`agg` in `site.json`):
+**mean** for temperatures, powers and flows, **last** for `duty`, `cutoff_tripped` =
+**true if true at any sample**; no valid sample → `null` (`docs/uart.md` §4.3).
 
 Pipe meters send `{"flow": <L/min>, "T_supply": <degC>, "T_return": <degC>}`: the
 laptop computes the heat in the pipe from them (Q = ṁ·c_p·ΔT) and settles site1 ↔ site2.
@@ -49,8 +55,11 @@ void app_main(void) {
     // ... WiFi, SNTP (ts must be real Unix time!), MQTT over TLS ...
 }
 
-// every 5 s (B2), per machine this board handles
-static void publish_heater(esp_mqtt_client_handle_t mqtt, float p_heater, float duty, bool cutoff) {
+static const char *MODE[] = {"boot_safe", "remote", "local_fallback"};   // UART mode byte (uart.md §5.2)
+
+// every 5 s (B2), per machine this board handles; mode = mode byte of the last valid frame
+static void publish_heater(esp_mqtt_client_handle_t mqtt, float p_heater, float duty, bool cutoff,
+                           uint8_t mode) {
     static char env[ARGONAUTS_ENVELOPE_MAX];
     char values[96];
     snprintf(values, sizeof values, "{\"P_heater\":%.1f,\"duty\":%.3f,\"cutoff_tripped\":%s}",
@@ -62,11 +71,29 @@ static void publish_heater(esp_mqtt_client_handle_t mqtt, float p_heater, float 
     if (sign_packet("heater_1", ts_ms, values, env, sizeof env, NULL) == ESP_OK)
         esp_mqtt_client_publish(mqtt, "argonauts/site1/heater_1/telemetry", env, 0, 1, 0);
 
-    // heartbeat: same call, empty values
-    if (sign_packet("heater_1", ts_ms, "{}", env, sizeof env, NULL) == ESP_OK)
+    // heartbeat: same call, values = the STM32's control mode
+    char hb[48];
+    snprintf(hb, sizeof hb, "{\"mode\":\"%s\"}", mode < 3 ? MODE[mode] : "boot_safe");
+    if (sign_packet("heater_1", ts_ms, hb, env, sizeof env, NULL) == ESP_OK)
         esp_mqtt_client_publish(mqtt, "argonauts/site1/heater_1/heartbeat", env, 0, 0, 0);
 }
 ```
+
+Node 2 (`esp32-02`) also computes the chiller's cold output itself, at the end of every
+window, from the `meter_in_2` values it signs in the **same** window (the STM32 frame has
+no `Q_cold`):
+
+```c
+// flow [L/min], t_sup/t_ret [degC]: meter_in_2 window means; NAN if no valid sample
+float q_drive = flow / 60.0f * RHO * C_P * (t_sup - t_ret);   // W  (RHO 1.0 kg/L, C_P 4186)
+float q_cold  = COP_NOMINAL * q_drive;                         // W  (COP_NOMINAL from site.json, 0.7)
+snprintf(values, sizeof values,
+         "{\"T_drive\":%.2f,\"P_peltier\":%.1f,\"duty\":%.4f,\"Q_drive\":%.1f,\"COP_used\":%.3f,\"Q_cold\":%.1f}",
+         t_drive, p_peltier, duty, q_drive, COP_NOMINAL, q_cold);   // print null, not nan, if an input is missing
+```
+
+`COP_used` is signed with every window, so a later COP refinement (RLS) changes new
+packets only, never the ones already signed.
 
 The signed body is
 `{"device":"esp32-01","machine":"heater_1","seq":42,"ts":1763028000123,"source":"measured","values":{...}}`.
@@ -80,6 +107,7 @@ Rules the gateway enforces (it **drops** the message otherwise):
 | Only the variables of the machine's type, names exactly as in `docs/variables.md` (`P_heater`, `T_top`, `flow`, …) | `bad_values` otherwise; records/kWh/settlement are computed per name |
 | Numbers for numeric units, `true`/`false` for `bool` (`cutoff_tripped`), `duty` within 0..1 | `bad_values` otherwise (clamp the duty before formatting) |
 | `pump_1` never sends `flow_rate`: its flowmeter is `meter_out_1.flow` (`shared_sensor`); publish the flow once, in `meter_out_1`. `pump_2.flow_rate` and `P_pump` may be omitted or `null` (no sensor) | `bad_values` if `pump_1` sends `flow_rate` |
+| A heartbeat carries only `{"mode": "boot_safe" \| "remote" \| "local_fallback"}` (or `{}`); telemetry never carries `mode` | `bad_values` otherwise; the gateway shows the mode in `<machine>.status` |
 | Only your machines, under your site: `argonauts/<your site>/<machine>/…` | per-kid machine binding (NATS also refuses other topics) |
 | `source` in NVS = your site's source | `source_mismatch` otherwise |
 | `ts` within ±5 min of the laptop clock | start SNTP before publishing; don't publish while `tv_sec < 1700000000` |
@@ -143,7 +171,7 @@ firmware/esp32/sign_packet/host_test/host_vectors  # PASS x9, "9/9 vectors match
 ```
 
 Vectors cover the heater with a `bool` (`cutoff_tripped`), both pipe meters, a sequence
-number above 2³², a heartbeat, negative/null values on the chiller, the 3-layer hot tank,
+number above 2³², a heartbeat with the control mode, negative/null values on the chiller, the 3-layer hot tank,
 an ambient sensor, the twin (`simulated`) and C-style float formatting (`3.015e2`,
 `8.50e-1`: Python would write the body differently, but the **same body bytes give the
 same signature**). Every vector is also a reading the gateway accepts (variable names,

@@ -47,7 +47,7 @@
       "envelope": "{\"v\":1,\"kid\":\"esp32-02\",\"body\":\"{\\\"device\\\":\\\"esp32-02\\\",\\\"machine\\\":\\\"meter_in_2\\\",\\\"seq\\\":4294967297,\\\"ts\\\":1763028010123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{\\\"flow\\\":1.2,\\\"T_supply\\\":54.2,\\\"T_return\\\":44.5}}\",\"sig\":\"1+i2OZOHKbw+P5a5KL8VooYzjrZ7dXelEn4D3xc7Zjqtbdzi0/Sp0uWGGDf7Xh861nOb/hG3HFroYbQdc3qoAw==\"}"
     },
     {
-      "name": "heartbeat",
+      "name": "heartbeat_mode",
       "seed_hex": "b63f6d637262a7172cb77d1f9bd8013391fc23ee9ac3f7300b19771babf98067",
       "pubkey_b64": "FaXpiBDqN5vQyipzqrkBWhvUV07q77NGOge8Y4SCzLY=",
       "kid": "esp32-02",
@@ -55,11 +55,11 @@
       "seq": 7,
       "ts": 1763028000123,
       "source": "measured",
-      "values_json": "{}",
+      "values_json": "{\"mode\":\"remote\"}",
       "python_make_body": true,
-      "body": "{\"device\":\"esp32-02\",\"machine\":\"chiller_1\",\"seq\":7,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{}}",
-      "sig_b64": "WypBvljviuVchDzYvm/4UtaWPpTA8mm31fqjm8i4qDnhlFU3+j/i0cp8sUpoMnvpP1+0UxtvkEJvvZ1XG2gdAA==",
-      "envelope": "{\"v\":1,\"kid\":\"esp32-02\",\"body\":\"{\\\"device\\\":\\\"esp32-02\\\",\\\"machine\\\":\\\"chiller_1\\\",\\\"seq\\\":7,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{}}\",\"sig\":\"WypBvljviuVchDzYvm/4UtaWPpTA8mm31fqjm8i4qDnhlFU3+j/i0cp8sUpoMnvpP1+0UxtvkEJvvZ1XG2gdAA==\"}"
+      "body": "{\"device\":\"esp32-02\",\"machine\":\"chiller_1\",\"seq\":7,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"mode\":\"remote\"}}",
+      "sig_b64": "wtXUJcOtNJLHpULFRcbB7t4/nC+A3g5oOI0CaCbDlI2emDuBGBUl06A0MvmSpLCVRWinMmiBoibeVHzX0sL/BQ==",
+      "envelope": "{\"v\":1,\"kid\":\"esp32-02\",\"body\":\"{\\\"device\\\":\\\"esp32-02\\\",\\\"machine\\\":\\\"chiller_1\\\",\\\"seq\\\":7,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{\\\"mode\\\":\\\"remote\\\"}}\",\"sig\":\"wtXUJcOtNJLHpULFRcbB7t4/nC+A3g5oOI0CaCbDlI2emDuBGBUl06A0MvmSpLCVRWinMmiBoibeVHzX0sL/BQ==\"}"
     },
     {
       "name": "chiller_negative_and_null",

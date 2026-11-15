@@ -41,7 +41,7 @@ CASES = [
      '{"flow":1.2,"T_supply":54.7,"T_return":44.5}', True),
     ("pipe_inlet_meter_big_seq", "esp32-02", "meter_in_2", 4294967297, TS + 10000, "measured",
      '{"flow":1.2,"T_supply":54.2,"T_return":44.5}', True),
-    ("heartbeat", "esp32-02", "chiller_1", 7, TS, "measured", "{}", True),
+    ("heartbeat_mode", "esp32-02", "chiller_1", 7, TS, "measured", '{"mode":"remote"}', True),
     ("chiller_negative_and_null", "esp32-02", "chiller_1", 8, TS, "measured",
      '{"T_drive":-1.5,"P_peltier":null,"duty":0.0,"Q_cold":null}', True),
     ("hot_tank_three_layers", "esp32-01", "tank_hot_1", 10, TS, "measured",

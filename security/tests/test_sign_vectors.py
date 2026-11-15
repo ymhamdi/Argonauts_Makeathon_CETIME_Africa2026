@@ -16,7 +16,7 @@ from nacl.signing import SigningKey, VerifyKey
 
 from argosec.envelope import make_body, sign_envelope, verify_envelope
 from argosec.keys import Keyring
-from argosec.siteconfig import CONTRACT_DIR, check_values, load_site, machine_index
+from argosec.siteconfig import CONTRACT_DIR, check_heartbeat_values, check_values, load_site, machine_index
 
 VEC_DIR = Path(__file__).resolve().parents[2] / "firmware" / "esp32" / "sign_packet" / "test_vectors"
 DATA = json.loads((VEC_DIR / "vectors.json").read_text(encoding="utf-8"))
@@ -44,9 +44,12 @@ def test_vectors_cover_the_contract():
     for v in VECTORS:  # every vector is a reading the gateway accepts (names, units, kid binding)
         m = idx[v["machine"]]
         assert m["device"] == v["kid"] and m["source"] == v["source"], v["name"]
-        assert check_values(m["var_specs"], json.loads(v["values_json"])) is None, v["name"]
+        values = json.loads(v["values_json"])
+        check = check_heartbeat_values(values) if v["name"].startswith("heartbeat") else \
+            check_values(m["var_specs"], values)
+        assert check is None, v["name"]
     assert any("true" in v["values_json"] for v in VECTORS) and any("false" in v["values_json"] for v in VECTORS)
-    assert any(v["seq"] > 2**32 for v in VECTORS) and any(v["values_json"] == "{}" for v in VECTORS)
+    assert any(v["seq"] > 2**32 for v in VECTORS) and any(v["values_json"] == '{"mode":"remote"}' for v in VECTORS)
     assert any(not v["python_make_body"] for v in VECTORS)  # C float formatting, same signature
     real = json.loads((Path(__file__).resolve().parents[1] / "devices.json").read_text())["devices"]
     assert not {v["pubkey_b64"] for v in VECTORS} & {d["pubkey"] for d in real.values()}  # test-only keys
