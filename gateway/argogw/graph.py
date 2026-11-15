@@ -4,11 +4,11 @@
 (:Machine meter)-[:PIPE {id, carrier, kind}]->(:Machine meter)     (between sites)
 (:Machine twin)-[:TWIN_OF]->(:Machine)                             (site3 -> site1/2)
 (:Machine)-[:HAS_RECORD]->(:Record)<-[:CONTAINS {index}]-(:Batch)-[:PREV]->(:Batch)
-(:Batch)-[:ANCHORED_IN]->(:HederaTx)<-[:ANCHORED_IN]-(:Config)
+(:Batch)-[:ANCHORED_IN]->(:HederaReceipt)<-[:ANCHORED_IN]-(:Config)
 (:Deployment)-[:HAS_CONFIG]->(:Config)
-(:Device {kid, pubkey})-[:SIGNS_FOR]->(:Machine), (:Device)-[:REGISTERED_IN {hash}]->(:HederaTx)
+(:Device {kid, pubkey})-[:SIGNS_FOR]->(:Machine), (:Device)-[:REGISTERED_IN {hash}]->(:HederaReceipt)
 (:Machine meter)-[:SENT]->(:Settlement {status, mismatch})-[:RECEIVED_BY]->(:Machine meter)
-(:Settlement)-[:ANCHORED_IN]->(:HederaTx)            (status ok only)
+(:Settlement)-[:ANCHORED_IN]->(:HederaReceipt)            (status ok only)
 :SimSettlement instead of :Settlement for the digital twin (never mixed)
 """
 from __future__ import annotations
@@ -25,11 +25,21 @@ CONSTRAINTS = [
     "CREATE CONSTRAINT machine_id IF NOT EXISTS FOR (n:Machine) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT record_id IF NOT EXISTS FOR (n:Record) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT batch_id IF NOT EXISTS FOR (n:Batch) REQUIRE n.id IS UNIQUE",
-    "CREATE CONSTRAINT hederatx_id IF NOT EXISTS FOR (n:HederaTx) REQUIRE n.tx_id IS UNIQUE",
+    "CREATE CONSTRAINT hedera_receipt_tx IF NOT EXISTS FOR (n:HederaReceipt) REQUIRE n.tx_id IS UNIQUE",
     "CREATE CONSTRAINT config_hash IF NOT EXISTS FOR (n:Config) REQUIRE n.hash IS UNIQUE",
     "CREATE CONSTRAINT device_kid IF NOT EXISTS FOR (n:Device) REQUIRE n.kid IS UNIQUE",
     "CREATE CONSTRAINT settlement_id IF NOT EXISTS FOR (n:Settlement) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT simsettlement_id IF NOT EXISTS FOR (n:SimSettlement) REQUIRE n.id IS UNIQUE",
+]
+INDEXES = [
+    "CREATE INDEX machine_site IF NOT EXISTS FOR (n:Machine) ON (n.site)",
+    "CREATE INDEX record_machine_period IF NOT EXISTS FOR (n:Record) ON (n.machine, n.period_start)",
+    "CREATE INDEX batch_site_period IF NOT EXISTS FOR (n:Batch) ON (n.site, n.period_start)",
+    "CREATE INDEX batch_state IF NOT EXISTS FOR (n:Batch) ON (n.state)",
+    "CREATE INDEX receipt_topic_seq IF NOT EXISTS FOR (n:HederaReceipt) ON (n.topic, n.seq)",
+    "CREATE INDEX settlement_pipe_period IF NOT EXISTS FOR (n:Settlement) ON (n.pipe, n.period_start)",
+    "CREATE INDEX settlement_status IF NOT EXISTS FOR (n:Settlement) ON (n.status)",
+    "CREATE INDEX simsettlement_pipe_period IF NOT EXISTS FOR (n:SimSettlement) ON (n.pipe, n.period_start)",
 ]
 SETTLEMENT_LABELS = {"settlement": "Settlement", "settlement_sim": "SimSettlement"}
 
@@ -87,7 +97,7 @@ MERGE (b)-[:PREV]->(p)
 Q_ANCHOR = """
 MERGE (b:Batch {id: $id})
 SET b.state = 'anchored'
-MERGE (t:HederaTx {tx_id: $tx_id})
+MERGE (t:HederaReceipt {tx_id: $tx_id})
 SET t.topic = $topic, t.seq = $seq, t.network = $network
 MERGE (b)-[:ANCHORED_IN]->(t)
 """
@@ -99,7 +109,7 @@ MERGE (d)-[:HAS_CONFIG]->(c)
 """
 Q_CONFIG_ANCHOR = """
 MERGE (c:Config {hash: $hash})
-MERGE (t:HederaTx {tx_id: $tx_id})
+MERGE (t:HederaReceipt {tx_id: $tx_id})
 SET t.topic = $topic, t.seq = $seq, t.network = $network
 MERGE (c)-[:ANCHORED_IN]->(t)
 """
@@ -115,7 +125,7 @@ MERGE (d)-[:SIGNS_FOR]->(m)
 """
 Q_KEY_ANCHOR = """
 MERGE (d:Device {kid: $kid})
-MERGE (t:HederaTx {tx_id: $tx_id})
+MERGE (t:HederaReceipt {tx_id: $tx_id})
 SET t.topic = $topic, t.seq = $seq, t.network = $network
 MERGE (d)-[r:REGISTERED_IN {hash: $hash}]->(t)
 SET r.pubkey = $pubkey
@@ -135,7 +145,7 @@ SET p.last_settlement = $id, p.last_status = $status
 """
 Q_SETTLEMENT_ANCHOR = """
 MATCH (s:{label} {{id: $id}})
-MERGE (t:HederaTx {{tx_id: $tx_id}})
+MERGE (t:HederaReceipt {{tx_id: $tx_id}})
 SET t.topic = $topic, t.seq = $seq, t.network = $network
 MERGE (s)-[:ANCHORED_IN]->(t)
 """
@@ -165,20 +175,39 @@ def record_props(rec: dict[str, Any], leaf: str) -> dict[str, Any]:
 
 
 class Neo4jGraph:
+    """Local Neo4j (bolt://localhost:7687) or AuraDB (neo4j+s://<id>.databases.neo4j.io):
+    only NEO4J_URI / NEO4J_USER / NEO4J_PASSWORD differ, the driver picks TLS and routing
+    from the URI scheme."""
+
     def __init__(self, uri: str, user: str, password: str):
         from neo4j import GraphDatabase
 
-        self.driver = GraphDatabase.driver(uri, auth=(user, password), connection_timeout=5)
+        # short timeouts: a dead Neo4j must fail fast so the outbox can hold its items
+        self.driver = GraphDatabase.driver(uri, auth=(user, password), connection_timeout=5,
+                                           max_transaction_retry_time=5)
         self._ready = False
 
     def close(self) -> None:
         self.driver.close()
 
+    def init_schema(self) -> None:
+        """Constraints (unique ids, MERGE keys) and lookup indexes. Idempotent."""
+        for c in CONSTRAINTS + INDEXES:
+            self.driver.execute_query(c)
+        self._ready = True
+
+    def counts(self) -> dict[str, int]:
+        """Nodes per label and relationships per type (for checks and the demo)."""
+        out: dict[str, int] = {}
+        for r in self.driver.execute_query("MATCH (n) UNWIND labels(n) AS l RETURN l, count(*) AS c").records:
+            out[r["l"]] = r["c"]
+        for r in self.driver.execute_query("MATCH ()-[r]->() RETURN type(r) AS t, count(*) AS c").records:
+            out[f"-[:{r['t']}]->"] = r["c"]
+        return out
+
     def _run(self, query: str, **params) -> None:
         if not self._ready:
-            for c in CONSTRAINTS:
-                self.driver.execute_query(c)
-            self._ready = True
+            self.init_schema()
         self.driver.execute_query(query, **params)
 
     def write_site(self, dep: dict[str, Any]) -> None:

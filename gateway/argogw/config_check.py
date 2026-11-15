@@ -70,7 +70,7 @@ def main(argv=None, *, settings: Settings | None = None, worker_factory=None) ->
     register(store, site, path, h)
     worker = (worker_factory or _default_worker)(store, site, s)
     worker.run_due()
-    worker.run_due()  # second pass: Config node again, now with its HederaTx
+    worker.run_due()  # second pass: Config node again, now with its HederaReceipt
     c = store.config(h)
     if c["state"] == "anchored":
         print(f"hedera    : topic {c['hedera_topic']} seq {c['hedera_seq']} tx {c['hedera_tx']}")

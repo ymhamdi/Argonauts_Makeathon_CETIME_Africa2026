@@ -1,6 +1,13 @@
 """Outbox: every Hedera / Neo4j write goes through SQLite first and is retried with
 exponential backoff until it succeeds. Nothing is lost if either is down; the
-gateway keeps ingesting meanwhile."""
+gateway keeps ingesting meanwhile.
+
+Each backend ("hedera", "neo4j") can be drained by its own worker thread, so a Hedera
+call hanging on a dead internet link never delays the local Neo4j. When a backend
+fails, all its pending items wait for the same backoff (one probe per backoff, not one
+timeout per item); when it answers again, everything it owes becomes due at once and is
+sent oldest first. A batch anchored late carries its original period (start/end are
+in the anchored message), so verification is unchanged."""
 from __future__ import annotations
 
 import json
@@ -19,10 +26,15 @@ log = logging.getLogger("argogw.outbox")
 
 BACKOFF_BASE_S = 5.0
 BACKOFF_MAX_S = 300.0
+BACKENDS = ("hedera", "neo4j")
 
 
-def backoff(attempts: int) -> float:
-    return min(BACKOFF_BASE_S * 2 ** max(attempts - 1, 0), BACKOFF_MAX_S)
+def backoff(attempts: int, max_s: float = BACKOFF_MAX_S) -> float:
+    return min(BACKOFF_BASE_S * 2 ** max(attempts - 1, 0), max_s)
+
+
+def backend_of(kind: str) -> str:
+    return kind.split("_", 1)[0]
 
 
 def config_message(cfg) -> bytes:
@@ -66,8 +78,11 @@ def settlement_status(store: Store, sid: str, now: float | None = None) -> dict[
 
 class OutboxWorker:
     def __init__(self, store: Store, anchor: Anchor | None, graph: Graph | None,
-                 site: dict[str, Any], network: str = "testnet"):
+                 site: dict[str, Any], network: str = "testnet", retry_max_s: float = BACKOFF_MAX_S,
+                 backend: str | None = None):
         self.store = store
+        self.retry_max_s = retry_max_s
+        self.backend = backend          # None = drain every backend (tests, one-shot tools)
         self.anchor = anchor
         self.graph = graph
         self.site = site
@@ -93,16 +108,29 @@ class OutboxWorker:
         now = time.time() if now is None else now
         self._now = now
         changed: list[tuple[str, str]] = []
-        for item in self.store.due(now):
+        down: set[str] = set()
+        for item in self.store.due(now, backend=self.backend):
             kind, ref = item["kind"], item["ref"]
+            be = backend_of(kind)
+            if be in down:                    # its backend failed in this pass: held, not probed
+                if kind == "hedera_batch" and self.store.batch(ref)["state"] == "pending":
+                    self.store.update_batch(ref, state="retrying")
+                    changed.append(("batch", ref))
+                elif kind == "hedera_settlement" and self.store.settlement(ref)["state"] == "pending":
+                    self.store.update_settlement(ref, state="retrying")
+                    changed.append(("settlement", ref))
+                continue
             try:
                 self.handlers[kind](ref)
             except Exception as e:  # noqa: BLE001 - any failure => retry later
                 attempts = item["attempts"] + 1
+                wait = backoff(attempts, self.retry_max_s)
                 err = f"{type(e).__name__}: {e}"
-                self.store.outbox_failed(item["id"], attempts, now + backoff(attempts), err)
-                log.warning("outbox %s %s failed (attempt %d, retry in %.0fs): %s",
-                            kind, ref, attempts, backoff(attempts), err)
+                self.store.outbox_failed(item["id"], attempts, now + wait, err)
+                self.store.defer_backend(be, now + wait)
+                down.add(be)
+                log.warning("outbox %s %s failed (attempt %d, %s held for %.0fs): %s",
+                            kind, ref, attempts, be, wait, err)
                 if kind == "hedera_batch":
                     self.store.update_batch(ref, state="retrying", attempts=attempts)
                     changed.append(("batch", ref))
@@ -111,6 +139,10 @@ class OutboxWorker:
                     changed.append(("settlement", ref))
                 continue
             self.store.outbox_done(item["id"], now)
+            if item["attempts"]:
+                n = self.store.wake_backend(be, now)
+                log.info("outbox: %s is back (%s %s done after %d failed attempts); %d queued item(s) now due",
+                         be, kind, ref, item["attempts"], n)
             if kind in ("hedera_batch", "neo4j_batch", "neo4j_anchor"):
                 changed.append(("batch", ref))
             elif kind in ("hedera_settlement", "neo4j_settlement"):

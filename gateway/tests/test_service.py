@@ -3,7 +3,7 @@ import json
 import pytest
 
 from argogw.config import PERIOD_DEV_S, PERIOD_PROD_S, Settings
-from argogw.outbox import backoff
+from argogw.outbox import backoff, backend_of
 from argogw.service import Gateway
 from argogw.store import SchemaError, Store
 from argosec.merkle import merkle_proof, merkle_root, verify_proof
@@ -97,21 +97,30 @@ def test_outbox_retries_when_hedera_and_neo4j_down(settings, devices):
     anchor, graph = FakeAnchor(), FakeGraph(down=True)
     gw = Gateway(settings, anchor, graph, now=T0)
     gw.outbox_step(T0)            # config + key registry anchored while Hedera is up
-    anchor.fail = 4               # then Hedera goes down: 2 batches x 2 attempts fail
+    anchor.fail = 3               # then Hedera goes down for 3 probes
     feed(gw, devices, T0, twin=False)
     gw.tick(T0 + 66)
 
+    calls = anchor.calls
     pubs = gw.outbox_step(T0 + 67)
     st = {json.loads(p)["batch"]: json.loads(p) for _, p in pubs}
-    assert st[S1]["state"] == "retrying" and st[S1]["neo4j"] == "pending"
-    item = gw.store.db.execute("SELECT * FROM outbox WHERE kind='hedera_batch' AND ref=?", (S1,)).fetchone()
-    assert item["attempts"] == 1 and item["next_at"] == pytest.approx(T0 + 67 + backoff(1))
-    assert "unreachable" in item["last_error"]
+    assert st[S1]["state"] == st[S2]["state"] == "retrying" and st[S1]["neo4j"] == "pending"
+    assert anchor.calls == calls + 1                        # one probe, not one timeout per batch
+    item = {r["ref"]: r for r in gw.store.db.execute("SELECT * FROM outbox WHERE kind='hedera_batch'")}
+    assert item[S1]["attempts"] == 1 and item[S1]["next_at"] == pytest.approx(T0 + 67 + backoff(1))
+    assert item[S2]["attempts"] == 0 and item[S2]["next_at"] == item[S1]["next_at"]   # held with it
+    assert "unreachable" in item[S1]["last_error"]
 
     assert gw.outbox_step(T0 + 68) == []                    # not due yet: no hammering
-    gw.outbox_step(T0 + 67 + backoff(1))
-    gw.outbox_step(T0 + 300)
+    t = T0 + 67
+    for n in (1, 2):
+        t += backoff(n)
+        gw.outbox_step(t)                                   # probes 2 and 3 fail
+    assert gw.store.batch(S1)["state"] == "retrying" and anchor.calls == calls + 3
+    gw.outbox_step(t + backoff(3))                          # Hedera back: the whole queue flushes
     assert gw.store.batch(S1)["state"] == "anchored" and gw.store.batch(S2)["state"] == "anchored"
+    msgs = [json.loads(m) for m in anchor.messages if json.loads(m)["type"] == "batch"]
+    assert [(m["batch"], m["start"]) for m in msgs[-2:]] == [(S1, int(T0)), (S2, int(T0))]  # original period, in order
     assert graph.batches == {}                              # neo4j still down: still queued
 
     graph.down = False
@@ -137,6 +146,27 @@ def test_status_shows_the_control_mode_and_publishes_its_changes(settings, devic
     assert (st["online"], st["mode"]) == (True, "local_fallback")
     twin = hb(T0, None, "twin_heater_1", "esp32-03")["argonauts.site3.twin_heater_1.status"]
     assert twin["mode"] is None                                          # the twin has no STM32
+
+
+def test_outbox_per_backend_and_retry_ceiling(settings, devices):
+    """Each backend drains on its own (a dead Hedera never holds Neo4j writes back), and
+    the dev retry ceiling keeps a demo's recovery under 30 s."""
+    assert backend_of("hedera_batch") == "hedera" and backend_of("neo4j_settlement") == "neo4j"
+    assert backoff(10, 30) == 30 and backoff(10) == 300
+    assert Settings.from_env(dev=True, env={}).retry_max_s == 30
+    assert Settings.from_env(dev=False, env={}).retry_max_s == 300
+    anchor, graph = FakeAnchor(fail=99), FakeGraph()
+    gw = Gateway(settings, anchor, graph, now=T0)
+    feed(gw, devices, T0, twin=False)
+    gw.tick(T0 + 66)
+    from argogw.outbox import OutboxWorker
+    neo = OutboxWorker(gw.store, anchor, graph, gw.dep, backend="neo4j")
+    hed = OutboxWorker(gw.store, anchor, graph, gw.dep, backend="hedera")
+    calls = anchor.calls
+    neo.run_due(T0 + 67)
+    assert anchor.calls == calls and {S1, S2} <= set(graph.batches)   # Neo4j written, Hedera untouched
+    hed.run_due(T0 + 67)
+    assert anchor.calls == calls + 1 and gw.store.batch(S1)["state"] == "retrying"
 
 
 def test_outbox_survives_restart(settings, devices):

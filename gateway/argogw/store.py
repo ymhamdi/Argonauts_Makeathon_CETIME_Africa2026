@@ -280,9 +280,23 @@ class Store:
                         "next_at=excluded.next_at WHERE outbox.done_at IS NOT NULL",
                         (kind, ref, now, now))
 
-    def due(self, now: float, limit: int = 20) -> list[sqlite3.Row]:
-        return self.db.execute("SELECT * FROM outbox WHERE done_at IS NULL AND next_at<=? "
-                               "ORDER BY id LIMIT ?", (now, limit)).fetchall()
+    def due(self, now: float, limit: int = 20, backend: str | None = None) -> list[sqlite3.Row]:
+        """Due outbox items, oldest first; `backend` = "hedera" | "neo4j" (kind prefix)."""
+        if backend is None:
+            return self.db.execute("SELECT * FROM outbox WHERE done_at IS NULL AND next_at<=? "
+                                   "ORDER BY id LIMIT ?", (now, limit)).fetchall()
+        return self.db.execute("SELECT * FROM outbox WHERE done_at IS NULL AND next_at<=? AND kind LIKE ? ESCAPE '\\' "
+                               "ORDER BY id LIMIT ?", (now, f"{backend}\\_%", limit)).fetchall()
+
+    def defer_backend(self, backend: str, until: float) -> None:
+        """A backend is down: hold all its pending items until `until` (no attempt counted)."""
+        self.db.execute("UPDATE outbox SET next_at=MAX(next_at, ?) WHERE done_at IS NULL AND kind LIKE ? ESCAPE '\\'",
+                        (until, f"{backend}\\_%"))
+
+    def wake_backend(self, backend: str, now: float) -> int:
+        """A backend is back: everything it still owes is due now (flushed oldest first)."""
+        return self.db.execute("UPDATE outbox SET next_at=? WHERE done_at IS NULL AND kind LIKE ? ESCAPE '\\' AND next_at>?",
+                               (now, f"{backend}\\_%", now)).rowcount
 
     def pending_outbox(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM outbox WHERE done_at IS NULL ORDER BY id").fetchall()

@@ -68,7 +68,7 @@ refuses to start if it's invalid.
 | Where | What |
 |---|---|
 | SQLite `gateway/data/argonauts.db` | raw 5 s readings **with exact signed body + sig**, anti-replay state, records, batches, configs, outbox |
-| Neo4j | `Site`, `Machine` (+`FEEDS`), `Record`, `Batch` (+`PREV` chain), `HederaTx`, `Config` — all `MERGE` |
+| Neo4j | `Site`, `Machine` (+`FEEDS`), `Record`, `Batch` (+`PREV` chain), `HederaReceipt`, `Config` — all `MERGE` |
 | Hedera topic | `{"type":"batch", root, prev, start, end, n}` and `{"type":"config", sha256}` only |
 
 Message formats: `contract/README.md`.

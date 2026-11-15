@@ -24,7 +24,7 @@ from .config import Settings
 from .graph import Graph, Neo4jGraph
 from .ingest import Ingestor
 from .liveness import Liveness
-from .outbox import OutboxWorker, proof_status, settlement_status
+from .outbox import BACKENDS, OutboxWorker, proof_status, settlement_status
 from .settle import Settler
 from .twin import TwinMonitor
 from .store import Store
@@ -69,7 +69,7 @@ class Gateway:
         self.liveness = Liveness(list(self.machines), s.heartbeat_timeout_s, now)
         self.twin = TwinMonitor(self.dep, s.twin_freshness_s)
         self.anchor, self.graph = anchor, graph
-        self.worker = OutboxWorker(self.store, anchor, graph, self.dep, s.hedera_network)
+        self.worker = OutboxWorker(self.store, anchor, graph, self.dep, s.hedera_network, s.retry_max_s)
         self.rejected: dict[str, int] = {}
         self._last_status_push = 0.0
         # the running config is fingerprinted and anchored too
@@ -223,20 +223,24 @@ class Gateway:
             await nc.subscribe(self.subject(site, "*", "telemetry"), cb=on_msg)
             await nc.subscribe(self.subject(site, "*", "heartbeat"), cb=on_msg)
 
-        # Outbox runs on ONE dedicated thread that owns its own SQLite connection
-        # (Hedera/Neo4j calls block; sqlite3 connections are bound to their thread).
+        # One outbox thread PER BACKEND, each with its own SQLite connection (Hedera/Neo4j
+        # calls block; sqlite3 connections are bound to their thread). A Hedera call stuck
+        # on a dead internet link never delays the local Neo4j, and neither delays ingest.
         loop = asyncio.get_running_loop()
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="outbox")
-        side = await loop.run_in_executor(pool, Store, self.s.db_path)
-        side_worker = OutboxWorker(side, self.anchor, self.graph, self.dep, self.s.hedera_network)
+        pools, sides = {}, {}
+        for be in BACKENDS:
+            pools[be] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"outbox-{be}")
+            sides[be] = await loop.run_in_executor(pools[be], Store, self.s.db_path)
 
-        async def outbox_loop():
+        async def outbox_loop(be: str):
+            w = OutboxWorker(sides[be], self.anchor, self.graph, self.dep, self.s.hedera_network,
+                             self.s.retry_max_s, backend=be)
             while not stop.is_set():
                 try:
-                    changed = await loop.run_in_executor(pool, side_worker.run_due)
+                    changed = await loop.run_in_executor(pools[be], w.run_due)
                     await publish(self._changed(changed, None))
                 except Exception:  # noqa: BLE001
-                    log.exception("outbox loop")
+                    log.exception("outbox loop %s", be)
                 await asyncio.sleep(2)
 
         async def tick_loop():
@@ -247,7 +251,7 @@ class Gateway:
                     log.exception("tick loop")
                 await asyncio.sleep(1)
 
-        tasks = [asyncio.create_task(outbox_loop()), asyncio.create_task(tick_loop())]
+        tasks = [*(asyncio.create_task(outbox_loop(be)) for be in BACKENDS), asyncio.create_task(tick_loop())]
         try:
             await stop.wait()
         finally:
@@ -255,5 +259,6 @@ class Gateway:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await nc.drain()
-            await loop.run_in_executor(pool, side.close)
-            pool.shutdown(wait=True)
+            for be in BACKENDS:
+                await loop.run_in_executor(pools[be], sides[be].close)
+                pools[be].shutdown(wait=True)

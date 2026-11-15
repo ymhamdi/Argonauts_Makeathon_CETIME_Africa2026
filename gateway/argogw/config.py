@@ -39,6 +39,7 @@ class Settings:
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"
     neo4j_password: str = field(default="", repr=False)
+    retry_max_s: float = 300.0          # outbox backoff ceiling (dev: 30 s, so a demo recovers fast)
 
     @classmethod
     def from_env(cls, dev: bool | None = None, env: dict | None = None) -> "Settings":
@@ -70,4 +71,5 @@ class Settings:
             neo4j_uri=e.get("NEO4J_URI", "bolt://localhost:7687"),
             neo4j_user=e.get("NEO4J_USER", "neo4j"),
             neo4j_password=e.get("NEO4J_PASSWORD", ""),
+            retry_max_s=float(e.get("GATEWAY_RETRY_MAX_S", 30 if dev else 300)),
         )
