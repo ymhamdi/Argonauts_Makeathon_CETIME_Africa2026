@@ -74,12 +74,16 @@ def test_telemetry_frames_decode_to_valid_readings_in_contract_order():
             got.setdefault(mach, {})[var] = bool(r & 1) if scale == "bit0" else scaled(r, c, scale)
         assert got == json.loads(block("json", name)), name
         # field order = machines in site.json order, variables in their type's order
-        # (bool variables are bits of `flags`, which comes first)
-        order = [(m["id"], v) for m in sites[site]["machines"] for v, u in idx[m["id"]]["variables"].items()
-                 if u != "bool"]
+        # (bool variables are bits of `flags`, which comes first; one field per physical
+        # sensor: a shared variable has no field of its own, an optional one may have none)
+        order = [(m["id"], v) for m in sites[site]["machines"]
+                 for v, spec in idx[m["id"]]["var_specs"].items() if spec["unit"] != "bool"]
         flat = [(mm, v) for (f, _, _, t) in rows if f != "flags" and (mm_v := re.match(r"`(\w+)\.(\w+)`", t))
                 for mm, v in [mm_v.groups()]]
-        assert flat == order, name
+        assert flat == [x for x in order if x in flat], name
+        for mach, var in set(order) - set(flat):
+            spec = idx[mach]["var_specs"][var]
+            assert spec.get("shared") or spec.get("optional"), (name, mach, var)
         for mach, vals in got.items():
             assert check_values(idx[mach]["var_specs"], vals) is None, mach
 
@@ -89,3 +93,12 @@ def test_setpoint_and_ack_frames():
         rows, raw = decode(name)
         got = {f: scaled(r, c, s) for (f, c, s, _), r in zip(rows, raw)}
         assert got == json.loads(block("json", name)), name
+
+
+def test_one_flow_field_per_physical_flowmeter():
+    """2 flowmeters (pipe_12 ends): node 1 carries meter_out_1.flow only (pump_1.flow_rate
+    is the same sensor), node 2 meter_in_2.flow only (pump_2 has none)."""
+    for name, meter in (("node1", "meter_out_1"), ("node2", "meter_in_2")):
+        targets = [t for _, _, _, t in table(name)]
+        flows = [t for t in targets if re.match(r"`\w+\.(flow|flow_rate)`", t)]
+        assert len(flows) == 1 and flows[0].startswith(f"`{meter}.flow`"), (name, flows)

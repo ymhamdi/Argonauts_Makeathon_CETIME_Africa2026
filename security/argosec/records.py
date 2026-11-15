@@ -14,7 +14,7 @@ from .canonical import canonical_json, normalise
 from .merkle import leaf_hash
 from .siteconfig import machine_index
 
-RECORD_VERSION = 1
+RECORD_VERSION = 2   # v2: "shared" (variables copied from another machine's physical sensor)
 DEFAULT_MAX_GAP_S = 30  # no energy is integrated across gaps longer than this
 
 
@@ -58,22 +58,33 @@ def build_record(
     readings: Iterable[Reading],
     power_vars: Iterable[str] = (),
     max_gap_s: float = DEFAULT_MAX_GAP_S,
+    shared: Mapping[str, tuple[str, Iterable[Reading]]] | None = None,
 ) -> dict[str, Any]:
+    """`shared`: variable -> ("<machine>.<variable>", readings of that machine). Such a
+    variable is one physical sensor signed once, by the other machine: its statistics
+    are taken from those readings (never from this machine's own) and the record lists
+    it under "shared", so it is not presented as an independent measurement."""
     rs = sorted(readings, key=lambda r: r.seq)
     if not rs:
         raise ValueError("a record needs at least one reading")
-    names = sorted({k for r in rs for k in r.values})
+    shared = dict(shared or {})
+    # (ts, seq, value) points per variable: own readings, or the shared sensor's
+    series: dict[str, list[tuple[int, int, Any]]] = {}
+    for name in sorted({k for r in rs for k in r.values} - set(shared)):
+        series[name] = [(r.ts, r.seq, r.values[name]) for r in rs if r.values.get(name) is not None]
+    for name, (ref, src) in shared.items():
+        src_var = ref.split(".", 1)[1]
+        series[name] = [(r.ts, r.seq, r.values[src_var]) for r in src if r.values.get(src_var) is not None]
     avg, mn, mx = {}, {}, {}
-    for name in names:
-        vals = [float(r.values[name]) for r in rs if r.values.get(name) is not None]
+    for name in sorted(series):
+        vals = [float(v) for _, _, v in series[name]]
         if vals:
             avg[name] = sum(vals) / len(vals)
             mn[name] = min(vals)
             mx[name] = max(vals)
     kwh = {}
-    by_ts = sorted(rs, key=lambda r: (r.ts, r.seq))
     for name in sorted(set(power_vars)):
-        pts = [(r.ts, float(r.values[name])) for r in by_ts if r.values.get(name) is not None]
+        pts = [(ts, float(v)) for ts, _, v in sorted(series.get(name, []), key=lambda x: (x[0], x[1]))]
         if pts:
             kwh[name] = integrate_kwh(pts, max_gap_s)
     rec = {
@@ -91,6 +102,7 @@ def build_record(
         "max": mx,
         "kwh": kwh,
         "raw_digest": raw_digest(rs),
+        "shared": {name: ref for name, (ref, _) in sorted(shared.items())},
     }
     return normalise(rec)
 
@@ -127,7 +139,9 @@ def rebuild_period(rows: Iterable[Mapping[str, Any]], dep: Mapping[str, Any], si
         kid_of.setdefault(r["machine"], r["kid"])
     return [
         build_record(site=site_id, machine=m, device=kid_of[m], start=start, period_s=period_s,
-                     readings=by_machine[m], power_vars=power.get(m, ()))
+                     readings=by_machine[m], power_vars=power.get(m, ()),
+                     shared={var: (ref, by_machine.get(ref.split(".", 1)[0], []))
+                             for var, ref in idx[m]["shared"].items()})
         for m in sorted(by_machine)
     ]
 

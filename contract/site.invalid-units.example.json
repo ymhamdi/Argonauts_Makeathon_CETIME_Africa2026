@@ -66,8 +66,8 @@
         {
           "name": "cutoff_tripped",
           "unit": "bool",
-          "kind": "measured",
-          "description": "thermal cutoff open (heater forced off)"
+          "kind": "status",
+          "description": "KSD301 60 degC thermostat open (heater power cut by the thermostat itself). GPIO on the line after the thermostat, debounced: logging/alerts only, never the interlock"
         }
       ]
     },
@@ -223,8 +223,10 @@
         {
           "name": "P_pump",
           "unit": "W",
-          "kind": "measured",
-          "description": "electric power (health: more W for the same flow = wear/blockage)"
+          "kind": "estimated",
+          "optional": true,
+          "formula": "P_nominal * duty",
+          "description": "electric power (health: more W for the same flow = wear/blockage). No power sensor on the pumps yet: estimated or null; later an INA219/INA226 on the driver line"
         },
         {
           "name": "duty",
@@ -449,6 +451,9 @@
           "id": "pump_1",
           "type": "pump",
           "device": "esp32-01",
+          "shared_sensor": {
+            "flow_rate": "meter_out_1.flow"
+          },
           "params": {
             "flow_max": {
               "value": 2.0,
@@ -573,6 +578,14 @@
           "id": "pump_2",
           "type": "pump",
           "device": "esp32-02",
+          "variable_overrides": {
+            "flow_rate": {
+              "kind": "estimated",
+              "optional": true,
+              "formula": "flow_max * duty",
+              "note": "no flowmeter on pump_2 for now: null until one is fitted"
+            }
+          },
           "params": {
             "flow_max": {
               "value": 2.0,

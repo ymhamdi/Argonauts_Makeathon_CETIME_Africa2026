@@ -63,10 +63,10 @@ which type (and variant) it is, which board signs it, and its parameter values:
 
 | Type | Variables (live, signed) | Parameters (not live) |
 |---|---|---|
-| `heater` | `P_heater` W, `duty` 0..1, `cutoff_tripped` bool | `P_nominal` W, `T_out_nominal` °C, `T_max` °C |
+| `heater` | `P_heater` W, `duty` 0..1, `cutoff_tripped` bool (**status**: GPIO after the KSD301; the thermostat itself is the interlock) | `P_nominal` W, `T_out_nominal` °C, `T_max` °C |
 | `tank` / `hot_stratified` | `T_top`, `T_mid`, `T_bot` °C | `volume_m3` m³, `UA_loss` W/K, `T_in_min`, `T_out_nominal`, `T_max` °C |
 | `tank` / `cold_mixed` | `T_cold` °C | `volume_m3` m³, `UA_loss` W/K, `T_in_max`, `T_min` °C |
-| `pump` | `flow_rate` L/min, `P_pump` W, `duty` 0..1 | `flow_max` L/min, `P_nominal` W |
+| `pump` | `flow_rate` L/min, `P_pump` W (**estimated, optional**: `P_nominal * duty`, no power sensor yet), `duty` 0..1 | `flow_max` L/min, `P_nominal` W |
 | `chiller` (Peltier) | `T_drive` °C, `P_peltier` W, `duty` 0..1, `Q_cold` W (**estimated**: `COP_nominal * P_peltier`) | `COP_nominal` ratio, `T_drive_min` °C, `T_cold_nominal` °C, `P_nominal` W, `T_max` °C |
 | `pipe_meter` | `flow` L/min, `T_supply`, `T_return` °C | `c_p` J/(kg*K), `rho` kg/L |
 | `ambient` (one per site) | `T_amb` °C | – |
@@ -75,8 +75,22 @@ which type (and variant) it is, which board signs it, and its parameter values:
   `ratio` (duty 0..1, COP), `bool` (JSON `true`/`false`), `m3`, `W/K`, `J/(kg*K)`, `kg/L`.
   Every variable and parameter declares one; an instance parameter must repeat its
   type's unit (`site.invalid-units.example.json` fails on that).
-* **Variable `kind`**: `measured` (a sensor) or `estimated` (computed; needs a `formula`).
-  `range` (e.g. duty `[0, 1]`) is enforced by the gateway on every reading.
+* **Variable `kind`**: `measured` (a sensor), `estimated` (computed; needs a `formula`
+  naming known parameters/variables) or `status` (a `bool` state bit for logging and
+  alerts, e.g. `cutoff_tripped`; never an interlock). `optional: true` = may be `null`
+  or missing in every reading; nothing may depend on it. `range` (e.g. duty `[0, 1]`) is
+  enforced by the gateway on every reading.
+* **Per-instance sensors** (only `site.json` changes when the rig changes, no code):
+  * `"variable_overrides": {"flow_rate": {"kind": "estimated", "optional": true, "formula": "flow_max * duty"}}`
+    on `pump_2` (no flowmeter). Name and unit stay the type's.
+  * `"shared_sensor": {"flow_rate": "meter_out_1.flow"}` on `pump_1`: pump_1 drives
+    `pipe_12`, so its flow **is** flowmeter 1. The value is signed once, by
+    `meter_out_1`; a `pump_1` packet carrying `flow_rate` is rejected (`bad_values`); the
+    gateway fills `pump_1`'s record from `meter_out_1`'s readings and lists it under
+    `shared`. Rules: same site and board, same unit, the source is a measured,
+    non-optional, non-shared variable of another machine, and **a pipe meter never shares**
+    (its `flow`/`T_supply`/`T_return` stay measured and required: settlement compares the
+    two ends, each needs its own sensor).
 * **Parameter provenance**: exactly one of `source` (`datasheet` | `design` | `constant`)
   or `estimated_by` (`rls`: the value is the prior, refined online by edge-ai).
 * **Plausibility** (Ons's step-5 compatibility rules, now part of this one type-check):
@@ -136,7 +150,8 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
   heartbeats share one counter), survives reboots (NVS). Gaps are normal.
 * `ts` = Unix **milliseconds**, SNTP-synced. The gateway rejects |ts − now| > 5 min.
 * `values`: only variables of the machine's type (any subset), numbers for numeric
-  units, `true`/`false` for `bool`, `null` for a missing sensor, within `range`.
+  units, `true`/`false` for `bool`, `null` for a missing sensor, within `range`, and
+  never a variable that comes from a `shared_sensor` (it is sent by its own machine).
   Heartbeat: `{}`.
 
 Gateway rejects (and reports on `security.reject`) with reasons:
@@ -160,14 +175,17 @@ type), `replay`, `clock_skew`, `late`.
 Canonical JSON (keys sorted, no spaces, floats rounded to 6 decimals):
 
 ```json
-{"avg":{"P_heater":301.2,"cutoff_tripped":0.0,"duty":0.86},"device":"esp32-01","kwh":{"P_heater":0.075299},
- "machine":"heater_1","max":{...},"min":{...},"n":180,"period_end":1763028900,
+{"avg":{"P_pump":3.6,"duty":0.6,"flow_rate":1.21},"device":"esp32-01","kwh":{"P_pump":0.0009},
+ "machine":"pump_1","max":{...},"min":{...},"n":180,"period_end":1763028900,
  "period_start":1763028000,"raw_digest":"<hex>","seq_first":1201,"seq_last":1560,
- "site":"site1","v":1}
+ "shared":{"flow_rate":"meter_out_1.flow"},"site":"site1","v":2}
 ```
 
 * `kwh`: every variable with unit `W`, trapezoid rule over `ts` (no energy across gaps > 30 s).
 * `bool` variables are averaged as 0/1 (fraction of samples that were `true`).
+* `shared` (v2): variable → `<machine>.<variable>` whose signed readings it was computed
+  from (`{}` if none). `n`, `seq_*` and `raw_digest` cover this machine's own readings;
+  the shared source's readings are covered by its own record in the same batch.
 * `raw_digest` = SHA-256( SHA-256(body₁) ‖ SHA-256(body₂) ‖ … ) in `seq` order.
 
 NATS message: `{"record": <record>, "leaf": "<hex>", "batch": "site1:<start>", "index": i}`.

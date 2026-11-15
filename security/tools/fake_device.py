@@ -74,6 +74,8 @@ def simulate(machine: dict, t: float) -> dict:
     for i, v in enumerate(machine["variables"]):
         wave = math.sin(t / 120 + i)
         name, unit = v["name"], v["unit"]
+        if v.get("shared"):
+            continue  # read from another machine's sensor: sent once, by that machine
         if unit == "degC":
             base = (23.0 if name == "T_amb" else
                     10.0 if "cold" in machine["id"] or "cold" in name.lower() else 52.0)

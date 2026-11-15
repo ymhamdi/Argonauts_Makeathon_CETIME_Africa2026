@@ -41,6 +41,7 @@ PIPE_LOSS = 0.05          # heat lost along pipe_12 (site.json expected_loss_pct
 T_RETURN = 44.5
 P_HEATER_NOM = 300.0      # heater_1 P_nominal [W]
 COP_NOMINAL = 0.7         # chiller_1 COP_nominal [ratio]: Q_cold = COP_nominal * P_peltier
+P_PUMP_NOM = 6.0          # pump P_nominal [W]: P_pump estimated as P_nominal * duty
 
 
 def _truthy(v: str | None) -> bool:
@@ -49,8 +50,11 @@ def _truthy(v: str | None) -> bool:
 
 def plant_values(t: float, rng: random.Random | None = None, overclaim_pct: float = 0.0,
                  twin_offset: float = 0.0) -> dict[str, dict[str, Any]]:
-    """Values every machine publishes at time t (seconds): ALL the variables of its type
-    in site.json, in the type's order. Pure (given rng), tested.
+    """Values every machine publishes at time t (seconds): the variables of its type in
+    site.json, in the type's order, as the firmware sends them: pump_1.flow_rate is NOT
+    sent (shared_sensor = meter_out_1.flow, the one flowmeter of the pipe outlet),
+    pump_2.flow_rate is not sent (no flowmeter), P_pump is the estimate P_nominal * duty
+    (no power sensor on the pumps). Pure (given rng), tested.
 
     overclaim_pct  site1 reports this much MORE flow on its pipe outlet meter
     twin_offset    degC added to the twin's hot-tank prediction (divergence demo)"""
@@ -66,7 +70,7 @@ def plant_values(t: float, rng: random.Random | None = None, overclaim_pct: floa
     duty_c = 0.95 + 0.03 * w                    # Peltier PWM
     p_pelt = 60.0 * duty_c
     t_cold = 10.0 + 0.4 * w
-    duty_p, p_pump = 0.6, 5.5
+    duty_p = 0.6
 
     def heater(sd):
         return {"P_heater": p_heat + n(2.0 * sd), "duty": duty_h, "cutoff_tripped": False}
@@ -83,18 +87,18 @@ def plant_values(t: float, rng: random.Random | None = None, overclaim_pct: floa
     def tank_cold(sd):
         return {"T_cold": t_cold + n(0.05 * sd)}
 
-    def pump(sd):
-        return {"flow_rate": flow + n(0.003 * sd), "P_pump": p_pump + n(0.05 * sd), "duty": duty_p}
+    def pump():
+        return {"P_pump": P_PUMP_NOM * duty_p, "duty": duty_p}   # estimated, no sensor
 
     def ambient(base, sd):
         return {"T_amb": base + 0.3 * w + n(0.05 * sd)}
 
     real = {
-        "heater_1": heater(1), "tank_hot_1": tank_hot(1), "pump_1": pump(1),
+        "heater_1": heater(1), "tank_hot_1": tank_hot(1), "pump_1": pump(),
         "meter_out_1": {"flow": (flow + n(0.002)) * (1 + overclaim_pct / 100.0),
                         "T_supply": t_sup1 + n(0.02), "T_return": T_RETURN + n(0.02)},
         "ambient_1": ambient(24.0, 1),
-        "chiller_1": chiller(1), "tank_cold_1": tank_cold(1), "pump_2": pump(1),
+        "chiller_1": chiller(1), "tank_cold_1": tank_cold(1), "pump_2": pump(),
         "meter_in_2": {"flow": flow + n(0.002), "T_supply": t_sup2 + n(0.02), "T_return": T_RETURN + n(0.02)},
         "ambient_2": ambient(23.0, 1),
     }

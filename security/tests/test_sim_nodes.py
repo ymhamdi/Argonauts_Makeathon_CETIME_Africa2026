@@ -23,7 +23,9 @@ def test_every_declared_variable_is_simulated_with_its_unit():
         vals = sim_nodes.plant_values(t, random.Random(t))
         assert set(vals) == set(idx)
         for mid, info in idx.items():
-            assert list(vals[mid]) == list(info["var_specs"]), mid
+            sent = [n for n, s in info["var_specs"].items()
+                    if not s.get("shared") and (mid, n) != ("pump_2", "flow_rate")]   # no flowmeter
+            assert list(vals[mid]) == sent, mid
             assert check_values(info["var_specs"], vals[mid]) is None, mid
             for name, v in vals[mid].items():
                 assert isinstance(v, bool) == (info["variables"][name] == "bool"), (mid, name)

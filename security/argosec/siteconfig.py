@@ -12,6 +12,12 @@ contract/site.schema.json. Semantic rules ("type check", P = (A, L, tau)):
     parameter present, no unknown parameter, unit == the type's unit, limits
     (exclusive_min/min/max) and order rules hold (physical plausibility, after Ons's
     integration_machines step 5), one ambient machine per site
+  * variable kinds: `status` only for bool; `estimated` needs a formula naming known
+    parameters/variables; `variable_overrides` only on the type's variables
+  * shared sensors: `shared_sensor` points at a measured, non-shared variable of the
+    same unit on ANOTHER machine of the same site and board; pipe meters never share
+    and their flow/T_supply/T_return stay measured and required (settlement compares
+    the two ends, they must be independent sensors)
   * unique site ids; machine ids unique across the deployment; reserved ids
   * every carrier used is declared
   * links stay inside one site; source has an output and target an input of the
@@ -30,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import json
 import operator
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -53,6 +60,8 @@ POWER_UNIT = "W"
 DEFAULT_MARGIN_PCT = 5.0
 _OPS = {"<": operator.lt, "<=": operator.le}
 _PORT_TEMPS = {"inputs": ("T_in_min", "T_in_max"), "outputs": ("T_out",)}
+STATUS_KIND = "status"
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def load_site(path: str | Path) -> dict[str, Any]:
@@ -110,10 +119,17 @@ def resolve_machine(dep: dict[str, Any], m: dict[str, Any]) -> dict[str, Any]:
                 if key in spec and spec[key] in values:
                     port[key] = values[spec[key]]
             ports[side].append(port)
+    overrides, shared = m.get("variable_overrides", {}), m.get("shared_sensor", {})
+    variables = []
+    for v in t["variables"]:
+        v = {**v, **{k: x for k, x in overrides.get(v["name"], {}).items() if k != "note"}}
+        if v["name"] in shared:
+            v["shared"] = shared[v["name"]]
+        variables.append(v)
     return {"id": m["id"], "type": m["type"], "variant": m.get("variant"), "device": m["device"],
             "twin_of": m.get("twin_of"), "emulates": t["emulates"], "inputs": ports["inputs"],
-            "outputs": ports["outputs"], "variables": t["variables"], "params": values,
-            "param_specs": t["params"], "param_meta": m.get("params", {})}
+            "outputs": ports["outputs"], "variables": variables, "params": values,
+            "param_specs": t["params"], "param_meta": m.get("params", {}), "shared": dict(shared)}
 
 
 # ----------------------------------------------------------------------------- indexes
@@ -130,8 +146,8 @@ def site_index(dep: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def machine_index(dep: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """machine id -> {site, source, device, type, variant, params {name: value},
-    variables {name: unit}, var_specs {name: {unit, kind, range...}}, power_vars,
-    twin_of} for a VALID config."""
+    variables {name: unit}, var_specs {name: {unit, kind, optional, range, shared...}},
+    power_vars, shared {variable: "<machine>.<variable>"}, twin_of} for a VALID config."""
     out = {}
     for s, m in iter_machines(dep):
         r = resolve_machine(dep, m)
@@ -145,6 +161,7 @@ def machine_index(dep: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "variables": {v["name"]: v["unit"] for v in r["variables"]},
             "var_specs": {v["name"]: v for v in r["variables"]},
             "power_vars": sorted(v["name"] for v in r["variables"] if v["unit"] == POWER_UNIT),
+            "shared": r["shared"],
             "twin_of": m.get("twin_of"),
         }
     return out
@@ -152,13 +169,16 @@ def machine_index(dep: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def check_values(var_specs: dict[str, dict[str, Any]], values: dict[str, Any]) -> str | None:
     """None if `values` fit the machine's variables (names, unit type, range), else why.
-    null is always allowed (sensor missing); bool units take true/false only."""
+    null is always allowed (sensor missing); bool units take true/false only; a variable
+    that comes from a shared sensor is sent once, by the sensor's own machine."""
     for k, v in values.items():
         spec = var_specs.get(k)
         if spec is None:
             return f"unknown variable {k!r}"
         if v is None:
             continue
+        if spec.get("shared"):
+            return f"{k} is read from the shared sensor {spec['shared']}: send it once, there"
         if spec["unit"] == BOOL_UNIT:
             if not isinstance(v, bool):
                 return f"{k} [bool] must be true/false"
@@ -268,9 +288,8 @@ def _check_types(dep: dict[str, Any], carriers: set[str]) -> list[str]:
                         errors.append(f"{where}: {v['name']} is bool, it cannot have a range")
                     elif lo > hi:
                         errors.append(f"{where}: {v['name']} range [{lo}, {hi}] is empty")
-                if v["kind"] == "estimated" and not v.get("formula"):
-                    errors.append(f"{where}: estimated variable {v['name']} needs a formula")
             params = r["params"]
+            errors += _check_kinds(where, r["variables"], params)
             for side, temps in _PORT_TEMPS.items():
                 for spec in r[side]:
                     if spec["carrier"] not in carriers:
@@ -295,6 +314,81 @@ def _check_types(dep: dict[str, Any], carriers: set[str]) -> list[str]:
                     for name, unit in needed.items():
                         if units.get(name) != unit:
                             errors.append(f"{where}: needs variable {name} [{unit}]")
+            if tname == METER_TYPE:
+                errors += _check_meter_vars(where, r["variables"])
+    return errors
+
+
+def _check_kinds(where: str, variables: list[dict], params: dict) -> list[str]:
+    """status <=> a bool state bit; estimated needs a formula over known names."""
+    errors = []
+    known = set(params) | {v["name"] for v in variables}
+    for v in variables:
+        if v["kind"] == STATUS_KIND and v["unit"] != BOOL_UNIT:
+            errors.append(f"{where}: {v['name']} has kind status, which is only for bool state bits")
+        if v["kind"] == "estimated":
+            if not v.get("formula"):
+                errors.append(f"{where}: estimated variable {v['name']} needs a formula")
+            else:
+                unknown = sorted(set(_IDENT.findall(v["formula"])) - known)
+                if unknown:
+                    errors.append(f"{where}: formula of {v['name']} names unknown {', '.join(unknown)}")
+    return errors
+
+
+def _check_meter_vars(where: str, variables: list[dict]) -> list[str]:
+    """Settlement compares the two pipe meters: their variables are real, required sensors."""
+    return [f"{where}: {v['name']} must be a measured, non-optional sensor (settlement depends on it)"
+            for v in variables if v["name"] in METER_VARS and (v["kind"] != "measured" or v.get("optional"))]
+
+
+def _check_sensors(machines: dict[str, tuple[dict, dict]], raw: dict[str, dict]) -> list[str]:
+    """variable_overrides and shared_sensor of every instance (needs all machines resolved)."""
+    errors = []
+    for mid, (s, r) in machines.items():
+        if r.get("unresolved"):
+            continue
+        m = raw[mid]
+        names = {v["name"]: v for v in r["variables"]}
+        overrides, shared = m.get("variable_overrides", {}), m.get("shared_sensor", {})
+        for var in sorted(set(overrides) | set(shared)):
+            if var not in names:
+                what = "variable_overrides" if var in overrides else "shared_sensor"
+                errors.append(f"{mid}.{what}.{var}: not a variable of type {r['type']}")
+        if overrides:
+            known = {k: v for k, v in names.items() if k in overrides}
+            errors += _check_kinds(mid, list(known.values()), {**r["param_specs"], **names})
+            if r["type"] == METER_TYPE:
+                errors += _check_meter_vars(mid, list(known.values()))
+        if shared and r["type"] == METER_TYPE:
+            errors.append(f"{mid}: a pipe meter cannot use a shared sensor (settlement compares the two ends "
+                          "of a pipe: each needs its own physical sensor)")
+            continue
+        for var, ref in sorted(shared.items()):
+            if var not in names:
+                continue
+            where = f"{mid}.shared_sensor.{var}"
+            if var in overrides:
+                errors.append(f"{where}: a shared variable cannot also be overridden")
+            src_id, src_var = ref.split(".", 1)
+            if src_id == mid:
+                errors.append(f"{where}: points at its own machine")
+                continue
+            if src_id not in machines or machines[src_id][1].get("unresolved"):
+                errors.append(f"{where}: unknown machine {src_id!r}")
+                continue
+            src_site, src = machines[src_id]
+            if src_site["id"] != s["id"] or src["device"] != r["device"]:
+                errors.append(f"{where}: {src_id} must be on the same site and board ({s['id']}, {r['device']}): "
+                              "one physical sensor is read once, by one STM32")
+                continue
+            sv = {v["name"]: v for v in src["variables"]}.get(src_var)
+            if sv is None:
+                errors.append(f"{where}: {src_id} has no variable {src_var!r}")
+            elif sv["unit"] != names[var]["unit"]:
+                errors.append(f"{where}: unit {names[var]['unit']} but {ref} is {sv['unit']}")
+            elif sv.get("shared") or sv["kind"] != "measured" or sv.get("optional"):
+                errors.append(f"{where}: {ref} must be a real sensor (measured, non-optional, not itself shared)")
     return errors
 
 
@@ -360,6 +454,7 @@ def _check_machines(dep, carriers, known_kids) -> tuple[list[str], dict[str, tup
                 continue
             errors += _check_params(mid, m, t)
             machines[mid] = (s, resolve_machine(dep, m))
+    errors += _check_sensors(machines, {m["id"]: m for _, m in iter_machines(dep)})
     for kid, sites in sorted(kid_sites.items()):
         if len(sites) > 1:
             errors.append(f"device {kid} signs for machines in several sites ({', '.join(sorted(sites))}); "

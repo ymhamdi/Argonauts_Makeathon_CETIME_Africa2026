@@ -14,7 +14,14 @@ here differs from the contract. Change the contract first (PR + team ping), then
   plain number like a COP), `bool` (JSON `true` / `false`), `m3` (m³), `W/K`,
   `J/(kg*K)`, `kg/L`. No other unit is accepted.
 * **Kind**: `measured` = a sensor (or the STM32's own actuator command, for `duty`);
-  `estimated` = computed from other values, not sensed. Show estimated values as such.
+  `estimated` = computed from other values (`formula`), not sensed: show it as such;
+  `status` = a digital state bit (`bool`) for logging and alerts, never an interlock.
+* **Optional**: may be `null` or missing in every reading (no sensor yet). Nothing may
+  depend on it: no settlement, alert or check is ever blocked by an optional variable.
+* **Shared sensor**: one physical sensor behind two variables (`shared_sensor` in
+  `site.json`). It is signed **once**, by the machine that owns the sensor; the other
+  machine never sends it, and its record copies those readings and lists them under
+  `"shared"`, so it is never presented as two independent measurements.
 * **Produced by**: on the real nodes the **STM32** reads every sensor at 1 Hz and sends
   it over UART ([`docs/uart.md`](uart.md)); the **ESP32** sends one signed packet per
   machine every 5 s. On node 3 (twin) the **ESP32-S3 model** produces every value,
@@ -48,7 +55,11 @@ Pure input → output, no internal state of its own.
 |---|---|---|---|---|
 | `P_heater` | `W` | measured | STM32: power sensor on the heater supply (INA219/INA226) | records (kWh of electricity), RLS (tank energy balance), KPI, twin, dashboard |
 | `duty` | `ratio` | measured | STM32: its own PWM command, 0..1 | MPC (actuator state), twin, dashboard |
-| `cutoff_tripped` | `bool` | measured | STM32: state of the KSD301 60 °C thermostat (heater commanded on but no supply). *How it is sensed: to confirm with Haffouz* | safety alarm on the dashboard, MPC (heater unavailable), records (fraction of the period tripped) |
+| `cutoff_tripped` | `bool` | status | STM32: GPIO on the line after the KSD301 thermostat, debounced in firmware (a few ms) | logging and alerts only: dashboard safety indicator, MPC (heater unavailable), records (fraction of the period tripped) |
+
+**Safety:** the KSD301 60 °C thermostat is a **hard interlock** in series with the heater
+power: it cuts the heater by itself, without software. `cutoff_tripped` only *reports*
+it. No firmware, gateway or controller logic may use this GPIO to enforce the cutoff.
 
 Parameters (not live): `P_nominal` W (datasheet), `T_out_nominal` °C (design),
 `T_max` °C (datasheet; rule `T_out_nominal <= T_max`).
@@ -86,16 +97,26 @@ One variable for its function (flow), one for its health (power).
 
 | Variable | Unit | Kind | Produced by | Used by |
 |---|---|---|---|---|
-| `flow_rate` | `L/min` | measured | STM32: turbine flowmeter, pulses/s × calibration | MPC, PdM, twin, dashboard |
-| `P_pump` | `W` | measured | STM32: power sensor on the pump supply | PdM (more W for the same flow = wear or blockage), records (kWh), KPI, dashboard |
+| `flow_rate` | `L/min` | measured | `pump_1`: **shared sensor** = flowmeter 1, signed as `meter_out_1.flow` (pump_1 drives pipe_12; pump_1 never sends it). `pump_2`: **no flowmeter**: overridden to *estimated, optional* (`flow_max * duty`), sent as `null` | MPC, PdM, twin, dashboard |
+| `P_pump` | `W` | estimated | STM32: `P_nominal * duty` (no power sensor on the pumps). **Optional**: `null` allowed, never blocking | PdM (more W for the same flow = wear or blockage), records (kWh, when present), KPI, dashboard |
 | `duty` | `ratio` | measured | STM32: its own PWM command, 0..1 | MPC, PdM, dashboard |
 
 Parameters: `flow_max` L/min, `P_nominal` W (datasheet).
 
-> To confirm (hardware): the parts list has 2 flowmeters (pipe ends) and 2–3 power
-> sensors (heater, Peltier). If `pump_1` drives the pipe loop, its `flow_rate` and
-> `meter_out_1.flow` come from the same flowmeter (send it twice, that's fine). `P_pump`
-> needs a power sensor per pump, or send `null` until there is one.
+**Decided (Haffouz):** the rig has exactly 2 flowmeters, one at each end of `pipe_12`.
+
+| Variable | Physical sensor | In `site.json` |
+|---|---|---|
+| `meter_out_1.flow` | flowmeter 1 (site1 outlet) | measured |
+| `pump_1.flow_rate` | **the same** flowmeter 1 | `"shared_sensor": {"flow_rate": "meter_out_1.flow"}` |
+| `meter_in_2.flow` | flowmeter 2 (site2 inlet), a different sensor | measured; a pipe meter can never be shared |
+| `pump_2.flow_rate` | none | `"variable_overrides": {"flow_rate": {"kind": "estimated", "optional": true, ...}}` |
+
+Later upgrades are `site.json` edits only, no code change: a flowmeter on pump_1 →
+delete its `shared_sensor`; one on pump_2 → delete its `variable_overrides`; a current
+sensor on the pumps → set `P_pump` to `measured` (and drop `optional`/`formula`). The
+cheap `P_pump` upgrade is an **INA219/INA226 current sensor on the pump driver line**
+(current × known supply voltage).
 
 ## `chiller`: Peltier module emulating the absorption chiller (node 2)
 
@@ -120,7 +141,9 @@ Parameters: `COP_nominal` ratio (**estimated_by: rls**, prior 0.7), `T_drive_min
 ## `pipe_meter`: heat meter at each end of `pipe_12`
 
 Node 1 meters what leaves (`meter_out_1`), node 2 what arrives (`meter_in_2`); the
-gateway settles the two. `meter_in_3` is the twin's simulated inlet (virtual
+gateway settles the two. They are **two separate physical flowmeters** (and
+temperature sensors): settlement compares them, so the config check refuses a
+`shared_sensor` on a pipe meter and refuses making these variables estimated or optional. `meter_in_3` is the twin's simulated inlet (virtual
 `pipe_13`, `settlement_sim` only).
 
 | Variable | Unit | Kind | Produced by | Used by |
@@ -133,11 +156,14 @@ Parameters: `c_p` J/(kg*K) and `rho` kg/L (constant, water: 4186 and 1.0).
 
 ## `ambient`: room temperature (one per site)
 
-Input of every heat-loss model (`UA_loss · (T − T_amb)`).
+Confirmed: exactly **one DS18B20 per node** (per site, not per machine), required on
+every site. It feeds the tank loss term `UA_loss · (T − T_amb)` (hot tank with its
+layer temperatures, cold tank with `T_cold`) and therefore the **RLS estimate of
+`UA_loss`**, which needs `T_amb` at every step.
 
 | Variable | Unit | Kind | Produced by | Used by |
 |---|---|---|---|---|
-| `T_amb` | `degC` | measured | STM32: one temperature sensor in the air next to the node (site3: the ESP32-S3's own sensor or model input) | RLS (UA_loss of both tanks), MPC, KPI, dashboard |
+| `T_amb` | `degC` | measured | STM32: the node's DS18B20 in the air next to the tanks (site3: the ESP32-S3's own sensor or model input) | RLS (UA_loss of both tanks), MPC (loss term), KPI, dashboard |
 
 `ambient_3` has no `twin_of`: the twin's room temperature is its own, it is not
 compared with site1/site2.
@@ -155,7 +181,7 @@ variant: the config check enforces it). Divergence thresholds per unit:
 |---|---|
 | `heater_1.P_el`, `heater_1.T_out` | `P_heater` (+ `duty`, `cutoff_tripped`; the heater has no temperature of its own) |
 | `tank_*.T_bottom` | `T_bot` (hot tank, + `T_mid`); cold tank `T_top`/`T_bottom` → one `T_cold` |
-| `pump_*.flow`, `pump_*.P_el` | `flow_rate`, `P_pump` (+ `duty`) |
+| `pump_*.flow`, `pump_*.P_el` | `flow_rate`, `P_pump` (+ `duty`); `pump_1.flow_rate` shared with `meter_out_1.flow`, `pump_2.flow_rate` optional |
 | `chiller_1.T_hot_in`, `.P_el` | `T_drive`, `P_peltier` (+ `duty`, + `Q_cold` estimated) |
 | `chiller_1.T_cold_out` | removed: the cold side is `tank_cold_1.T_cold` |
 | (none) | `ambient_1/2/3.T_amb` (new machines, type `ambient`) |

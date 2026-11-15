@@ -54,9 +54,10 @@
       "properties": {
         "name": { "$ref": "#/$defs/name" },
         "unit": { "$ref": "#/$defs/unit" },
-        "kind": {
-          "enum": ["measured", "estimated"],
-          "description": "measured = read from a sensor; estimated = computed from other values (see formula), not sensed."
+        "kind": { "$ref": "#/$defs/var_kind" },
+        "optional": {
+          "type": "boolean", "default": false,
+          "description": "May be null or missing in every reading (no sensor yet). Nothing (settlement, alerts, records) may depend on it."
         },
         "range": {
           "type": "array", "prefixItems": [{ "type": "number" }, { "type": "number" }], "items": false, "minItems": 2,
@@ -66,6 +67,11 @@
         "description": { "type": "string" }
       }
     },
+    "var_kind": {
+      "enum": ["measured", "estimated", "status"],
+      "description": "measured = read from a sensor; estimated = computed from other values (see formula), not sensed; status = a digital state bit (unit bool) for logging/alerts, e.g. a GPIO after a hardware interlock. A status never enforces anything."
+    },
+    "var_ref": { "type": "string", "pattern": "^[a-z][a-z0-9_]*\\.[A-Za-z][A-Za-z0-9_]*$", "description": "<machine>.<variable>" },
     "param_spec": {
       "type": "object",
       "required": ["unit"],
@@ -161,6 +167,26 @@
         "name": { "type": "string" },
         "twin_of": { "$ref": "#/$defs/id", "description": "Twin sites only: the measured machine (same type and variant) this one mirrors." },
         "device": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "kid of the ESP32 allowed to sign this machine's telemetry. A kid signs for one site only." },
+        "shared_sensor": {
+          "type": "object",
+          "description": "variable -> <machine>.<variable> of the SAME site and board whose physical sensor it really is. The value is signed once, by that machine; this machine never sends it, and its record copies the source readings and lists them under `shared`. Remove the entry when a separate sensor is fitted.",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": { "$ref": "#/$defs/var_ref" }
+        },
+        "variable_overrides": {
+          "type": "object",
+          "description": "Per-instance changes to a type variable's kind / optional / formula (e.g. one pump without a flowmeter). Name and unit stay the type's.",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false, "minProperties": 1,
+            "properties": {
+              "kind": { "$ref": "#/$defs/var_kind" },
+              "optional": { "type": "boolean" },
+              "formula": { "type": "string" },
+              "note": { "type": "string" }
+            }
+          }
+        },
         "params": { "type": "object", "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/param_value" } }
       }
     },

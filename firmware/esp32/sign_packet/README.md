@@ -79,6 +79,7 @@ Rules the gateway enforces (it **drops** the message otherwise):
 |---|---|
 | Only the variables of the machine's type, names exactly as in `docs/variables.md` (`P_heater`, `T_top`, `flow`, …) | `bad_values` otherwise; records/kWh/settlement are computed per name |
 | Numbers for numeric units, `true`/`false` for `bool` (`cutoff_tripped`), `duty` within 0..1 | `bad_values` otherwise (clamp the duty before formatting) |
+| `pump_1` never sends `flow_rate`: its flowmeter is `meter_out_1.flow` (`shared_sensor`); publish the flow once, in `meter_out_1`. `pump_2.flow_rate` and `P_pump` may be omitted or `null` (no sensor) | `bad_values` if `pump_1` sends `flow_rate` |
 | Only your machines, under your site: `argonauts/<your site>/<machine>/…` | per-kid machine binding (NATS also refuses other topics) |
 | `source` in NVS = your site's source | `source_mismatch` otherwise |
 | `ts` within ±5 min of the laptop clock | start SNTP before publishing; don't publish while `tv_sec < 1700000000` |

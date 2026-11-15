@@ -298,3 +298,94 @@ def test_check_values_names_units_ranges(dep):
     assert check_values(heater, {"cutoff_tripped": 0}) == "cutoff_tripped [bool] must be true/false"
     assert check_values(heater, {"P_heater": True}) == "P_heater [W] must be a number, not a bool"
     assert check_values(heater, {"duty": 1.2}) == "duty=1.2 outside [0, 1] ratio"
+
+
+
+# ----------------------------------------------------------------------------- sensors (Haffouz, decided)
+def test_sensor_decisions_in_the_contract(dep):
+    idx = machine_index(dep)
+    assert idx["pump_1"]["shared"] == {"flow_rate": "meter_out_1.flow"}
+    assert idx["pump_1"]["var_specs"]["flow_rate"]["shared"] == "meter_out_1.flow"
+    f2 = idx["pump_2"]["var_specs"]["flow_rate"]
+    assert (f2["kind"], f2["optional"], f2["formula"]) == ("estimated", True, "flow_max * duty")
+    assert "shared" not in f2 and idx["pump_2"]["shared"] == {}
+    for pump in ("pump_1", "pump_2"):
+        pp = idx[pump]["var_specs"]["P_pump"]
+        assert (pp["kind"], pp["optional"], pp["formula"]) == ("estimated", True, "P_nominal * duty")
+    assert idx["heater_1"]["var_specs"]["cutoff_tripped"]["kind"] == "status"
+    for meter in ("meter_out_1", "meter_in_2", "meter_in_3"):
+        assert all(v["kind"] == "measured" and not v.get("optional") and not v.get("shared")
+                   for v in idx[meter]["var_specs"].values())
+
+
+def test_the_two_pipe_meters_refuse_to_be_shared(dep):
+    """Settlement compares the two ends of pipe_12: never one sensor for both."""
+    machine(dep, "meter_in_2")["shared_sensor"] = {"flow": "meter_out_1.flow"}
+    machine(dep, "meter_out_1")["shared_sensor"] = {"flow": "pump_1.flow_rate"}
+    errs = validate_site(dep)
+    for meter in ("meter_in_2", "meter_out_1"):
+        assert (f"{meter}: a pipe meter cannot use a shared sensor (settlement compares the two ends "
+                "of a pipe: each needs its own physical sensor)") in errs
+
+
+def test_pipe_meter_variables_cannot_become_estimated_or_optional(dep):
+    machine(dep, "meter_in_2")["variable_overrides"] = {"flow": {"optional": True}}
+    dep["machine_types"]["pipe_meter"]["variables"][1]["kind"] = "estimated"
+    dep["machine_types"]["pipe_meter"]["variables"][1]["formula"] = "flow"
+    errs = validate_site(dep)
+    assert "meter_in_2: flow must be a measured, non-optional sensor (settlement depends on it)" in errs
+    assert ("machine type pipe_meter: T_supply must be a measured, non-optional sensor "
+            "(settlement depends on it)") in errs
+
+
+def test_shared_sensor_must_be_one_real_sensor_on_the_same_board(dep):
+    machine(dep, "pump_2")["variable_overrides"] = {}
+    machine(dep, "pump_2")["shared_sensor"] = {"flow_rate": "meter_out_1.flow"}      # other site
+    machine(dep, "tank_hot_1")["shared_sensor"] = {"T_top": "meter_out_1.flow"}      # L/min vs degC
+    machine(dep, "heater_1")["shared_sensor"] = {"P_heater": "pump_1.P_pump"}        # estimated, optional
+    machine(dep, "ambient_1")["shared_sensor"] = {"T_amb": "boiler_9.T_amb"}         # unknown
+    machine(dep, "chiller_1")["shared_sensor"] = {"T_drive": "chiller_1.T_drive"}    # itself
+    errs = validate_site(dep)
+    assert any(e.startswith("pump_2.shared_sensor.flow_rate: meter_out_1 must be on the same site and board")
+               for e in errs)
+    assert "tank_hot_1.shared_sensor.T_top: unit degC but meter_out_1.flow is L/min" in errs
+    assert ("heater_1.shared_sensor.P_heater: pump_1.P_pump must be a real sensor "
+            "(measured, non-optional, not itself shared)") in errs
+    assert "ambient_1.shared_sensor.T_amb: unknown machine 'boiler_9'" in errs
+    assert "chiller_1.shared_sensor.T_drive: points at its own machine" in errs
+
+
+def test_shared_sensor_cannot_chain(dep):
+    machine(dep, "tank_hot_1")["shared_sensor"] = {"T_top": "meter_out_1.T_supply"}
+    machine(dep, "heater_1")["variable_overrides"] = {}
+    dep["machine_types"]["heater"]["variables"].append({"name": "T_body", "unit": "degC", "kind": "measured"})
+    machine(dep, "heater_1")["shared_sensor"] = {"T_body": "tank_hot_1.T_top"}
+    assert ("heater_1.shared_sensor.T_body: tank_hot_1.T_top must be a real sensor "
+            "(measured, non-optional, not itself shared)") in validate_site(dep)
+
+
+def test_overrides_and_kinds(dep):
+    machine(dep, "pump_2")["variable_overrides"]["rpm"] = {"optional": True}
+    machine(dep, "pump_2")["variable_overrides"]["flow_rate"]["formula"] = "flow_max * rpm"
+    dep["machine_types"]["heater"]["variables"][0]["kind"] = "status"   # P_heater [W] is not a state bit
+    errs = validate_site(dep)
+    assert "pump_2.variable_overrides.rpm: not a variable of type pump" in errs
+    assert "pump_2: formula of flow_rate names unknown rpm" in errs
+    assert "machine type heater: P_heater has kind status, which is only for bool state bits" in errs
+
+
+def test_separate_sensors_later_need_only_a_site_json_edit(dep):
+    del machine(dep, "pump_1")["shared_sensor"]
+    del machine(dep, "pump_2")["variable_overrides"]
+    assert validate_site(dep) == []
+    idx = machine_index(dep)
+    assert idx["pump_1"]["shared"] == {} and "shared" not in idx["pump_1"]["var_specs"]["flow_rate"]
+    assert idx["pump_2"]["var_specs"]["flow_rate"]["kind"] == "measured"
+    assert check_values(idx["pump_1"]["var_specs"], {"flow_rate": 1.2}) is None
+
+
+def test_check_values_refuses_a_shared_variable(dep):
+    pump = machine_index(dep)["pump_1"]["var_specs"]
+    assert check_values(pump, {"flow_rate": 1.2}) == \
+        "flow_rate is read from the shared sensor meter_out_1.flow: send it once, there"
+    assert check_values(pump, {"flow_rate": None, "P_pump": None, "duty": 0.6}) is None
