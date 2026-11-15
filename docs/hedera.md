@@ -41,18 +41,24 @@ python security/verify.py --tamper-demo        # tamper a COPY of the DB -> TAMP
 
 Message formats: `contract/README.md`.
 
-## Key registry (3 devices, 2026-11-13)
+## Key registry (3 devices, site.json v3, 2026-11-15)
 
 Each device's public key, site, source and machines, published by the gateway as
-`{"v":1,"type":"config","kind":"key",...}` (format: `contract/README.md` §12). Anyone can
-check that `security/devices.json` still holds these keys:
-`python security/verify.py --keys`.
+`{"v":1,"type":"config","kind":"key",...}` (format: `contract/README.md` §12). The latest
+entry per device counts. Anyone can check that `security/devices.json` and `site.json`
+still match them: `python security/verify.py --keys` → `ALL KEYS REGISTERED`.
 
-| Device | Site | Source | Public key | HCS message |
-|---|---|---|---|---|
-| `esp32-01` | site1 | measured | `uLUegZ9xbANjIjpsT8I4jC9sT6/Mg7OeDPFUqBG28s8=` | [#8](https://hashscan.io/testnet/transaction/1794604364.639162092) · [mirror](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11444106/messages/8) |
-| `esp32-02` | site2 | measured | `ROpV9cAScbU+WisuSjeY8zIXhyDbMLJnaxtbVqH+YBo=` | [#9](https://hashscan.io/testnet/transaction/1794604365.659006104) · [mirror](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11444106/messages/9) |
-| `esp32-03` (twin) | site3 | simulated | `LZ9lmhKOGSU6Hg92Rqa+zRxxjvwvs/+Gn4AHrs6PADc=` | [#10](https://hashscan.io/testnet/transaction/1794604366.678756104) · [mirror](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11444106/messages/10) |
+| Device | Site | Source | Machines | Public key | HCS message |
+|---|---|---|---|---|---|
+| `esp32-01` | site1 | measured | `ambient_1`, `heater_1`, `meter_out_1`, `pump_1`, `tank_hot_1` | `uLUegZ9xbANjIjpsT8I4jC9sT6/Mg7OeDPFUqBG28s8=` | [#13](https://hashscan.io/testnet/transaction/1794762817.425567104) · [mirror](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11444106/messages/13) |
+| `esp32-02` | site2 | measured | `ambient_2`, `chiller_1`, `meter_in_2`, `pump_2`, `tank_cold_1` | `ROpV9cAScbU+WisuSjeY8zIXhyDbMLJnaxtbVqH+YBo=` | [#14](https://hashscan.io/testnet/transaction/1794762855.045306104) · [mirror](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11444106/messages/14) |
+| `esp32-03` (twin) | site3 | simulated | `ambient_3`, `meter_in_3`, `twin_chiller_1`, `twin_heater_1`, `twin_tank_cold_1`, `twin_tank_hot_1` | `LZ9lmhKOGSU6Hg92Rqa+zRxxjvwvs/+Gn4AHrs6PADc=` | [#15](https://hashscan.io/testnet/transaction/1794762892.785539104) · [mirror](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11444106/messages/15) |
+
+The keys are unchanged; the entries were re-published because the machine lists gained
+`ambient_N` (site.json v3). The earlier entries #8–#10 (2026-11-13, v2 machine lists
+without `ambient_N`) stay on the topic as history and are superseded by #13–#15.
+Message #12 (consensus `1794760976.628624146`) anchors the hash of the v3 `site.json`:
+`{"type":"config","kind":"site","sha256":"26be0fa3e50818a9a9459f32f62c7d09ddf8803c0c478cbfa76b1da78ea7ea80"}`.
 
 These are **dev keys** (Makeathon testnet). Real boards get new keys at commissioning
 (`keytool.py gen --rotate`), which the gateway registers again.
