@@ -67,6 +67,12 @@ class SeqStore:
             self._reserve()
         return self.seq
 
+    def close(self) -> None:
+        """Clean shutdown: store the exact last seq, so the next start continues at +1
+        (a crash still skips to the next reserved block: never a reused number)."""
+        self.path.write_text(str(self.seq))
+        self.resv = self.seq
+
 
 def simulate(machine: dict, t: float) -> dict:
     """Plausible values for every variable of the machine's type (by unit), with slow

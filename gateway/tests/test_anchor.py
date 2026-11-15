@@ -45,3 +45,32 @@ def test_anchor_message_fits_one_chunk():
     b = {"site": "site1", "batch_id": "site1:1763028000", "period_start": 1763028000,
          "period_end": 1763028900, "n": 5, "root": "ab" * 32, "prev_root": "cd" * 32}
     assert len(anchor_message(b)) < MAX_MESSAGE
+
+
+def test_failed_submit_rebuilds_the_client(monkeypatch):
+    """A client created while the internet was down never recovers: drop it on failure."""
+    from argogw import anchor as A
+    made = []
+
+    class Broken:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    def fake_make_client(*a):
+        made.append(Broken())
+        return made[-1]
+    monkeypatch.setattr(A, "make_client", fake_make_client)
+    h = A.HederaAnchor("testnet", "0.0.1", "k", "0.0.2")
+    import hiero_sdk_python as sdk
+
+    def boom(self, client):
+        raise ValueError("No certificate available.")
+    monkeypatch.setattr(sdk.TopicMessageSubmitTransaction, "execute", boom)
+    for _ in range(2):
+        try:
+            h.submit(b"{}")
+        except ValueError:
+            pass
+    assert len(made) == 2 and made[0].closed and h._client is None

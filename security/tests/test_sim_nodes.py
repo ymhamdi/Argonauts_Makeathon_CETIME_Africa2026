@@ -124,3 +124,44 @@ def test_run_honours_count_and_stop(monkeypatch):
     sim.ticks = 0
     sim.run(stop, 0)
     assert sim.ticks == 0
+
+
+def test_control_file_changes_the_running_simulation_and_stops_cleanly(tmp_path):
+    """scripts/demo.py drives the running simulator through --control (no restart)."""
+    import json
+    sent = []
+
+    class FakeNode:
+        kid = "esp32-02"
+
+        def publish(self, values, now_ms):
+            sent.append(values["meter_out_1"]["flow"])
+
+        def close(self):
+            pass
+    ctl = tmp_path / "ctl.json"
+    sim = sim_nodes.Simulator.__new__(sim_nodes.Simulator)
+    sim.nodes, sim.interval, sim.count, sim.ticks = [FakeNode()], 0.0, 2, 0
+    sim.overclaim_pct = sim.twin_offset = 0.0
+    sim.rng, sim.control, sim.sites = random.Random(0), ctl, ["site2"]
+    ctl.write_text(json.dumps({"overclaim": 30, "twin_offset": 4}))
+    sim.run()
+    assert (sim.overclaim_pct, sim.twin_offset) == (30.0, 4.0) and min(sent) > 1.4   # 1.2 L/min * 1.3
+    ctl.write_text(json.dumps({"stop": ["site2"]}))
+    sim.ticks = 0
+    sim.run(count=5)
+    assert sim.ticks == 0                                    # stopped before publishing anything
+    ctl.write_text("not json")                               # a half-written file is ignored
+    assert sim.apply_control() is False
+
+
+def test_clean_shutdown_continues_the_sequence(tmp_path):
+    """Graceful stop -> restart continues at seq + 1; a crash skips to the next block."""
+    from fake_device import SeqStore
+    s = SeqStore(tmp_path / "k.seq")
+    assert [s.next() for _ in range(3)] == [1, 2, 3]
+    s.close()
+    s2 = SeqStore(tmp_path / "k.seq")
+    assert s2.next() == 4                                    # continuous after a clean stop
+    s3 = SeqStore(tmp_path / "k.seq")                        # s2 "crashed" without close()
+    assert s3.next() == 4 + SeqStore.BLOCK                   # never reused

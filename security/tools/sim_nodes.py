@@ -5,6 +5,12 @@
     ARGONAUTS_DEV=1 python security/tools/sim_nodes.py --overclaim 30  # site1 over-claims its pipe meter
     ARGONAUTS_DEV=1 python security/tools/sim_nodes.py --twin-offset 4 # twin drifts: divergence alert
     ARGONAUTS_DEV=1 python security/tools/sim_nodes.py --mode local_fallback  # nodes lost the controller
+    ARGONAUTS_DEV=1 python security/tools/sim_nodes.py --nodes site2 --control ctl.json  # runtime control
+
+--control FILE (used by scripts/demo.py) is re-read every tick:
+    {"overclaim": 30, "twin_offset": 4, "stop": ["site2"]}
+overclaim / twin_offset change the running simulation; a node whose site is in "stop"
+shuts down cleanly (its seq counter is saved exactly, so a restart continues at +1).
 
 One shared plant model drives all nodes, so the pipe meters agree (about 5 % pipe loss)
 and the twin follows the real values within its thresholds. Like the firmware, each
@@ -24,6 +30,7 @@ Never run this with real deployment keys (it refuses unless ARGONAUTS_DEV=1).
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import random
 import ssl
@@ -201,6 +208,7 @@ class Node:
     def close(self) -> None:
         self.cli.loop_stop()
         self.cli.disconnect()
+        self.seq.close()
 
 
 class Simulator:
@@ -221,6 +229,23 @@ class Simulator:
         self.twin_offset = args.twin_offset
         self.rng = random.Random(args.seed)
         self.ticks = 0
+        self.control = Path(args.control) if getattr(args, "control", None) else None
+        self.sites = sorted(wanted)
+
+    def apply_control(self) -> bool:
+        """Re-read --control; returns True if every simulated site was told to stop."""
+        control = getattr(self, "control", None)
+        if control is None:
+            return False
+        try:
+            ctl = json.loads(control.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        self.overclaim_pct = float(ctl.get("overclaim", self.overclaim_pct) or 0)
+        self.twin_offset = float(ctl.get("twin_offset", self.twin_offset) or 0)
+        stop = set(ctl.get("stop") or ())
+        sites = getattr(self, "sites", [])
+        return bool(sites) and set(sites) <= stop
 
     def run(self, stop: threading.Event | None = None, count: int | None = None) -> None:
         """Publish every `interval` s until `stop` is set or `count` ticks (0 = forever;
@@ -229,6 +254,9 @@ class Simulator:
         count = self.count if count is None else count
         try:
             while not stop.is_set() and (count == 0 or self.ticks < count):
+                if self.apply_control():
+                    print(f"stop requested for {', '.join(self.sites)}: clean shutdown", flush=True)
+                    break
                 now = time.time()
                 vals = plant_values(now, self.rng, self.overclaim_pct, self.twin_offset,
                                     getattr(self, "index", None))
@@ -258,6 +286,7 @@ def parser(env: dict) -> argparse.ArgumentParser:
     ap.add_argument("--mode", choices=CONTROL_MODES, default="remote",
                     help="STM32 control mode the real nodes report in their heartbeats (default remote)")
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--control", help="JSON file re-read every tick (overclaim, twin_offset, stop)")
     ap.add_argument("--host", default=env.get("NATS_MQTT_HOST", "localhost"))
     ap.add_argument("--port", type=int, default=int(env.get("NATS_MQTT_PORT", "8883")))
     ap.add_argument("--ca", default=env.get("NATS_CA", "infra/nats/certs/ca.pem"))

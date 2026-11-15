@@ -72,15 +72,29 @@ class HederaAnchor:
             self._client = make_client(*self._cfg)
         return self._client
 
+    def _drop_client(self) -> None:
+        c, self._client = self._client, None
+        try:
+            if c is not None and hasattr(c, "close"):
+                c.close()
+        except Exception:  # noqa: BLE001
+            pass
+
     def submit(self, message: bytes) -> AnchorResult:
         from hiero_sdk_python import ResponseCode, TopicId, TopicMessageSubmitTransaction
 
         if len(message) > MAX_MESSAGE:
             raise ValueError(f"anchor message too large ({len(message)} B)")
-        receipt = (TopicMessageSubmitTransaction()
-                   .set_topic_id(TopicId.from_string(self.topic_id))
-                   .set_message(message)
-                   .execute(self._get_client()))
+        try:
+            receipt = (TopicMessageSubmitTransaction()
+                       .set_topic_id(TopicId.from_string(self.topic_id))
+                       .set_message(message)
+                       .execute(self._get_client()))
+        except Exception:
+            # a client built while the network was down has no node address book or TLS
+            # certificates and never recovers: rebuild it on the next attempt
+            self._drop_client()
+            raise
         if receipt.status != ResponseCode.SUCCESS:
             raise RuntimeError(f"HCS submit failed: {ResponseCode(receipt.status).name}")
         res = AnchorResult(self.topic_id, int(receipt.topic_sequence_number), str(receipt.transaction_id))
