@@ -33,16 +33,24 @@ TS = 1763028000123
 # python_make_body: Python's make_body() writes the same body text. When False the
 # values use C-style formatting Python would not produce (54.20, 3.015e2): the point
 # is that the SAME body bytes still give the SAME signature.
+# Variable names and units: docs/variables.md (contract/site.example.json machine_types).
 CASES = [
-    ("telemetry_heater", "esp32-01", "heater_1", 1, TS, "measured", '{"T_out":54.2,"P_el":301.5}', True),
+    ("telemetry_heater_bool", "esp32-01", "heater_1", 1, TS, "measured",
+     '{"P_heater":301.5,"duty":0.85,"cutoff_tripped":false}', True),
     ("pipe_outlet_meter", "esp32-01", "meter_out_1", 2, TS + 5000, "measured",
      '{"flow":1.2,"T_supply":54.7,"T_return":44.5}', True),
     ("pipe_inlet_meter_big_seq", "esp32-02", "meter_in_2", 4294967297, TS + 10000, "measured",
      '{"flow":1.2,"T_supply":54.2,"T_return":44.5}', True),
     ("heartbeat", "esp32-02", "chiller_1", 7, TS, "measured", "{}", True),
-    ("negative_and_null", "esp32-02", "tank_cold_1", 8, TS, "measured", '{"T_top":-1.5,"T_bottom":null}', True),
-    ("twin_simulated", "esp32-03", "twin_heater_1", 3, TS, "simulated", '{"T_out":55.1,"P_el":290.0}', True),
-    ("c_float_formatting", "esp32-01", "heater_1", 9, TS, "measured", '{"T_out":54.20,"P_el":3.015e2}', False),
+    ("chiller_negative_and_null", "esp32-02", "chiller_1", 8, TS, "measured",
+     '{"T_drive":-1.5,"P_peltier":null,"duty":0.0,"Q_cold":null}', True),
+    ("hot_tank_three_layers", "esp32-01", "tank_hot_1", 10, TS, "measured",
+     '{"T_top":54.1,"T_mid":51.0,"T_bot":47.9}', True),
+    ("ambient", "esp32-02", "ambient_2", 11, TS, "measured", '{"T_amb":23.4}', True),
+    ("twin_simulated", "esp32-03", "twin_tank_hot_1", 3, TS, "simulated",
+     '{"T_top":55.1,"T_mid":52.3,"T_bot":48.0}', True),
+    ("c_float_formatting", "esp32-01", "heater_1", 9, TS, "measured",
+     '{"P_heater":3.015e2,"duty":8.50e-1,"cutoff_tripped":true}', False),
 ]
 
 

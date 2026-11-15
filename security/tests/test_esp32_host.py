@@ -38,7 +38,8 @@ def test_c_envelopes_verify_and_seq_survives_reboot(tmp_path):
     assert second[0].seq > first[-1].seq
     assert all(v.kid == "esp32-07" and v.machine == "heater_1" for v in first + second)
     # exotic float formatting and an escaped key survive the round trip
-    assert first[0].values == {"T_out": 54.2, "P_el": 301.5}
+    assert first[0].values == {"P_heater": 301.5, "duty": 0.85, "cutoff_tripped": False}
+    assert first[-1].values["cutoff_tripped"] is True
     assert first[-1].values['we"ird\\'] == 0.001
     assert first[0].ts == 1763028000123
     assert all(v.source == "measured" for v in first + second)

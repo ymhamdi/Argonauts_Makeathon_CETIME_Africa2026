@@ -17,8 +17,9 @@ int main(int argc, char **argv)
     int count = atoi(argv[2]);
     static char out[ARGONAUTS_ENVELOPE_MAX];
     for (int i = 0; i < count; i++) {
-        const char *values = (i == count - 1) ? "{\"T_out\":54.2,\"P_el\":301.5,\"we\\\"ird\\\\\":1e-3}"
-                                              : "{\"T_out\":54.20,\"P_el\":3.015e2}";
+        const char *values = (i == count - 1)
+            ? "{\"P_heater\":301.5,\"duty\":0.85,\"cutoff_tripped\":true,\"we\\\"ird\\\\\":1e-3}"
+            : "{\"P_heater\":3.015e2,\"duty\":8.50e-1,\"cutoff_tripped\":false}";
         uint64_t seq = 0;
         esp_err_t err = sign_packet(argv[1], 1763028000123LL + i * 5000, values, out, sizeof(out), &seq);
         if (err != ESP_OK) {

@@ -17,9 +17,13 @@ Owner of this folder's content: trust layer (Mayssam). Integration into the firm
 
 | Board | Site | `source` (in NVS) | Machines it may sign (MQTT topic `argonauts/<site>/<machine>/telemetry`) |
 |---|---|---|---|
-| `esp32-01` | `site1` | `measured` | `heater_1`, `tank_hot_1`, `pump_1`, `meter_out_1` (pipe outlet meter) |
-| `esp32-02` | `site2` | `measured` | `chiller_1`, `tank_cold_1`, `pump_2`, `meter_in_2` (pipe inlet meter) |
-| `esp32-03` (ESP32-S3 twin) | `site3` | `simulated` | `twin_heater_1`, `twin_tank_hot_1`, `twin_chiller_1`, `twin_tank_cold_1`, `meter_in_3` |
+| `esp32-01` | `site1` | `measured` | `heater_1`, `tank_hot_1`, `pump_1`, `meter_out_1` (pipe outlet meter), `ambient_1` |
+| `esp32-02` | `site2` | `measured` | `chiller_1`, `tank_cold_1`, `pump_2`, `meter_in_2` (pipe inlet meter), `ambient_2` |
+| `esp32-03` (ESP32-S3 twin) | `site3` | `simulated` | `twin_heater_1`, `twin_tank_hot_1`, `twin_chiller_1`, `twin_tank_cold_1`, `meter_in_3`, `ambient_3` |
+
+**Which variables each machine sends, with units: [`docs/variables.md`](../../../docs/variables.md)**
+(generated from the `machine_types` in `contract/site.example.json`). Proposed STM32 → ESP32
+UART frame carrying them: [`docs/uart.md`](../../../docs/uart.md) (to confirm with you).
 
 Pipe meters send `{"flow": <L/min>, "T_supply": <degC>, "T_return": <degC>}`: the
 laptop computes the heat in the pipe from them (Q = ṁ·c_p·ΔT) and settles site1 ↔ site2.
@@ -46,10 +50,11 @@ void app_main(void) {
 }
 
 // every 5 s (B2), per machine this board handles
-static void publish_heater(esp_mqtt_client_handle_t mqtt, float t_out, float p_el) {
+static void publish_heater(esp_mqtt_client_handle_t mqtt, float p_heater, float duty, bool cutoff) {
     static char env[ARGONAUTS_ENVELOPE_MAX];
     char values[96];
-    snprintf(values, sizeof values, "{\"T_out\":%.2f,\"P_el\":%.1f}", t_out, p_el);
+    snprintf(values, sizeof values, "{\"P_heater\":%.1f,\"duty\":%.3f,\"cutoff_tripped\":%s}",
+             p_heater, duty, cutoff ? "true" : "false");
 
     struct timeval tv; gettimeofday(&tv, NULL);
     int64_t ts_ms = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
@@ -72,14 +77,16 @@ Rules the gateway enforces (it **drops** the message otherwise):
 
 | Rule | Why |
 |---|---|
-| Variable names exactly as in `contract/site.example.json` (`T_out`, `P_el`, `flow`, …) | records/kWh/settlement are computed per name |
+| Only the variables of the machine's type, names exactly as in `docs/variables.md` (`P_heater`, `T_top`, `flow`, …) | `bad_values` otherwise; records/kWh/settlement are computed per name |
+| Numbers for numeric units, `true`/`false` for `bool` (`cutoff_tripped`), `duty` within 0..1 | `bad_values` otherwise (clamp the duty before formatting) |
 | Only your machines, under your site: `argonauts/<your site>/<machine>/…` | per-kid machine binding (NATS also refuses other topics) |
 | `source` in NVS = your site's source | `source_mismatch` otherwise |
 | `ts` within ±5 min of the laptop clock | start SNTP before publishing; don't publish while `tv_sec < 1700000000` |
 | Never re-send an old envelope | the gateway remembers the last seq per kid; duplicates are rejected as `replay` |
-| Numbers only (or `null`) in `values` | no NaN/inf: format a missing sensor as `null` |
+| No NaN/inf: a missing sensor is `null` | `malformed` otherwise |
 
-Float formatting doesn't matter (`54.2`, `54.20`, `5.42e1` all fine): the signature
+You may send a subset of the variables (e.g. a sensor not wired yet). Float
+formatting doesn't matter (`54.2`, `54.20`, `5.42e1` all fine): the signature
 covers the exact bytes you sent, and the gateway never re-formats them.
 
 `sign_packet()` is thread-safe. If it ever returns an error, skip that sample — never
@@ -131,20 +138,22 @@ rebuild every one of them byte for byte:
 
 ```sh
 sh firmware/esp32/sign_packet/host_test/build.sh   # host_sign + host_vectors
-firmware/esp32/sign_packet/host_test/host_vectors  # PASS x7, "7/7 vectors match the Python reference"
+firmware/esp32/sign_packet/host_test/host_vectors  # PASS x9, "9/9 vectors match the Python reference"
 ```
 
-Vectors cover telemetry, a pipe meter, a sequence number above 2³², a heartbeat,
-negative/null values, the twin (`simulated`) and C-style float formatting
-(`54.20`, `3.015e2`: Python would write the body differently, but the **same body bytes
-give the same signature**). `security/tests/test_sign_vectors.py` checks the Python side
+Vectors cover the heater with a `bool` (`cutoff_tripped`), both pipe meters, a sequence
+number above 2³², a heartbeat, negative/null values on the chiller, the 3-layer hot tank,
+an ambient sensor, the twin (`simulated`) and C-style float formatting (`3.015e2`,
+`8.50e-1`: Python would write the body differently, but the **same body bytes give the
+same signature**). Every vector is also a reading the gateway accepts (variable names,
+units and kid binding of `contract/site.example.json`). `security/tests/test_sign_vectors.py` checks the Python side
 and, with `ARGO_HOST_VECTORS=…/host_vectors`, the C side.
 
 ## 8. Tested how? What's left for you
 
 `host_test/` builds this exact `.c` on a PC (zig cc + libsodium 1.0.20, `-Wall -Wextra
 -Werror`). The Python verifier accepts every envelope, including after a simulated
-reboot, and all 7 vectors match. It has **not** been compiled with the ESP-IDF toolchain
+reboot, and all 9 vectors match. It has **not** been compiled with the ESP-IDF toolchain
 yet: please run `idf.py build` on a real project and report any errors. Optional
 on-target check: call `argonauts_build_envelope()` with vector 1's test seed and compare
 the output with `vectors.json` (proves the ESP32 build signs exactly like the PC one).

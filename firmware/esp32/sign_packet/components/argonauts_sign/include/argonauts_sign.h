@@ -42,7 +42,7 @@ esp_err_t argonauts_sign_init(void);
 /* Build and sign one envelope.
  *   machine      machine id from site.json, e.g. "heater_1" ([a-z0-9_] only)
  *   ts_ms        Unix time in milliseconds (SNTP-synced)
- *   values_json  a JSON object, e.g. "{\"T_out\":54.2,\"P_el\":301.5}"; "{}" for heartbeats.
+ *   values_json  a JSON object, e.g. "{\"P_heater\":301.5,\"duty\":0.85,\"cutoff_tripped\":false}"; "{}" for heartbeats.
  *                Formatted however you like: the signature covers the exact bytes.
  *   out/out_len  output buffer (use ARGONAUTS_ENVELOPE_MAX)
  *   seq_out      optional, receives the sequence number used
