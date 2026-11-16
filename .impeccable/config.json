@@ -1,0 +1,53 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          ".impeccable/mocks/decision/assigned.html"
+        ],
+        "createdAt": "2026-11-16T14:55:14.267Z",
+        "reason": "Claude: decision-round skeleton sketch in gitignored .impeccable/mocks runtime dir; never shipped"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          ".impeccable/mocks/decision/model-pick.html"
+        ],
+        "createdAt": "2026-11-16T14:55:14.623Z",
+        "reason": "Claude: decision-round skeleton sketch in gitignored .impeccable/mocks runtime dir; never shipped"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          ".impeccable/mocks/decision/assigned-2.html"
+        ],
+        "createdAt": "2026-11-16T14:55:15.064Z",
+        "reason": "Claude: decision-round skeleton sketch in gitignored .impeccable/mocks runtime dir; never shipped"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          ".impeccable/mocks/decision/pick-2.html"
+        ],
+        "createdAt": "2026-11-16T14:55:15.256Z",
+        "reason": "Claude: decision-round skeleton sketch in gitignored .impeccable/mocks runtime dir; never shipped"
+      },
+      {
+        "rule": "tight-leading",
+        "value": "*",
+        "files": [
+          ".impeccable/mocks/decision/challenger-metro-tiles.html"
+        ],
+        "createdAt": "2026-11-16T14:55:15.448Z",
+        "reason": "Claude: decision-round skeleton sketch in gitignored .impeccable/mocks runtime dir; never shipped; single-line nowrap display headline"
+      }
+    ]
+  }
+}
