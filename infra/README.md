@@ -33,11 +33,15 @@ refuses to generate permissions from an invalid site file.
 | `esp32-01` | MQTT only | `argonauts.site1.{heater_1,tank_hot_1,pump_1,meter_out_1}.{telemetry,heartbeat}` | `argonauts.site1.{…same machines…}.setpoint` |
 | `esp32-02` | MQTT only | `argonauts.site2.{chiller_1,tank_cold_1,pump_2,meter_in_2}.{telemetry,heartbeat}` | `argonauts.site2.{…}.setpoint` |
 | `esp32-03` (twin) | MQTT only | `argonauts.site3.{twin_*,meter_in_3}.{telemetry,heartbeat}` | `argonauts.site3.{…}.setpoint` |
-| `gateway` | NATS | per site: `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (site1/2) / `settlement_sim` (site3) | per site: `*.telemetry`, `*.heartbeat` |
+| `gateway` | NATS | per site: `*.verified` (only the gateway), `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (site1/2) / `settlement_sim` (site3) | per site: `*.telemetry`, `*.heartbeat` |
 | `controller` (setpoint keeper) | NATS | per site: `*.setpoint` (+ replies) | per site: `*.setpoint_request` |
-| `aas` (Ons's AAS / OPC UA adapter) | NATS | **nothing** | per site: `*.telemetry`, `*.record`, `proof.status`, settlements |
-| `planner` (Haffouz's MPC) | NATS | only `setpoint_request` of the 4 real actuators | per site: telemetry, heartbeat, record, status, setpoint, proof, settlements, alert; `_INBOX.>` |
-| `dashboard` | NATS, WebSocket | **deny `>`** | `argonauts.>` |
+| `aas` (Ons's AAS / OPC UA adapter) | NATS | **nothing** | per site: `*.verified`, `*.record`, `proof.status`, settlements |
+| `planner` (Haffouz's MPC) | NATS | only `setpoint_request` of the 4 real actuators | per site: verified, heartbeat, record, status, setpoint, proof, settlements, alert; `_INBOX.>` |
+| `dashboard` | NATS, WebSocket | **deny `>`** | `argonauts.>`, **deny** `argonauts.*.*.telemetry` (raw packets: it reads `*.verified`) |
+| `devwatch` (watch_devices.py, demo checks) | NATS | **deny `>`** | per site: raw `*.telemetry`, `*.heartbeat`, `*.verified`, `*.status`, `security.reject` |
+
+Raw `*.telemetry` is read only by the gateway and `devwatch`; everyone else reads
+`*.verified`, which only the gateway can publish.
 
 Every device list is explicit (no wildcards): a device can only publish its own
 machines of its own site, so the twin board cannot publish as a real node.

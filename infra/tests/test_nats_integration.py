@@ -220,30 +220,46 @@ def test_planner_may_only_request_and_the_keeper_feeds_the_board(server, env):
     assert msgs and all(m["value"] == 0.7 and m["plan_id"] == "it" for m in msgs)   # never the planner's 1.0
 
 
-def test_aas_adapter_reads_but_cannot_publish(server, env):
-    """aas: may read signed telemetry, cannot publish anything (not a setpoint, not a
-    request, not even on the subjects it may read)."""
+def test_verified_feed_permissions(server, env):
+    """Raw *.telemetry: gateway and devwatch only. aas and dashboard read *.verified, which
+    only the gateway may publish; nobody else (aas, dashboard, planner, a board) can."""
+    VERIFIED = "argonauts.site1.heater_1.verified"
+
     async def run():
-        errors = []
-        planner = await nconnect(env, "planner")             # sees setpoints / requests
-        seen, _ = await collect(planner, "argonauts.site1.*.setpoint")
+        aas_err, dash_err, pl_err = [], [], []
+        dev = await nconnect(env, "devwatch")
+        dev_raw, _ = await collect(dev, "argonauts.site1.*.telemetry")
+        aas = await nconnect(env, "aas", aas_err)
+        aas_raw, _ = await collect(aas, "argonauts.site1.*.telemetry")       # denied
+        aas_ver, _ = await collect(aas, "argonauts.site1.*.verified")
+        dash = await nconnect(env, "dashboard", dash_err)
+        dash_all, _ = await collect(dash, "argonauts.>")                     # raw telemetry filtered out
+        pl = await nconnect(env, "planner", pl_err)
+        pl_ver, _ = await collect(pl, "argonauts.site1.*.verified")
         gw = await nconnect(env, "gateway")
-        tele, _ = await collect(gw, "argonauts.site1.*.telemetry")
-        aas = await nconnect(env, "aas", errors)
-        got, _ = await collect(aas, "argonauts.site1.*.telemetry")
-        for subj in ("argonauts.site1.heater_1.setpoint", "argonauts.site1.heater_1.telemetry",
-                     "argonauts.site1.heater_1.record", "argonauts.site1.proof.status"):
-            await aas.publish(subj, b"from-aas")
-        await aas.flush()
-        c, rc = mqtt_client(env, "esp32-01")                 # genuine telemetry still reaches it
+        await asyncio.sleep(0.3)
+        c, rc = mqtt_client(env, "esp32-01")
         assert rc == 0
-        c.publish("argonauts/site1/heater_1/telemetry", b"real", qos=1).wait_for_publish(5)
+        c.publish("argonauts/site1/heater_1/telemetry", b"raw", qos=1).wait_for_publish(5)
+        c.publish("argonauts/site1/heater_1/verified", b"board-forged", qos=0)   # not in its pub list
+        await gw.publish(VERIFIED, b"from-gateway")
+        for nc in (aas, dash, pl):
+            await nc.publish(VERIFIED, b"forged")
+            await nc.flush(timeout=5)
+        await gw.flush()
         await asyncio.sleep(1.5)
         c.loop_stop(); c.disconnect()
-        for nc in (aas, gw, planner):
-            await nc.close()
-        return seen, tele, got, errors
-    seen, tele, got, errors = asyncio.run(run())
-    assert seen == [] and [m.data for m in tele] == [b"real"]
-    assert [m.data for m in got] == [b"real"]
-    assert sum("permissions violation" in str(e).lower() for e in errors) >= 1
+        for nc in (dev, aas, dash, pl, gw):
+            try:     # nats-py can take its 30 s timeout to close a client that hit a permissions violation
+                await asyncio.wait_for(nc.close(), 3)
+            except asyncio.TimeoutError:
+                pass
+        return dev_raw, aas_raw, aas_ver, dash_all, pl_ver, aas_err, dash_err, pl_err
+    dev_raw, aas_raw, aas_ver, dash_all, pl_ver, aas_err, dash_err, pl_err = asyncio.run(run())
+    assert [m.data for m in dev_raw] == [b"raw"]                              # bring-up tools still see it
+    assert aas_raw == [] and any('subscription to "argonauts.site1.*.telemetry"' in str(e) for e in aas_err)
+    assert not [m for m in dash_all if m.subject.endswith(".telemetry")]      # dashboard: argonauts.> minus raw
+    for got in (aas_ver, pl_ver, [m for m in dash_all if m.subject == VERIFIED]):
+        assert [m.data for m in got] == [b"from-gateway"]                      # only the gateway's
+    for errs in (aas_err, dash_err, pl_err):
+        assert any("permissions violation" in str(e).lower() for e in errs)

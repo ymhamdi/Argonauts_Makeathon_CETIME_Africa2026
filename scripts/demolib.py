@@ -274,11 +274,15 @@ def tls_port_ok(host: str, port: int, timeout: float = 5.0) -> bool:
 
 
 class Observer:
-    """Read-only NATS subscriber (the `dashboard` user): records every message so a
-    demo step can wait for what the dashboard would show."""
+    """Read-only NATS subscriber (by default the `dashboard` user): records every message
+    so a demo step can wait for what the dashboard would show."""
 
-    def __init__(self, subjects: tuple[str, ...] = ("argonauts.>",), connect_timeout: float = 10.0):
+    def __init__(self, subjects: tuple[str, ...] = ("argonauts.>",), connect_timeout: float = 10.0,
+                 user: str = "dashboard"):
+        """user: `dashboard` (sees everything except raw *.telemetry) or `devwatch`
+        (raw packets: bring-up tools only)."""
         self.subjects = subjects
+        self.user = user
         self.msgs: list[tuple[float, str, Any]] = []
         self.cv = threading.Condition()
         self.error: str | None = None
@@ -305,7 +309,7 @@ class Observer:
                 self.cv.notify_all()
         try:
             nc = await nats.connect(servers=[ENV.get("NATS_URL", "tls://localhost:4222")], tls=tls_context(),
-                                    user="dashboard", password=ENV.get("NATS_PASS_DASHBOARD", ""),
+                                    user=self.user, password=ENV.get(f"NATS_PASS_{self.user.upper()}", ""),
                                     name="argonauts-demo", connect_timeout=5, max_reconnect_attempts=-1,
                                     allow_reconnect=True)
             for s in self.subjects:
@@ -345,7 +349,7 @@ class Observer:
 
 
 def body(env: Any) -> dict | None:
-    """Parsed body of a signed envelope (not verified: watch_devices verifies)."""
+    """Parsed body of a signed envelope or of a *.verified message (same `body` string)."""
     try:
         return json.loads(env["body"])
     except (TypeError, KeyError, ValueError):

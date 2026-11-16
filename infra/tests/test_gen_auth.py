@@ -14,7 +14,8 @@ SITE3 = ("ambient_3", "meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tan
 
 def test_least_privilege_per_device():
     p = gen_auth.permissions(load_site(CONTRACT_DIR / "site.example.json"))
-    assert set(p) == {"gateway", "controller", "planner", "aas", "dashboard", "esp32-01", "esp32-02", "esp32-03"}
+    assert set(p) == {"gateway", "controller", "planner", "aas", "dashboard", "devwatch",
+                      "esp32-01", "esp32-02", "esp32-03"}
     e1, e3 = p["esp32-01"], p["esp32-03"]
     assert e1["types"] == e3["types"] == ["MQTT"]
     assert sorted(e1["pub"]) == sorted(f"argonauts.site1.{m}.{k}" for m in SITE1 for k in ("telemetry", "heartbeat"))
@@ -48,7 +49,7 @@ def test_keeper_and_planner():
     assert pl["pub"] == ["argonauts.site1.heater_1.setpoint_request", "argonauts.site1.pump_1.setpoint_request",
                          "argonauts.site2.chiller_1.setpoint_request", "argonauts.site2.pump_2.setpoint_request"]
     assert not any(s.endswith(".setpoint") for s in pl["pub"])
-    assert "argonauts.site1.*.setpoint" in pl["sub"] and "argonauts.site1.*.telemetry" in pl["sub"]
+    assert "argonauts.site1.*.setpoint" in pl["sub"] and "argonauts.site1.*.verified" in pl["sub"]
     assert "_INBOX.>" in pl["sub"]                     # replies to nats request()
     for user, perms in p.items():                      # nobody else may ask
         if user != "planner":
@@ -65,12 +66,12 @@ def test_end_to_end_writes_hashes_not_passwords(tmp_path, capsys):
     values = parse_env(env.read_text())
     assert values["NATS_PASS_GATEWAY"] == "keepme-123"
     pw = [values[k] for k in values if k.startswith("NATS_PASS_")]
-    assert len(pw) == 8 and all(pw)
+    assert len(pw) == 9 and all(pw)
     conf = out.read_text()
     printed = capsys.readouterr().out
     for secret in pw:
         assert secret not in conf and secret not in printed
-    assert conf.count("$2b$") == 8
+    assert conf.count("$2b$") == 9
     assert 'publish: { deny: [">"] }' in conf  # dashboard
 
 
@@ -83,14 +84,32 @@ def test_refuses_invalid_site(tmp_path):
 
 
 def test_aas_adapter_is_read_only():
-    """Ons's AAS / OPC UA adapter: signed telemetry, records, proof.status and settlements,
+    """Ons's AAS / OPC UA adapter: verified telemetry, records, proof.status and settlements,
     nothing else, and no publish at all."""
     p = gen_auth.permissions(load_site(CONTRACT_DIR / "site.example.json"))["aas"]
     assert p["types"] == ["STANDARD"] and p["pub"] == []
     settle = {"site1": "settlement", "site2": "settlement", "site3": "settlement_sim"}
     assert sorted(p["sub"]) == sorted(f"argonauts.{s}.{x}" for s in settle
-                                      for x in ("*.telemetry", "*.record", "proof.status", settle[s]))
+                                      for x in ("*.verified", "*.record", "proof.status", settle[s]))
     assert not any(x.endswith((".setpoint", ".setpoint_request", ".heartbeat", ".alert", ".status"))
                    and not x.endswith("proof.status") for x in p["sub"])
     conf = gen_auth.render({"aas": p}, {"aas": "$2b$11$x"})
     assert 'publish: { deny: [">"] }' in conf
+
+
+def test_only_the_gateway_publishes_verified_and_raw_telemetry_is_for_gateway_and_devwatch():
+    p = gen_auth.permissions(load_site(CONTRACT_DIR / "site.example.json"))
+    for user, perms in p.items():
+        pub_verified = [x for x in perms["pub"] if x.endswith(".verified")]
+        assert bool(pub_verified) == (user == "gateway"), user
+        raw = [x for x in perms["sub"] if x.endswith(".telemetry")]
+        assert bool(raw) == (user in ("gateway", "devwatch")), user
+    gw_verified = sorted(x for x in p["gateway"]["pub"] if x.endswith(".verified"))
+    assert gw_verified == [f"argonauts.site{i}.*.verified" for i in (1, 2, 3)]
+    for user in ("aas", "planner"):
+        assert {f"argonauts.site{i}.*.verified" for i in (1, 2, 3)} <= set(p[user]["sub"]), user
+    d = p["dashboard"]
+    assert d["sub"] == ["argonauts.>"] and d["sub_deny"] == ["argonauts.*.*.telemetry"] and d["pub"] == []
+    assert p["devwatch"]["pub"] == [] and p["devwatch"]["types"] == ["STANDARD"]
+    conf = gen_auth.render(p, {u: "$2b$11$x" for u in p})
+    assert 'subscribe: { allow: ["argonauts.>"], deny: ["argonauts.*.*.telemetry"] }' in conf

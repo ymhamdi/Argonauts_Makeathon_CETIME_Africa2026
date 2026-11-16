@@ -10,7 +10,8 @@ Ed25519 signature OK/FAIL against security/devices.json, last sequence number, g
 (lost packets) and replays/reordering, and the clock skew of the signed `ts` against
 this laptop: |skew| > 2 s means SNTP is not synced (> 5 min and the gateway rejects
 everything as clock_skew). Also shows what the gateway rejected for that device.
-Subscribes as the read-only `dashboard` NATS user: it never interferes with the gateway.
+Subscribes as the read-only `devwatch` NATS user (the only reader of raw *.telemetry
+besides the gateway): it never interferes with the gateway.
 """
 from __future__ import annotations
 
@@ -122,7 +123,8 @@ def main(argv=None) -> int:
     dep = load_site(L.ROOT / L.ENV.get("SITE_JSON", "contract/site.example.json"))
     ring = Keyring.from_devices_json(L.ROOT / L.ENV.get("DEVICES_JSON", "security/devices.json"))
     devs = {kid: Device(kid, ms) for kid, ms in sorted(device_machines(dep).items()) if not a.kid or kid == a.kid}
-    obs = L.Observer(("argonauts.*.*.telemetry", "argonauts.*.*.heartbeat", "argonauts.*.security.reject"))
+    obs = L.Observer(tuple(f"argonauts.{s}.{x}" for s in [site["id"] for site in dep["sites"]] for x in
+                           ("*.telemetry", "*.heartbeat", "security.reject")), user="devwatch")
     done, start = 0, time.time()
     try:
         while True:

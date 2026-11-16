@@ -83,7 +83,10 @@ def test_device_to_gateway_to_dashboard(server, tmp_path):
 
     seen = asyncio.run(run())
     subs = {s for s, _ in seen}
-    assert "argonauts.site1.heater_1.telemetry" in subs                     # dashboard reads raw
+    assert "argonauts.site1.heater_1.verified" in subs                      # dashboard reads verified
+    assert "argonauts.site1.heater_1.telemetry" not in subs                 # ... never raw packets
+    seqs = [d["seq"] for s, d in seen if s == "argonauts.site1.heater_1.verified"]
+    assert len(seqs) == len(set(seqs)) == 4                                 # the replays are not there
     assert "argonauts.site1.heater_1.record" in subs
     assert any(d.get("online") for s, d in seen if s == "argonauts.site1.heater_1.status")
     assert any(d["reason"] == "replay" for s, d in seen if s == "argonauts.site1.security.reject")
@@ -169,3 +172,71 @@ def test_overclaim_demo_script(server, tmp_path, monkeypatch, capsys):
     assert "DEMO PASSED" in out
     assert gw.store.db.execute("SELECT COUNT(*) FROM settlements WHERE pipe='pipe_12' AND status='mismatch' "
                                "AND state='flagged'").fetchone()[0] >= 1
+
+
+def test_verified_feed_live_attacks_and_latency(server, tmp_path):
+    """Real NATS + gateway: a board sends genuine packets plus every attack fake_device
+    knows. *.verified carries exactly the genuine ones (each re-verifies against
+    devices.json), and the republish adds little latency (raw seen by devwatch ->
+    verified seen by the dashboard, same clock)."""
+    import statistics
+
+    import nats
+    import fake_device
+    from argosec.envelope import verify_envelope
+    from argosec.keys import Keyring
+
+    env, gw = _gateway(tmp_path, period="60")
+    ring = Keyring.from_devices_json(ROOT / env.get("DEVICES_JSON", "security/devices.json"))
+
+    async def run():
+        stop = asyncio.Event()
+        gw_task = asyncio.create_task(gw.run(stop))
+        ctx = ssl.create_default_context(cafile=str(ROOT / env["NATS_CA"]))
+        raw, ver, rej = {}, [], []
+        dev = await nats.connect("tls://localhost:4222", tls=ctx, user="devwatch", password=env["NATS_PASS_DEVWATCH"])
+        dash = await nats.connect("tls://localhost:4222", tls=ctx, user="dashboard",
+                                  password=env["NATS_PASS_DASHBOARD"])
+
+        async def on_raw(m):
+            try:
+                b = json.loads(json.loads(m.data)["body"])
+                raw.setdefault((b["device"], b["seq"]), time.perf_counter())
+            except (ValueError, KeyError, TypeError):
+                pass
+
+        async def on_dash(m):
+            if m.subject.endswith(".verified"):
+                ver.append((time.perf_counter(), m.subject, json.loads(m.data)))
+            elif m.subject.endswith("security.reject"):
+                rej.append(json.loads(m.data)["reason"])
+        for site in ("site1", "site2"):
+            await dev.subscribe(f"argonauts.{site}.*.telemetry", cb=on_raw)
+        await dash.subscribe("argonauts.>", cb=on_dash)
+        await asyncio.sleep(1)
+        for attack in ("badsig", "replay", "wrongkey", "lie-source", "foreign", None):
+            argv = ["--kid", "esp32-01", "--interval", "0.2", "--count", "5"] + (
+                ["--machines", "heater_1", "--attack", attack] if attack else [])   # one machine: replay = same subject
+            assert await asyncio.to_thread(fake_device.main, argv) == 0
+        await asyncio.sleep(2)
+        stop.set()
+        await gw_task
+        await dev.close()
+        await dash.close()
+        return raw, ver, rej
+
+    raw, ver, rej = asyncio.run(run())
+    stored = gw.store.db.execute("SELECT kid, seq FROM readings").fetchall()
+    assert ver and len(ver) == len(stored)                                   # exactly what the gateway accepted
+    assert {(d["kid"], d["seq"]) for _, _, d in ver} == {(k, s) for k, s in stored}
+    for _, subj, d in ver:
+        v = verify_envelope(json.dumps({k: d[k] for k in ("v", "kid", "body", "sig")}).encode(), ring)
+        assert v.kid == "esp32-01" and subj == f"argonauts.site1.{v.machine}.verified" and d["source"] == "measured"
+    assert len({(d["kid"], d["seq"]) for _, _, d in ver}) == len(ver)        # no replay twice
+    assert {"bad_sig", "replay", "source_mismatch"} <= set(rej), rej
+    lat = sorted((t - raw[(d["kid"], d["seq"])]) * 1000 for t, _, d in ver if (d["kid"], d["seq"]) in raw)
+    assert len(lat) >= len(ver) * 0.9
+    p95 = lat[int(len(lat) * 0.95) - 1]
+    print(f"\nverified republish latency (raw -> verified, {len(lat)} packets): median "
+          f"{statistics.median(lat):.1f} ms, p95 {p95:.1f} ms, max {lat[-1]:.1f} ms")
+    assert p95 < 250

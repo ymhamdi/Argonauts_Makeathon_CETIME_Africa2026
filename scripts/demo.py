@@ -225,11 +225,12 @@ def cmd_tamper(a, R: L.Results) -> None:
 
     obs = L.Observer()
     mark = obs.mark()
-    m = obs.wait(lambda s, d: s == "argonauts.site1.heater_1.telemetry" and isinstance(d, dict), 15, mark)
-    if not R.check(m is not None, "captured a genuine signed packet from esp32-01 (heater_1)"):
+    m = obs.wait(lambda s, d: s == "argonauts.site1.heater_1.verified" and isinstance(d, dict), 15, mark)
+    if not R.check(m is not None, "captured a genuine packet from esp32-01 (heater_1) on the verified feed",
+                   "body + signature exactly as the board signed them"):
         obs.close()
         return
-    genuine = m[2]
+    genuine = {k: m[2][k] for k in ("v", "kid", "body", "sig")}       # the original envelope
     b = L.body(genuine)
     cli = L.mqtt_client("esp32-01")
     topic = "argonauts/site1/heater_1/telemetry"
@@ -251,6 +252,10 @@ def cmd_tamper(a, R: L.Results) -> None:
     R.check("replay" in reasons, "replayed packet rejected", "reason=replay (seq already seen)")
     R.check(reasons.count("bad_sig") >= 2, "altered and forged packets rejected",
             f"reason=bad_sig x{reasons.count('bad_sig')} (Ed25519 signature check)")
+    leaked = obs.find(lambda s, d: s.endswith(".verified") and isinstance(d, dict)
+                      and (d.get("seq") in (b["seq"], b["seq"] + 1_000_000) and d.get("kid") == "esp32-01"
+                           and d.get("machine") == "heater_1"), mark)
+    R.check(not leaked, "none of them on the verified feed", "argonauts.site1.heater_1.verified: genuine packets only")
     obs.close()
     # 4) edit a stored value in a COPY of the database -> Hedera root no longer matches
     if not L.db_query("SELECT 1 FROM batches WHERE state='anchored' LIMIT 1"):
@@ -306,7 +311,7 @@ def cmd_netcut(a, R: L.Results) -> None:
 
     def seqs(since):
         return [L.body(d)["seq"] for _, s, d in obs.find(
-            lambda s, d: s.startswith(f"argonauts.{site}.") and (s.endswith(".telemetry") or s.endswith(".heartbeat"))
+            lambda s, d: s.startswith(f"argonauts.{site}.") and (s.endswith(".verified") or s.endswith(".heartbeat"))
             and isinstance(d, dict) and L.body(d) and L.body(d).get("device") == kid, since)]
     time.sleep(6)
     mode_before = _modes(obs, 0, [site]).get(site)
