@@ -2,6 +2,8 @@
 
 Smart & Provable Trigeneration is the ARGONAUTS team's project (INSAT · IEEE IAS INSAT SBC) for **MAKEATHON AFRICA 2026** and the **IEEE TSYP14 IAS Challenge**. It turns waste heat into stored cold on a three-node rig, plans the rig with an MPC, and makes every reported energy figure **tamper-evident** (signed telemetry, Merkle batches anchored on Hedera, an independent auditor).
 
+**Start here: [`docs/handoff.md`](docs/handoff.md)** (what each person does next, how to run the demo).
+
 ## Where the code is
 
 | Branch | Owner | Contains | State |
