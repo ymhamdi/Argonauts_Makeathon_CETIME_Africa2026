@@ -17,10 +17,12 @@
     python scripts/demo.py all          # dry run: every step above in order, with timings
 
 Options: start --native-nats (NATS as a Windows process: needed for real ESP32s on the
-WiFi unless WSL mirrored networking is on, see docs/run.md); start --no-planner (another
-planner sends the setpoint requests); start --planner edge_ai (Mhamdi's MPC planner, edge_ai/,
-instead of the stand-in; also found in a git worktree or at EDGE_AI_DIR); start --no-opcua
-(no OPC UA server); sim --nodes site3 (only the twin, when
+WiFi unless WSL mirrored networking is on, see docs/run.md); start --planner
+standin|edge_ai|none (stand-in fixed plan, Mhamdi's MPC in edge_ai/, or none: an external
+planner sends the setpoint requests; --forecaster persistence|gru overrides
+edge_ai/settings/planner.json); start/sim --real site1,site2 (those sites are real boards:
+not simulated; sim refuses to simulate a site whose kid is already sending); start
+--no-opcua (no OPC UA server); sim --nodes site3 (only the twin, when
 the real boards are on). Logs: gateway/data/demo/*.log. Guide: docs/demo-checklist.md.
 """
 from __future__ import annotations
@@ -129,12 +131,14 @@ def cmd_start(a, R: L.Results) -> None:
         ok = L.wait_log("keeper", "keeper connected to", 30, since)
         R.check(ok, "setpoint keeper started (controller user: 10 s keep-alive, stale after 15 min)",
                 f"pid {L.pid_of('keeper')}" if ok else " | ".join(L.log_tail("keeper", 3)))
-    if a.no_planner:
-        R.info("no stand-in planner: the boards stay boot_safe until a planner sends setpoint_request")
+    _save_real(getattr(a, "real", None))
+    kind = _planner_choice(a)
+    if kind == "none":
+        R.info("no planner started: the boards stay boot_safe until a planner sends setpoint_request")
     elif L.pid_of("planner"):
-        R.check(True, "planner already running", f"pid {L.pid_of('planner')}")
-    elif getattr(a, "planner", "stand-in") == "edge_ai":
-        _start_edge_ai(R)
+        R.check(True, "planner already running", f"pid {L.pid_of('planner')} ({_planner_kind()})")
+    elif kind == "edge_ai":
+        _start_edge_ai(R, getattr(a, "forecaster", None))
     else:
         since = L.log_size("planner")
         L.spawn("planner", [PY, "scripts/demo_planner.py"], DEV_ENV)
@@ -177,7 +181,40 @@ def _edge_ai_root() -> Path | None:
     return None
 
 
-def _start_edge_ai(R: L.Results) -> None:
+def _planner_choice(a) -> str:
+    """standin | edge_ai | none (--no-planner = none; "stand-in" accepted)."""
+    if getattr(a, "no_planner", False):
+        return "none"
+    kind = getattr(a, "planner", None) or "standin"
+    return "standin" if kind == "stand-in" else kind
+
+
+REAL_FILE = L.STATE / "real.sites"     # sites whose real boards send (start/sim --real): never simulated
+
+
+def _save_real(real: str | None) -> None:
+    if real is not None:
+        L.STATE.mkdir(parents=True, exist_ok=True)
+        REAL_FILE.write_text(",".join(s for s in real.split(",") if s), encoding="utf-8")
+
+
+def _real_sites(real: str | None = None) -> list[str]:
+    if real is not None:
+        return [s for s in real.split(",") if s]
+    try:
+        return [s for s in REAL_FILE.read_text(encoding="utf-8").split(",") if s]
+    except OSError:
+        return []
+
+
+def _kid_sending(kid: str, within_s: float = 15.0) -> bool:
+    """A board with this kid had a reading accepted in the last `within_s` seconds."""
+    rows = L.db_query("SELECT MAX(rx_ts) AS last FROM readings WHERE kid=?", (kid,))
+    last = rows[0]["last"] if rows else None
+    return bool(last) and time.time() - last / 1000 < within_s
+
+
+def _start_edge_ai(R: L.Results, forecaster: str | None = None) -> None:
     """Mhamdi's planner instead of the stand-in: same NATS user (planner), same pid/log name
     (stop/status handle it), pointed at THIS checkout's contract, infra/.env and CA."""
     root = _edge_ai_root()
@@ -200,7 +237,8 @@ def _start_edge_ai(R: L.Results) -> None:
            "ARGONAUTS_ENV_FILE": str(L.ROOT / "infra" / ".env"),       # a path: the password is never copied
            "NATS_CA": str(ca if ca.is_absolute() else L.ROOT / ca)}
     since = L.log_size("planner")
-    L.spawn("planner", [py, "-m", "edge_ai.planner"], env, cwd=cwd)
+    L.spawn("planner", [py, "-m", "edge_ai.planner", *(["--forecaster", forecaster] if forecaster else [])],
+            env, cwd=cwd)
     (L.STATE / "planner.kind").write_text("edge_ai", encoding="utf-8")
     if not L.pid_of("sim"):         # no telemetry yet: it decides 30 s after the boards come up (demo.py sim)
         ok = L.wait_log("planner", "as planner", 30, since) and bool(L.pid_of("planner"))
@@ -270,7 +308,19 @@ def _wait_anchored(obs: L.Observer, since: int, timeout: float, R: L.Results, wh
 
 
 def cmd_sim(a, R: L.Results) -> None:
-    sites = a.nodes.split(",") if a.nodes else list(SITES)
+    real = _real_sites(getattr(a, "real", None))
+    if getattr(a, "real", None) is not None:
+        _save_real(a.real)
+    sites = [s for s in (a.nodes.split(",") if a.nodes else list(SITES)) if s not in real]
+    if real:
+        R.info(f"real boards: {', '.join(real)} (not simulated); simulating {', '.join(sites) or 'nothing'}")
+    if not L.pid_of("sim"):        # two signers with one kid = replays/rejects: never simulate a live board
+        live = [s for s in sites if _kid_sending(KID[s])]
+        for s in live:
+            R.check(False, f"{s}: {KID[s]} is already sending (a real board?): not simulated", f"use --real {s}")
+        sites = [s for s in sites if s not in live]
+        if not sites:
+            return
     L.control(overclaim=0, twin_offset=0, stop=[], cut=[])
     obs = L.Observer()
     mark = obs.mark()
@@ -613,8 +663,8 @@ def cmd_all(a, R: L.Results) -> None:
 
 def Results_for(step: str, a) -> L.Results:
     sub = L.Results()
-    defaults = dict(native_nats=a.native_nats, no_planner=False, planner=getattr(a, "planner", "stand-in"),
-                    no_opcua=False, nodes=None, pct=30.0,
+    defaults = dict(native_nats=a.native_nats, no_planner=False, planner=getattr(a, "planner", "standin"),
+                    forecaster=None, real=getattr(a, "real", None), no_opcua=False, nodes=None, pct=30.0,
                     site="site2", down=75.0,
                     offset=4.0, file=None, links=False, stack=False)
     COMMANDS[step](argparse.Namespace(**defaults), sub)
@@ -631,12 +681,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("start")
     p.add_argument("--native-nats", action="store_true", help="NATS as a Windows process (real ESP32s on the WiFi)")
-    p.add_argument("--no-planner", action="store_true", help="start no planner (another one sends the requests)")
-    p.add_argument("--planner", choices=("stand-in", "edge_ai"), default="stand-in",
-                   help="stand-in: fixed demo plan (scripts/demo_planner.py); edge_ai: Mhamdi's MPC "
-                        "(edge_ai/, or a checkout of mhamdi/edge-ai: see --help above)")
+    p.add_argument("--no-planner", action="store_true", help="same as --planner none")
+    p.add_argument("--planner", choices=("standin", "stand-in", "edge_ai", "none"), default="standin",
+                   help="standin: fixed demo plan (scripts/demo_planner.py); edge_ai: Mhamdi's MPC (edge_ai/); "
+                        "none: an external planner sends setpoint_request (NATS user planner)")
+    p.add_argument("--forecaster", choices=("persistence", "gru"), default=None,
+                   help="edge_ai Stage 3 (default: edge_ai/settings/planner.json \"forecaster\")")
+    p.add_argument("--real", metavar="SITES", default=None,
+                   help="comma list of sites whose real boards send (e.g. site1,site2): never simulated")
     p.add_argument("--no-opcua", action="store_true", help="do not start Ons's OPC UA server")
-    sp.add_parser("sim").add_argument("--nodes", help="comma list of sites (default site1,site2,site3)")
+    p = sp.add_parser("sim")
+    p.add_argument("--nodes", help="comma list of sites (default site1,site2,site3)")
+    p.add_argument("--real", metavar="SITES", default=None,
+                   help="sites whose real boards send: not simulated (default: what start --real saved)")
     sp.add_parser("tamper")
     sp.add_parser("overclaim").add_argument("--pct", type=float, default=30.0)
     p = sp.add_parser("netcut")
@@ -649,7 +706,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("stop").add_argument("--stack", action="store_true", help="also stop the NATS/Neo4j containers")
     p = sp.add_parser("all")
     p.add_argument("--native-nats", action="store_true")
-    p.add_argument("--planner", choices=("stand-in", "edge_ai"), default="stand-in")
+    p.add_argument("--planner", choices=("standin", "stand-in", "edge_ai", "none"), default="standin")
+    p.add_argument("--real", metavar="SITES", default=None)
     sp.add_parser("aas")
     sp.add_parser("opcua")
     return ap
