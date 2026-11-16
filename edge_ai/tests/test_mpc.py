@@ -3,17 +3,15 @@ import math
 import numpy as np
 import pytest
 
-from conftest import tou_price
+from conftest import TRUE_THETA, tou_price
 from edge_ai.mpc import HeatMPC, MPCConfig, MPCInputs
 from edge_ai.state import ThreeStageState
-from edge_ai.thermal import Theta
 
 H = 24
-TH = Theta(1.4, 0.35, 0.6)
 
 
 def inputs(**kw):
-    a = dict(T0=np.array([50.0, 50.0, 50.0, 14.0]), theta=TH, price=tou_price(H), T_amb_hot=25.0,
+    a = dict(T0=np.array([50.0, 50.0, 50.0, 14.0]), theta=TRUE_THETA, price=tou_price(H), T_amb_hot=25.0,
              T_amb_cold=25.0, d_cold=10.0, cutoff_tripped=False)
     a.update(kw)
     return MPCInputs(**a)
@@ -31,13 +29,16 @@ def test_nominal_solve_respects_bounds(site):
     assert r.max_safety_violation_K < 1e-6 and r.max_use_violation_K < 1e-6
     assert np.all(r.P_heater <= site.heater.P_max + 1e-6) and np.all(r.P_heater >= 0)
     assert drive_ok(site, r)
-    assert np.all(r.flow_1_lpm <= site.pump_1.flow_max_lpm + 1e-9)
-    assert np.all(r.Q_cold[~r.chiller_on] == 0)
+    assert np.all(r.Q_drive <= site.chiller.Q_drive_max + 1e-6)
+    assert np.all(r.Q_drive[~r.chiller_on] == 0) and np.all(r.Q_cold[~r.chiller_on] == 0)
+    assert set(r.duties) == {site.heater.machine_id, site.pump_1.machine_id, site.chiller.machine_id}
+    assert all(0.0 <= v <= 1.0 for v in r.duties.values())
 
 
 def test_cutoff_tripped_forces_zero_heater(site):
     r = HeatMPC(site).solve(inputs(cutoff_tripped=True))
     assert r.ok and np.all(r.P_heater == 0.0)
+    assert r.duties[site.heater.machine_id] == 0.0
 
 
 def test_unknown_cutoff_is_treated_as_tripped(site):
@@ -55,8 +56,14 @@ def test_chiller_waits_for_drive_temperature(site):
 
 
 def test_measured_t_drive_blocks_first_step(site):
-    r = HeatMPC(site).solve(inputs(T_drive_meas=site.chiller.T_drive_min - 1.0))
+    r = HeatMPC(site).solve(inputs(T_drive_meas=site.chiller.T_drive_min - 1.0, flow_meas_lpm=1.0))
     assert r.ok and not r.chiller_on[0]
+
+
+def test_stagnant_pipe_t_drive_is_not_trusted(site):
+    """No flow: T_drive shows the cooled pipe, not the tank -> predicted from T_top instead."""
+    r = HeatMPC(site).solve(inputs(T_drive_meas=site.chiller.T_drive_min - 10.0, flow_meas_lpm=0.0))
+    assert r.ok and any("pipe stagnant" in n for n in r.notes)
 
 
 def test_shifts_heating_out_of_peak(site):
@@ -83,13 +90,14 @@ def test_bad_state_returns_safe_fallback(site):
 def test_missing_pump2_entirely_does_not_crash(site):
     st = ThreeStageState(site)
     tel = {"tank_hot_1": {"T_top": 50.0, "T_mid": 49.0, "T_bot": 48.0}, "tank_cold_1": {"T_cold": 12.0},
-           "heater_1": {"P_heater": 0.0, "cutoff_tripped": False}, "chiller_1": {"T_drive": 50.0, "Q_cold": 0.0}}
-    for k in range(5):  # no pump_1 flow, no pump_2 at all, no T_amb
+           "heater_1": {"P_heater": 0.0, "cutoff_tripped": False}, "chiller_1": {"T_drive": 50.0}}
+    for k in range(5):  # no meters, no pump_1/pump_2 at all, no T_amb
         st.update(tel, 5.0 * k)
     r = HeatMPC(site).solve(st.mpc_inputs(price=tou_price(H)))
     assert r.ok
-    sp = r.setpoints(site)
+    sp = r.setpoint_requests()
     assert site.pump_2.machine_id not in sp
+    assert all(set(v) == {"value", "plan_id"} for v in sp.values())
 
 
 def test_short_profiles_are_held_to_horizon(site):

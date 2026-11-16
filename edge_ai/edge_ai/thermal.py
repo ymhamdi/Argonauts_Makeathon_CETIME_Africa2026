@@ -1,25 +1,30 @@
-"""Grey-box RC thermal model shared by the Kalman filter, the MPC and the simulator.
+"""Grey-box RC thermal model shared by the Kalman filter, the MPC and the twin.
 
 Per layer i of a tank:   C_i dT_i/dt = Q_in,i - Q_out,i - UA_i (T_i - T_amb) + mixing + advection
 
-State  T = [T_hot_1..T_hot_n (top->bottom), T_cold_1..T_cold_m]
-Input  u = [P_heater, Q_cold, T_amb_hot, T_amb_cold, d_cold]
+State  T = [T_top, T_mid, T_bot, T_cold]   (any number of layers per tank)
+Input  u = [P_heater, T_return, Q_out, Q_drive, T_amb_hot, T_amb_cold, d_hot, d_cold]
 
-* Hot loop (pump_1): water leaves the hot tank at the top, gives Q_drive = Q_cold / COP
-  to the chiller, comes back at the bottom. With flow f the layers move up one
-  slot (advection, linear in T for a *given* f), and the bottom layer receives
-  the return water -> net heat removed from the bottom layer = Q_drive.
-* Chiller removes Q_cold from the bottom layer of the cold tank.
-* d_cold: unmodelled heat gain of the cold tank (pump_2 branch, whose flow is not
-  measured). It is an *unknown* the Kalman filter estimates; never computed from a
-  made-up pump_2 flow.
+Hot tank (contract v3 / docs/models.md topology)
+* heater: ``HeaterConfig.split`` of P_heater per layer (70 % top, 30 % mid).
+* pipe_12 draws from the TOP at flow f and the return enters the BOTTOM. Water moves
+  up one layer (advection, linear in T for a given f).
+* Two ways to close the loop (``loop``):
+  - ``"return"``: the return temperature is a measured input (meter_out_1.T_return).
+    Used by the Kalman filter and the twin.
+  - ``"heat"``: a heat draw Q_out is the input, return = T_top - Q_out / (m c_p).
+    Used by the MPC, where Q_out is a decision.
+* d_hot: heat demand drawn from the top layer (W, >= 0), 0 unless a demand is modelled.
 
-For a fixed flow the model is linear in (T, u) -> linear (time-varying) Kalman
-filter; no EKF needed. The MPC uses one linearisation flow over its horizon.
+Cold tank
+* chiller: COP * Q_drive removed from the bottom layer (emulated absorption chiller).
+* d_cold: unmodelled heat gain (W) = cold demand drawn through pump_2, whose flow is
+  not measured. The Kalman filter estimates it; it is never computed from a made-up flow.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -27,8 +32,9 @@ from scipy.linalg import expm
 
 from .config import CP_WATER, LPM_TO_M3S, RHO_WATER, SiteConfig
 
-U_NAMES = ("P_heater", "Q_cold", "T_amb_hot", "T_amb_cold", "d_cold")
-IU_PH, IU_QC, IU_TAH, IU_TAC, IU_D = range(5)
+U_NAMES = ("P_heater", "T_return", "Q_out", "Q_drive", "T_amb_hot", "T_amb_cold", "d_hot", "d_cold")
+IU_PH, IU_TRET, IU_QOUT, IU_QD, IU_TAH, IU_TAC, IU_DH, IU_DC = range(len(U_NAMES))
+N_U = len(U_NAMES)
 
 
 @dataclass(frozen=True)
@@ -41,7 +47,7 @@ class Theta:
 @dataclass
 class LinearModel:
     A: np.ndarray  # (n, n)
-    B: np.ndarray  # (n, 5)
+    B: np.ndarray  # (n, N_U)
 
     def discretize(self, dt: float) -> "LinearModel":
         """Exact zero-order-hold discretisation."""
@@ -53,19 +59,25 @@ class LinearModel:
         return LinearModel(E[:n, :n], E[:n, n:])
 
 
-def continuous_model(site: SiteConfig, theta: Theta, flow_lpm: float) -> LinearModel:
+def loop_conductance(flow_lpm: float) -> float:
+    """m_dot * c_p of pipe_12 (W/K)."""
+    return RHO_WATER * CP_WATER * max(flow_lpm, 0.0) * LPM_TO_M3S
+
+
+def continuous_model(site: SiteConfig, theta: Theta, flow_lpm: float, loop: str = "return") -> LinearModel:
+    if loop not in ("return", "heat"):
+        raise ValueError(loop)
     th, tc = site.tank_hot, site.tank_cold
     nh, nc = th.n_nodes, tc.n_nodes
     n = nh + nc
     A = np.zeros((n, n))
-    B = np.zeros((n, len(U_NAMES)))
+    B = np.zeros((n, N_U))
 
     def tank(off: int, cfg, UA: float, amb_col: int) -> None:
         C = cfg.node_capacity
         for i, frac in enumerate(cfg.ua_fractions):
-            ua = UA * frac
-            A[off + i, off + i] -= ua / C
-            B[off + i, amb_col] += ua / C
+            A[off + i, off + i] -= UA * frac / C
+            B[off + i, amb_col] += UA * frac / C
             for j in (i - 1, i + 1):
                 if 0 <= j < cfg.n_nodes and cfg.k_mix > 0:
                     A[off + i, off + i] -= cfg.k_mix / C
@@ -73,27 +85,37 @@ def continuous_model(site: SiteConfig, theta: Theta, flow_lpm: float) -> LinearM
 
     tank(0, th, theta.UA_hot, IU_TAH)
     tank(nh, tc, theta.UA_cold, IU_TAC)
-
     Ch, Cc = th.node_capacity, tc.node_capacity
-    # heater
-    B[site.heater.node % nh, IU_PH] += 1.0 / Ch
-    # pump_1 advection (upward), bottom layer gets the return stream
-    g = RHO_WATER * CP_WATER * max(flow_lpm, 0.0) * LPM_TO_M3S  # W/K
-    if g > 0 and nh > 1:
-        for i in range(nh - 1):
+
+    split = np.zeros(nh)
+    s = np.asarray(site.heater.split, float)[:nh]
+    split[: len(s)] = s
+    split = split / split.sum() if split.sum() > 0 else np.eye(nh)[0]
+    B[:nh, IU_PH] = split / Ch
+    B[0, IU_DH] -= 1.0 / Ch
+
+    g = loop_conductance(flow_lpm)
+    if g > 0:
+        for i in range(nh - 1):  # layer i receives water from layer i+1 (below)
             A[i, i] -= g / Ch
             A[i, i + 1] += g / Ch
-        A[nh - 1, nh - 1] -= g / Ch
-        A[nh - 1, 0] += g / Ch
-    # drive heat to chiller leaves hot bottom layer; cold leaves cold bottom layer
-    B[nh - 1, IU_QC] -= 1.0 / (theta.COP * Ch)
-    B[n - 1, IU_QC] -= 1.0 / Cc
-    B[n - 1, IU_D] += 1.0 / Cc
+        b = nh - 1
+        A[b, b] -= g / Ch
+        if loop == "return":
+            B[b, IU_TRET] += g / Ch
+        else:  # return = T_top - Q_out / g
+            A[b, 0] += g / Ch
+            B[b, IU_QOUT] -= 1.0 / Ch
+    elif loop == "heat":
+        B[nh - 1, IU_QOUT] -= 1.0 / Ch  # no flow: the draw is still accounted for
+
+    B[n - 1, IU_QD] -= theta.COP / Cc
+    B[n - 1, IU_DC] += 1.0 / Cc
     return LinearModel(A, B)
 
 
-def discrete_model(site: SiteConfig, theta: Theta, flow_lpm: float, dt: float) -> LinearModel:
-    return continuous_model(site, theta, flow_lpm).discretize(dt)
+def discrete_model(site: SiteConfig, theta: Theta, flow_lpm: float, dt: float, loop: str = "return") -> LinearModel:
+    return continuous_model(site, theta, flow_lpm, loop).discretize(dt)
 
 
 def stored_energy_kwh(site: SiteConfig, T: np.ndarray, T_ref_hot: float = 20.0, T_ref_cold: float = 20.0):
@@ -105,5 +127,28 @@ def stored_energy_kwh(site: SiteConfig, T: np.ndarray, T_ref_hot: float = 20.0, 
     T = np.asarray(T, dtype=float)
     nh = site.n_hot
     e_hot = site.tank_hot.node_capacity * (T[..., :nh] - T_ref_hot).sum(-1) / 3.6e6
-    e_cold = site.tank_cold.node_capacity * (T_ref_cold - T[..., nh:]).sum(-1) / 3.6e6
+    e_cold = site.tank_cold.node_capacity * (T_ref_cold - T[..., nh : site.n_temps]).sum(-1) / 3.6e6
     return e_hot, e_cold
+
+
+def drive_heat(g: float, T_drive: float, T_sink: float, UA_drive: float) -> float:
+    """Drive-exchanger heat (W) at loop conductance g (W/K): g dT (1 - exp(-UA/g))."""
+    if g <= 0 or T_drive <= T_sink:
+        return 0.0
+    return g * (T_drive - T_sink) * (1.0 - math.exp(-UA_drive / g))
+
+
+def flow_for_drive_heat(Q_target: float, T_drive: float, T_sink: float, UA_drive: float, flow_max: float) -> float:
+    """Pump_1 flow (L/min) that makes the drive exchanger take ``Q_target`` W (bisection)."""
+    if Q_target <= 0 or T_drive <= T_sink:
+        return 0.0
+    if drive_heat(loop_conductance(flow_max), T_drive, T_sink, UA_drive) <= Q_target:
+        return flow_max
+    lo, hi = 0.0, flow_max
+    for _ in range(50):
+        mid = 0.5 * (lo + hi)
+        if drive_heat(loop_conductance(mid), T_drive, T_sink, UA_drive) < Q_target:
+            lo = mid
+        else:
+            hi = mid
+    return hi

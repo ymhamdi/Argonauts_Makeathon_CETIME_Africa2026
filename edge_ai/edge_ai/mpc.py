@@ -1,25 +1,25 @@
 """Heat-optimisation MPC (decision layer, not a trained model).
 
-Receding horizon: every ``MPCConfig.dt`` (default 15 min) solve over ``horizon``
-steps, apply only the first step's setpoints.
+Receding horizon: every ``MPCConfig.dt`` (default = contract ``decision_period_s``,
+300 s) solve over ``horizon`` steps, apply only the first step.
 
 Decision variables per step k:
-    P_heater[k] in [0, P_max]          (forced to 0 over the horizon if cutoff_tripped)
-    Q_cold[k]   in [0, Q_cold_eff_max] (chiller dispatch; pump_1 flow follows from it)
-    z[k] in {0,1}                      chiller asked to run
+    P_heater[k] in [0, P_max]        forced to 0 over the horizon if cutoff_tripped
+    Q_drive[k]  in [0, Q_drive_max]  drive heat sent to chiller_1 (cold = COP * Q_drive)
+    z[k] in {0,1}                    chiller asked to run
 
-Model: the same RC model as Stage 1, ZOH-discretised at ``dt``, parameters theta_t from
-Stage 2, cold-tank disturbance d_cold[k] from the Stage-3 forecast (or held Stage-1
-estimate). Advection is linearised at one pump_1 flow over the horizon.
+Model: the Stage-1 RC model, ZOH at ``dt``, theta_t from Stage 2, loop closed as a
+heat draw (hot tank loses Q_drive / (1 - pipe loss)), advection linearised at the
+measured pump_1 flow. Exogenous: T_amb per site, d_cold (pump_2 cold load) and
+d_hot (heat demand) from Stage 3 / Stage 1.
 
 Why MILP, not QP: "T_drive >= T_drive_min whenever the chiller runs" is a conditional
-(disjunctive) constraint -> needs the binary z[k] (big-M). The rest is linear, so the
-exact problem is a small MILP; HiGHS solves it and ships with cvxpy/scipy (no extra
-dependency). Pass ``chiller_schedule`` to fix z: the problem becomes convex and is
-solved with OSQP.
+constraint -> binary z[k] with big-M. Everything else is linear, so the exact
+problem is a small MILP, solved with HiGHS (bundled with cvxpy/scipy). With a fixed
+``chiller_schedule`` it is convex and solved with OSQP.
 
-pump_2 has no flow sensor: it is NOT a decision variable and its flow never appears.
-Its thermal effect is the unknown disturbance d_cold, estimated by Stage 1.
+Output: ``MPCResult.duties`` = the duty (0..1) per actuator for ``setpoint_request``
+(heater_1, pump_1, chiller_1). pump_2 is not a decision (no flow sensor, demand side).
 """
 
 from __future__ import annotations
@@ -32,21 +32,25 @@ from typing import Optional
 import cvxpy as cp
 import numpy as np
 
-from .config import CP_WATER, LPM_TO_M3S, RHO_WATER, SiteConfig
-from .thermal import IU_D, IU_PH, IU_QC, IU_TAC, IU_TAH, Theta, discrete_model
+from .config import SiteConfig
+from .thermal import (IU_DC, IU_DH, IU_PH, IU_QD, IU_QOUT, IU_TAC, IU_TAH, Theta, discrete_model, drive_heat,
+                      flow_for_drive_heat, loop_conductance)
+
+MIN_FLOW_LPM = 0.1  # below this the pipe is stagnant and T_drive does not show the tank
 
 
 @dataclass(frozen=True)
 class MPCConfig:
-    dt: float = 900.0  # s, re-solve period and step length
-    horizon: int = 24  # steps (24 x 15 min = 6 h)
-    w_use: float = 1.0  # cost per K per step outside the usable band (>> one heater step ~0.04)
+    dt: float = 300.0  # s, = control.decision_period_s
+    horizon: int = 24  # steps (24 x 5 min = 2 h)
+    w_use: float = 1.0  # cost per K per step outside the usable band
     w_safety: float = 10.0  # cost per K per step outside the safety band (larger breaks OSQP conditioning)
     w_move: float = 1e-5  # cost per W of setpoint change (L1, keeps it a MILP)
     big_m: float = 200.0  # K
-    use_backoff_K: float = 1.0  # tighten usable bands by this margin (plan-model mismatch, 15-min ZOH)
+    drive_margin_K: float = 1.0  # plan T_drive this far above T_drive_min (pipe loss, sensor error)
+    use_backoff_K: float = 1.0  # tighten usable bands by this margin (plan/model mismatch)
     w_reg: float = 1e-3  # quadratic regulariser (scaled units), OSQP fixed-schedule path only
-    cutoff_missing_is_tripped: bool = True  # unknown interlock bit -> treat as tripped
+    cutoff_missing_is_tripped: bool = True
     time_limit_s: float = 30.0
 
 
@@ -57,13 +61,15 @@ class MPCInputs:
     price: np.ndarray  # electricity price per kWh, (H,)
     T_amb_hot: np.ndarray | float
     T_amb_cold: np.ndarray | float
-    d_cold: np.ndarray | float = 0.0  # W, unmodelled cold-tank heat gain (pump_2 branch)
+    d_cold: np.ndarray | float = 0.0  # W, cold load (pump_2 branch, unmeasured)
+    d_hot: np.ndarray | float = 0.0  # W, heat demand drawn from the hot tank
     cutoff_tripped: Optional[bool] = None
     T_drive_meas: float = math.nan
-    flow_lin_lpm: float = 0.0  # pump_1 flow used to linearise advection
-    chiller_schedule: Optional[np.ndarray] = None  # fixed z (bool, (H,)) -> convex / OSQP
+    flow_meas_lpm: float = 0.0  # pump_1 flow now (linearisation + stagnant-pipe check)
+    Q_drive_max: Optional[float] = None  # W, what the exchanger can take now (None -> config)
+    chiller_schedule: Optional[np.ndarray] = None  # fixed z -> convex / OSQP
     prev_P_heater: float = 0.0
-    prev_Q_cold: float = 0.0
+    prev_Q_drive: float = 0.0
 
 
 @dataclass
@@ -73,23 +79,20 @@ class MPCResult:
     solver: str
     solve_time_s: float
     P_heater: np.ndarray
-    Q_cold: np.ndarray
+    Q_drive: np.ndarray
     chiller_on: np.ndarray
-    flow_1_lpm: np.ndarray
     T_pred: np.ndarray  # (H+1, n_temps)
+    Q_cold: np.ndarray = field(default_factory=lambda: np.zeros(0))  # COP * Q_drive (prediction)
+    duties: dict = field(default_factory=dict)  # first step, contract machine id -> duty 0..1
     energy_cost: float = math.nan
     objective: float = math.nan
     max_use_violation_K: float = math.nan
     max_safety_violation_K: float = math.nan
     notes: list[str] = field(default_factory=list)
 
-    def setpoints(self, site: SiteConfig) -> dict:
-        """First-step setpoints keyed by contract machine id. pump_2 is deliberately absent."""
-        return {
-            site.heater.machine_id: {site.heater.power_var: float(self.P_heater[0])},
-            site.chiller.machine_id: {"run": bool(self.chiller_on[0]), site.chiller.q_cold_var: float(self.Q_cold[0])},
-            site.pump_1.machine_id: {site.pump_1.flow_var or "flow": float(self.flow_1_lpm[0])},
-        }
+    def setpoint_requests(self, plan_id: str = "mpc") -> dict:
+        """Payloads for argonauts.<site>.<machine>.setpoint_request (docs/models.md §1)."""
+        return {m: {"value": round(float(v), 4), "plan_id": plan_id} for m, v in self.duties.items()}
 
 
 def _vec(v, H: int) -> np.ndarray:
@@ -104,17 +107,18 @@ def _vec(v, H: int) -> np.ndarray:
 
 
 class HeatMPC:
-    def __init__(self, site: SiteConfig, cfg: MPCConfig = MPCConfig()):
-        self.site, self.cfg = site, cfg
+    def __init__(self, site: SiteConfig, cfg: Optional[MPCConfig] = None):
+        self.site = site
+        self.cfg = cfg or MPCConfig(dt=site.decision_period_s)
 
-    def _q_per_flow(self, theta: Theta) -> float:
-        """W of cold per L/min of pump_1 flow at the nominal drive-side temperature drop."""
-        return theta.COP * RHO_WATER * CP_WATER * LPM_TO_M3S * self.site.chiller.drive_dT_nominal
+    def safe_duties(self) -> dict:
+        s = self.site
+        return {s.heater.machine_id: 0.0, s.pump_1.machine_id: s.chiller.pump_idle_duty, s.chiller.machine_id: 0.0}
 
     def safe_fallback(self, H: int, T0: np.ndarray, status: str, notes: list[str]) -> MPCResult:
         z = np.zeros(H)
-        return MPCResult(False, status, "none", 0.0, z, z.copy(), z.astype(bool), z.copy(),
-                         np.repeat(np.asarray(T0, float)[None], H + 1, 0), notes=notes)
+        return MPCResult(False, status, "none", 0.0, z, z.copy(), z.astype(bool),
+                         np.repeat(np.asarray(T0, float)[None], H + 1, 0), z.copy(), self.safe_duties(), notes=notes)
 
     def solve(self, inp: MPCInputs) -> MPCResult:
         s, c = self.site, self.cfg
@@ -126,58 +130,66 @@ class HeatMPC:
             return self.safe_fallback(H, np.nan_to_num(T0), "bad_state", ["x_t missing or non-finite"])
         price = _vec(inp.price, H)
         Tah, Tac = _vec(inp.T_amb_hot, H), _vec(inp.T_amb_cold, H)
-        d = np.nan_to_num(_vec(inp.d_cold, H), nan=0.0)
+        dh = np.nan_to_num(_vec(inp.d_hot, H), nan=0.0)
+        dc = np.nan_to_num(_vec(inp.d_cold, H), nan=0.0)
+        flow = inp.flow_meas_lpm if math.isfinite(inp.flow_meas_lpm) else 0.0
 
-        dm = discrete_model(s, th, inp.flow_lin_lpm, c.dt)
+        # advection linearised at least at the chiller's run flow: at 0 the model would miss that
+        # running the chiller pulls cold return water up through the hot tank within minutes
+        dm = discrete_model(s, th, max(flow, ch.min_run_flow_lpm), c.dt, loop="heat")
         A, B = dm.A, dm.B
+        B_qd = B[:, IU_QOUT] / (1.0 - s.pipe_loss_frac) + B[:, IU_QD]
 
-        # ---- interlock
         tripped = inp.cutoff_tripped
         if tripped is None:
             tripped = c.cutoff_missing_is_tripped
             notes.append(f"cutoff_tripped unknown -> treated as {'tripped' if tripped else 'clear'}")
         P_ub = 0.0 if tripped else s.heater.P_max
+        Qd_max = ch.Q_drive_max if inp.Q_drive_max is None else min(ch.Q_drive_max, max(inp.Q_drive_max, 0.0))
+        # running the chiller means pump_1 >= min_run_flow, which already moves this much drive heat
+        Qd_min = min(drive_heat(loop_conductance(ch.min_run_flow_lpm), T0[0] + ch.T_drive_offset, float(Tac[0]),
+                                ch.UA_drive_prior), Qd_max)
 
-        q_per_flow = self._q_per_flow(th)
-        Qc_max = min(ch.Q_cold_max, q_per_flow * s.pump_1.flow_max_lpm)
-
-        # Decision variables are scaled to [0, 1] (p = P/P_max, q = Q_cold/Qc_max) and the
-        # objective to "one full-heater step at peak price" -- OSQP needs this conditioning.
-        Pmax, Qmax = s.heater.P_max, max(Qc_max, 1e-9)
+        # scaled decision variables (OSQP conditioning): p = P/P_max, q = Q_drive/Qd_ref
+        Pmax, Qref = s.heater.P_max, max(Qd_max, 1e-6)
         p = cp.Variable(H, nonneg=True)
         q = cp.Variable(H, nonneg=True)
-        P, Qc = Pmax * p, Qmax * q
+        P, Qd = Pmax * p, Qref * q
         T = cp.Variable((n, H + 1))
         fixed = inp.chiller_schedule is not None
         z = np.asarray(inp.chiller_schedule, float)[:H] if fixed else cp.Variable(H, boolean=True)
 
-        # ---- T_drive >= T_drive_min whenever z[k] = 1 (start and end of each step).
-        # Step 0 starts at the *measured* T_drive when available.
-        T_drive_now = inp.T_drive_meas if math.isfinite(inp.T_drive_meas) else T0[0] + ch.T_drive_offset
-        allowed0 = T_drive_now >= ch.T_drive_min
+        # T_drive at the start of step 0: measured if the pipe is flowing, else predicted from the tank
+        if math.isfinite(inp.T_drive_meas) and flow >= MIN_FLOW_LPM:
+            T_drive_now = inp.T_drive_meas
+        else:
+            T_drive_now = T0[0] + ch.T_drive_offset
+            notes.append("pipe stagnant or T_drive missing: T_drive(0) from T_top + offset")
+        T_drive_req = ch.T_drive_min + c.drive_margin_K
+        allowed0 = T_drive_now >= T_drive_req
         if fixed and z[0] > 0 and not allowed0:
             z = z.copy()
             z[0] = 0.0
             notes.append("chiller_schedule[0]=1 but T_drive < T_drive_min: forced off")
 
-        W = np.vstack([Tah, Tac, d])  # exogenous inputs, (3, H)
-        Bw = B[:, [IU_TAH, IU_TAC, IU_D]]
+        W = np.vstack([Tah, Tac, dh, dc])
+        Bw = B[:, [IU_TAH, IU_TAC, IU_DH, IU_DC]]
         row = lambda v: cp.reshape(v, (1, H), order="C")
         cons = [
             T[:, 0] == T0,
-            T[:, 1:] == A @ T[:, :-1] + B[:, [IU_PH]] @ row(P) + B[:, [IU_QC]] @ row(Qc) + Bw @ W,
+            T[:, 1:] == A @ T[:, :-1] + B[:, [IU_PH]] @ row(P) + B_qd[:, None] @ row(Qd) + Bw @ W,
             p <= P_ub / Pmax,
-            q <= z,
+            q <= z * (Qd_max / Qref),
+            q >= z * (Qd_min / Qref),
         ]
         top = T[0, :] + ch.T_drive_offset
         M = c.big_m
         if not fixed and not allowed0:
             cons.append(z[0] == 0)
-        cons.append(top[1:] >= ch.T_drive_min - M * (1 - z))  # end of step k
+        cons.append(top[1:] >= T_drive_req - M * (1 - z))  # end of step k
         if H > 1:
-            cons.append(top[1:H] >= ch.T_drive_min - M * (1 - z[1:]))  # start of step k >= 1
+            cons.append(top[1:H] >= T_drive_req - M * (1 - z[1:]))  # start of step k >= 1
 
-        # ---- temperature bands (soft)
         lo_s = np.array([s.tank_hot.safety.lo] * nh + [s.tank_cold.safety.lo] * s.n_cold)
         hi_s = np.array([s.tank_hot.safety.hi] * nh + [s.tank_cold.safety.hi] * s.n_cold)
         lo_u = np.array([s.tank_hot.use.lo] * nh + [s.tank_cold.use.lo] * s.n_cold) + c.use_backoff_K
@@ -186,23 +198,22 @@ class HeatMPC:
         slack_u = cp.Variable((n, H), nonneg=True)
         Tf = T[:, 1:]
         for lo, hi, sl in ((lo_s, hi_s, slack_s), (lo_u, hi_u, slack_u)):
-            fin_lo, fin_hi = np.isfinite(lo), np.isfinite(hi)
-            if fin_lo.any():
-                cons.append(Tf[fin_lo] >= lo[fin_lo][:, None] - sl[fin_lo])
-            if fin_hi.any():
-                cons.append(Tf[fin_hi] <= hi[fin_hi][:, None] + sl[fin_hi])
+            fl, fh = np.isfinite(lo), np.isfinite(hi)
+            if fl.any():
+                cons.append(Tf[fl] >= lo[fl][:, None] - sl[fl])
+            if fh.any():
+                cons.append(Tf[fh] <= hi[fh][:, None] + sl[fh])
 
-        # ---- cost: electricity (heater + chiller parasitic + estimated pump_1 power)
-        pump_w_per_wcold = s.pump_1.P_nominal / (s.pump_1.flow_max_lpm * q_per_flow)
-        el = P + (ch.el_per_w_cold + pump_w_per_wcold) * Qc
-        kwh = el * c.dt / 3.6e6
-        energy_cost = price @ kwh
+        # electricity: heater + Peltier while running + pump_1 (estimated, ~proportional to Q_drive)
+        pump_w_per_w = s.pump_1.P_nominal / max(Qd_max, 1.0)
+        el = P + pump_w_per_w * Qd + ch.P_nominal * ch.on_duty * z
+        energy_cost = price @ (el * c.dt / 3.6e6)
         cost_ref = max(float(price.max()), 1e-9) * Pmax * c.dt / 3.6e6
-        move = cp.abs(P[0] - inp.prev_P_heater) + cp.abs(Qc[0] - inp.prev_Q_cold)
+        move = cp.abs(P[0] - inp.prev_P_heater) + cp.abs(Qd[0] - inp.prev_Q_drive)
         if H > 1:
-            move = move + cp.sum(cp.abs(cp.diff(P))) + cp.sum(cp.abs(cp.diff(Qc)))
+            move = move + cp.sum(cp.abs(cp.diff(P))) + cp.sum(cp.abs(cp.diff(Qd)))
         obj = (energy_cost + c.w_use * cp.sum(slack_u) + c.w_safety * cp.sum(slack_s) + c.w_move * move) / cost_ref
-        if fixed:  # strictly convex QP for OSQP (LPs converge poorly in ADMM)
+        if fixed:  # strictly convex QP for OSQP
             obj = obj + c.w_reg * (cp.sum_squares(p) + cp.sum_squares(q) + cp.sum_squares(slack_u) + cp.sum_squares(slack_s))
         prob = cp.Problem(cp.Minimize(obj), cons)
 
@@ -210,7 +221,9 @@ class HeatMPC:
         t0 = time.perf_counter()
         try:
             if fixed:
-                prob.solve(solver=cp.OSQP, eps_abs=1e-6, eps_rel=1e-6, max_iter=50000, polishing=True)
+                # frequent rho adaptation: the default (time-based) stalls on this problem's scaling
+                prob.solve(solver=cp.OSQP, eps_abs=1e-6, eps_rel=1e-6, max_iter=100000, polishing=True,
+                           adaptive_rho_interval=25)
             else:
                 prob.solve(solver=cp.HIGHS, time_limit=c.time_limit_s)
         except cp.SolverError as e:
@@ -220,13 +233,28 @@ class HeatMPC:
             return self.safe_fallback(H, T0, prob.status, notes)
 
         zv = np.asarray(z.value if not fixed else z, float).round().astype(bool)
-        Pv = np.clip(P.value, 0.0, P_ub)
-        Qv = np.where(zv, np.clip(Qc.value, 0.0, Qc_max), 0.0)
-        flow = np.where(zv, np.clip(Qv / q_per_flow, 0.0, s.pump_1.flow_max_lpm), 0.0)
-        return MPCResult(
+        Pv = np.clip(np.asarray(P.value), 0.0, P_ub)
+        Qv = np.where(zv, np.clip(np.asarray(Qd.value), Qd_min, Qd_max), 0.0)
+        res = MPCResult(
             ok=True, status=prob.status, solver=solver, solve_time_s=dt_s,
-            P_heater=Pv, Q_cold=Qv, chiller_on=zv, flow_1_lpm=flow, T_pred=np.asarray(T.value).T,
+            P_heater=Pv, Q_drive=Qv, chiller_on=zv, T_pred=np.asarray(T.value).T, Q_cold=th.COP * Qv,
             energy_cost=float(energy_cost.value), objective=float(prob.value),
             max_use_violation_K=float(slack_u.value.max()), max_safety_violation_K=float(slack_s.value.max()),
             notes=notes + ([f"solver status {prob.status}"] if prob.status != cp.OPTIMAL else []),
         )
+        res.duties = self._duties(res, T_drive_now, float(Tac[0]))
+        return res
+
+    def _duties(self, r: MPCResult, T_drive: float, T_sink: float) -> dict:
+        s, ch = self.site, self.site.chiller
+        on = bool(r.chiller_on[0]) and r.Q_drive[0] > 0
+        if on:
+            f = flow_for_drive_heat(float(r.Q_drive[0]), T_drive, T_sink, ch.UA_drive_prior, s.pump_1.flow_max_lpm)
+            pump = max(f, ch.min_run_flow_lpm) / s.pump_1.flow_max_lpm
+        else:
+            pump = ch.pump_idle_duty
+        return {
+            s.heater.machine_id: float(np.clip(r.P_heater[0] / s.heater.P_max, 0.0, 1.0)),
+            s.pump_1.machine_id: float(np.clip(pump, 0.0, 1.0)),
+            s.chiller.machine_id: ch.on_duty if on else 0.0,
+        }

@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from edge_ai.gru import PersistenceForecaster, rmse_vs_persistence
-from edge_ai.sim import generate_dataset
+from edge_ai.sim import TwinConfig, generate_dataset
 
 torch = pytest.importorskip("torch")
 from edge_ai.gru import GRUForecaster  # noqa: E402
@@ -11,7 +11,7 @@ STEP = 900.0
 
 
 def _series(site, days, seed):
-    t, T, d = generate_dataset(site, days=days, dt=60.0, seed=seed)
+    t, T, d = generate_dataset(site, days=days, dt=60.0, cfg=TwinConfig(seed=seed))
     k = int(STEP / 60.0)
     n = len(t) // k
     X = np.c_[T, d][: n * k].reshape(n, k, -1).mean(1)  # state incl. d, as the KF provides it

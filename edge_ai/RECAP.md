@@ -1,6 +1,7 @@
 # Edge-AI module: recap of the work
 
-*Branch `haffouz/edge-ai`, commit `c173e6e` (local, not pushed). 15 Nov 2026.*
+*Branch `haffouz/edge-ai`. Sections 1–7: first version, commit `c173e6e`, 15 Nov 2026.
+Section 8: port to contract v3, 16 Nov 2026. Where they differ, section 8 wins.*
 
 ## 1. Branch setup
 
@@ -143,3 +144,50 @@ measurable difference to the MPC.
 
 numpy, scipy, cvxpy (includes OSQP and HiGHS), torch (CPU, Stage 3 only), pytest.
 Nothing else. The venv is in `edge_ai/.venv` (gitignored).
+
+## 8. Update, 16 Nov 2026: port to contract v3
+
+Contract v3 (`contract/site.example.json` + `docs/models.md`, `docs/variables.md` on
+`mayssam/multi-node`) settles most of section 2 and open decisions 1, 3 and 4.
+The module now follows it.
+
+**What changed**
+- **Names and topology:** hot tank `T_top/T_mid/T_bot`, cold tank `T_cold`, pipe
+  meters `meter_out_1` / `meter_in_2` (`flow`, `T_supply`, `T_return`),
+  `ambient_1/2.T_amb`, `heater_1.cutoff_tripped`, chiller `T_drive`, `Q_drive`,
+  `COP_used`, `Q_cold`, `P_peltier`, `duty`. pump_1's flow *is* `meter_out_1.flow`.
+- **Heater** heats 70 % top / 30 % mid. pipe_12 draws from the top, the return
+  enters the bottom.
+- **Q_cold is no longer used anywhere.** The ESP32 computes it as
+  `COP_used · Q_drive`, so it carries nothing new (old open decision 2). The
+  RLS now uses the *measured* heat flows instead: `Q_out` (meter_out_1) on the hot
+  side → UA_hot alone; `Q_drive` (meter_in_2) on the cold side → UA_cold and COP.
+- **MPC** every 300 s (`decision_period_s`). It decides `P_heater` and `Q_drive`
+  and outputs **duties 0..1** for `setpoint_request` (`heater_1`, `pump_1`,
+  `chiller_1`).
+- **Sim:** `SyntheticRig`/`ThermostatPolicy` replaced by `Twin` + `RuleController`
+  (KSD301 at 60/50 °C, STM32 hold at 59/57 °C, pipe-leg and drive-exchanger losses
+  from docs/models.md, all true params in one `TWIN_TRUTH` dict).
+- Tests and the example were ported to the new API: **26 tests pass**.
+
+**Bugs found while porting**
+
+| Problem | Fix |
+|---|---|
+| OSQP hit its iteration limit on the fixed-schedule QP | `adaptive_rho_interval=25` (converges in ~0.4 s, cost = MILP) |
+| Closed loop: chiller kept dropping out, cold tank +12 K over bound | the MPC asked for tiny drive heat → pump_1 at 2 % → ~1.5 K pipe loss → T_drive < 45 °C. Added `min_run_flow_lpm` (0.15 L/min), a 1 K `drive_margin_K`, and linearised advection at ≥ that flow. 17 K·h → 0.07 K·h over bound in 24 h |
+| Stagnant pipe: measured T_drive shows cooled pipe water | step-0 T_drive is trusted only while pump_1 flows |
+
+**Results (twin, 48 h):** MPC −8 % energy cost vs the rule baseline, −10 % heater
+energy in peak hours; worst cold overshoot +1.4 K for a few minutes when the
+pump_2 load starts (baseline: none). Full table in README.
+
+**Open decisions now**
+1. **COP on the real rig.** On the rig the cold tank is only cooled by the
+   Peltier's few watts, so the cold-tank RLS will not find COP_nominal there.
+   Keep COP as a software constant and estimate only UA_cold, or model the Peltier?
+2. **pump_2 setpoint.** The keeper accepts `pump_2` requests; the MPC sends none.
+   Who owns pump_2?
+3. `UA_drive` (6.5 W/K) and the supply-leg loss are not in the contract.
+4. Site 3 (digital-twin node) is not modelled.
+

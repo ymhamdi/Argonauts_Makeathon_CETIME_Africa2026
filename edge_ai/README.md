@@ -2,10 +2,11 @@
 
 Hub/training-side Python module (on-device deployment is a later step). It
 estimates the rig's state in three recurrent stages and feeds a receding-horizon
-MPC that picks heater, chiller and pump_1 setpoints.
+MPC that picks heater, chiller and pump_1 duties. Names and topology follow
+contract v3 (`contract/site.example.json` + `docs/models.md` on `mayssam/multi-node`).
 
 ```
-telemetry (5 s, contract names)
+*.verified telemetry (5 s windows, contract v3 names)
    │  config.Measurement.from_telemetry      ← the ONLY place that knows contract names
    ▼
 Stage 1  kalman.TankKalmanFilter     x_t = [T_hot layers, T_cold layers, d_cold]
@@ -13,23 +14,23 @@ Stage 2  rls.ThermalParamEstimator   θ_t = UA_hot, UA_cold, COP   (+ a-priori r
 Stage 3  gru.GRUForecaster           h_t = forecast of x_t over the horizon (or Persistence)
    │  state.ThreeStageState.mpc_inputs()
    ▼
-mpc.HeatMPC.solve()  →  MPCResult.setpoints(site)   every 15 min
+mpc.HeatMPC.solve()  →  MPCResult.setpoint_requests()   every decision_period_s (300 s)
 ```
 
 ## Layout
 
 | File | What |
 |---|---|
-| `edge_ai/config.py` | Contract mapping (`SiteConfig`, `VarRef`), physical params, priors, noise and RLS settings, `Measurement` adapter |
-| `edge_ai/thermal.py` | Grey-box RC model `C dT/dt = Q_in − Q_out − UA (T − T_amb)` with N layers per tank, exact ZOH discretisation, `stored_energy_kwh` |
+| `edge_ai/config.py` | Contract mapping (`SiteConfig`, `VarRef`, `MeterConfig`), physical params, priors, noise and RLS settings, `Measurement` adapter (incl. pipe-meter heat `Q = flow·ρ·c_p·ΔT`) |
+| `edge_ai/thermal.py` | Grey-box RC model `C dT/dt = Q_in − Q_out − UA (T − T_amb)` with N layers per tank, pipe_12 advection (top out, bottom in), drive-exchanger heat, exact ZOH discretisation, `stored_energy_kwh` |
 | `edge_ai/kalman.py` | Stage 1: linear time-varying KF, per-row missing-data handling, Joseph update, innovation + NIS exposed |
 | `edge_ai/rls.py` | Stage 2: RLS with forgetting factor λ ∈ [0.99, 0.999], windup guard, `RLSUpdate` residual records |
 | `edge_ai/gru.py` | Stage 3: `Forecaster` protocol, `PersistenceForecaster`, `GRUForecaster` (PyTorch, lazy import) |
 | `edge_ai/state.py` | `ThreeStageState`: runs stages 1→2→3, `snapshot()`, `mpc_inputs()`, JSON `checkpoint()`/`restore()` |
-| `edge_ai/mpc.py` | `HeatMPC`: cvxpy MILP (HiGHS), or convex QP (OSQP) when the chiller schedule is fixed |
-| `edge_ai/sim.py` | Synthetic "truth" rig + thermostat baseline + dataset generator |
-| `tests/` | 24 tests (pytest), including an 8 h closed-loop MPC run on the synthetic rig |
-| `examples/closed_loop.py` | MPC vs thermostat on the same rig, seed and tariff |
+| `edge_ai/mpc.py` | `HeatMPC`: cvxpy MILP (HiGHS), or convex QP (OSQP) when the chiller schedule is fixed; outputs duties 0..1 |
+| `edge_ai/sim.py` | `Twin` (simulation twin, true params in `TWIN_TRUTH`), `RuleController` baseline, dataset generator |
+| `tests/` | 26 tests (pytest), including an 8 h closed-loop MPC run on the twin |
+| `examples/closed_loop.py` | MPC vs rule baseline on the same twin, seed and tariff |
 
 ## Setup and run
 
@@ -38,7 +39,7 @@ cd edge_ai
 uv venv --python 3.12 .venv            # or python -m venv .venv
 uv pip install --python .venv/bin/python -e '.[test]'
 uv pip install --python .venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu   # Stage 3 only
-.venv/bin/python -m pytest              # ~70 s
+.venv/bin/python -m pytest              # ~2.5 min (-m "not slow" skips the closed loop)
 .venv/bin/python examples/closed_loop.py --hours 48 [--gru]
 ```
 
@@ -46,33 +47,40 @@ Dependencies: numpy, scipy, cvxpy (brings OSQP and HiGHS), plus optional torch a
 
 ## Design notes
 
-**Stage 1: why a linear KF, not an EKF.** Pump_1 flow is a measured input, so for a
-given sample the RC model, advection included, is linear in the state. A linear
-time-varying KF (A re-discretised each step) is exact for that model, so an EKF
-would add nothing. One real nonlinearity is left unmodelled: buoyancy mixing when
-the bottom heater makes a lower layer hotter than the one above. The synthetic rig
-includes it, and the filter absorbs it through a larger hot-tank process noise
-(`q_temp_hot`, tuned on the sim; re-tune on rig data). If real data shows
-persistent layer inversions, add a mixing step after the prediction (that *is*
-the EKF-style extension).
+**Stage 1: why a linear KF, not an EKF.** The pipe flow (`meter_out_1.flow`, the
+same sensor as `pump_1.flow_rate`) is a measured input, so for a given sample the
+RC model, advection included, is linear in the state. A linear time-varying KF (A
+re-discretised each step) is exact for that model, so an EKF would add nothing.
+Inputs: `P_heater`, pipe flow, `meter_out_1.T_return` (the water re-entering the
+bottom), `chiller_1.Q_drive`, `ambient_1/2.T_amb`. Measurements: the 4 DS18B20
+layers plus, while water flows, `meter_out_1.T_supply` as a second view of the top
+layer. Sensor noise defaults to the DS18B20's ±0.5 °C (σ ≈ 0.29 K).
+`chiller_1.Q_cold` is never used: the ESP32 computes it as `COP_used · Q_drive`,
+so it carries no information beyond Q_drive.
 
 **Stage 1: pump_2.** It has no flow sensor, so nothing uses its flow. Its thermal
 effect on the cold tank is the augmented state `d_cold` (W, random walk), which
-the KF estimates as an unknown. On the sim it tracks a 15 W load to about 2 W RMSE.
+the KF estimates as an unknown. Its `flow_rate` is null in the contract and is not
+read at all; only its `duty` is used, to know whether it runs.
 
 **Stage 2: regressions.** Whole-tank energy balances, where mixing and advection
 cancel out:
-- hot: `P_heater − C_hot·dT̄/dt = UA_hot·(T̄ − T_amb) + (1/COP)·Q_cold`. UA_hot and
-  1/COP are estimated jointly because both enter linearly.
-- cold: `C_cold·dT̄/dt + Q_cold = UA_cold·(T_amb − T̄)`. This updates only while
-  pump_2 is known to be off. If P_pump_2 is missing, the sample is skipped.
+- hot: `P_heater − Q_out − C_hot·dT̄/dt = UA_hot·(T̄ − T_amb_1)`, with `Q_out` the
+  heat leaving through pipe_12, *measured* by `meter_out_1`. Only UA_hot is left.
+- cold: `C_cold·dT̄/dt = UA_cold·(T_amb_2 − T̄) − COP·Q_drive`, with `Q_drive`
+  measured at `meter_in_2`. UA_cold and COP are estimated jointly. This updates
+  only while pump_2 is known to be off (`duty` < `pump_2_on_duty`). If its duty is
+  missing, the sample is skipped.
+- Windows of `RLSConfig.window_s` = 300 s; a window whose inputs are < 80 % present
+  is skipped rather than biasing the balance.
 
 Priors are constructor arguments (`ThetaPrior`). Every update returns
 `RLSUpdate(e_prior, s_prior, …)`, and the KF returns `innovation`, `S_diag` and
 `nis`, so a CUSUM/plausibility check can be added on top without touching the
 estimators.
 
-**Stage 3.** The GRU takes the decimated Stage-1 history (15-min means of `x_t`,
+**Stage 3.** The GRU takes the decimated Stage-1 history (means of `x_t` per
+`decision_period_s`, 300 s by default,
 including `d_cold`) plus sin/cos time of day, and outputs direct multi-step
 deltas from the last state. It doesn't take θ_t as input and produces no
 predictive-maintenance output. Any object with `step_s`, `horizon`, `lookback`
@@ -85,23 +93,40 @@ is a small MILP (~24 binaries). The simplest solver is **HiGHS**, which already
 ships with cvxpy and scipy: no new dependency, ~0.5–1.5 s per solve. When the
 on/off schedule is fixed (`MPCInputs.chiller_schedule`), the problem becomes
 convex and is solved with **OSQP**. Its cost matches the MILP's to within 2%
-(tested). The OSQP path needed variable/objective scaling and moderate penalty
-weights to converge. With `w_safety ≥ 1e3`, ADMM stalls.
+(tested). The OSQP path needed variable/objective scaling, moderate penalty
+weights and frequent ρ adaptation (`adaptive_rho_interval=25`) to converge. With
+`w_safety ≥ 1e3` or OSQP's default ρ schedule, ADMM stalls.
+
+Decision variables per step: `P_heater`, `Q_drive` (drive heat sent to the
+chiller; cold = COP·Q_drive) and the chiller's on/off bit. The loop is closed as a
+heat draw: the hot tank loses `Q_drive / (1 − expected_loss_pct)`.
 
 MPC details:
 - **Cutoff:** `cutoff_tripped` forces `P_heater = 0` over the whole horizon. An
   unknown bit is treated as tripped (`cutoff_missing_is_tripped`).
-- **Drive temperature:** step 0 uses the *measured* T_drive. Later steps use the
-  predicted top-layer temperature, checked at both the start and the end of each
-  step.
+- **Drive temperature:** step 0 uses the *measured* T_drive, but only while pump_1
+  flows (a stagnant pipe reads its own cooled water, not the tank). Otherwise, and
+  for later steps, `T_top + T_drive_offset`, checked at both the start and the end
+  of each step, with a `drive_margin_K` (1 K) above `T_drive_min`.
+- **Minimum run flow:** while the chiller runs, pump_1 gets at least
+  `min_run_flow_lpm` (0.15 L/min), and the plan's `Q_drive` is at least what that
+  flow moves. Below it the supply leg loses more than `T_drive_offset` and the
+  chiller drops out on T_drive (found in the closed loop: at 0.04 L/min the leg
+  lost ~1.5 K).
 - **Temperature bands:** soft, with heavy penalties. "Safety" ≫ "use" ≫ energy.
   `use_backoff_K` tightens the usable bands to absorb plan/model mismatch.
-- **Linearisation:** pump_1 advection is linearised at the last measured flow.
-  The pump_1 flow target is computed from Q_cold, COP and a nominal ΔT across the
-  drive heat exchanger.
-- **Pump power:** pump_1 power is *estimated* (`P_nominal · flow/flow_max`)
-  because its sensor may be missing.
-- **pump_2:** not a decision variable, and absent from `setpoints()`.
+- **Linearisation:** advection is linearised at `max(measured flow,
+  min_run_flow_lpm)`. At 0 (pipe idle) the model would miss that starting the
+  chiller pulls cold return water up through the 2 L tank within minutes.
+- **Output:** `MPCResult.duties` = first-step duty (0..1) for `heater_1`, `pump_1`
+  and `chiller_1`; `setpoint_requests(plan_id)` gives the `{"value", "plan_id"}`
+  payloads for `argonauts.<site>.<machine>.setpoint_request`. The pump_1 duty comes
+  from the planned `Q_drive` by inverting the drive-exchanger law
+  (`UA_drive_prior`); the chiller duty is the fixed `on_duty`.
+- **Electricity:** heater + Peltier (`P_nominal · on_duty` while running) + pump_1
+  (estimated, ∝ Q_drive; `P_pump` is optional/estimated in the contract).
+- **pump_2:** not a decision variable, and absent from the setpoint requests (see
+  open point below).
 
 **How the MPC uses h_t, and why only part of it.** A forecast of tank temperatures
 depends on the policy that ran while the training data was recorded. The MPC
@@ -114,62 +139,75 @@ make the GRU target the exogenous signals (d_cold, T_amb, demand) explicitly.
 
 ## Synthetic validation (what the tests check)
 
-| Check | Result on the sim |
+All on `sim.Twin` (true parameters in `TWIN_TRUTH`: UA_hot 0.5, UA_cold 0.3, COP 0.7,
+40 W pump_2 cold load 12:00–18:00), driven by `RuleController`, DS18B20 noise
+(σ 0.29 K) and 1 % dropouts.
+
+| Check | Result on the twin |
 |---|---|
-| KF RMSE vs raw sensor (σ = 0.1 K) | 0.07 / 0.08 / 0.10 / 0.04 K, below raw on every layer |
-| RLS from wrong priors (UA_hot 1.0→1.4, UA_cold 0.5→0.35, COP 0.7→0.6), 24 h | all within 5% (typically < 1%) |
-| RLS tracking UA_hot drift (doubling in a day, λ = 0.99) | within 8% |
-| d_cold (pump_2 load) estimate | ≈ 2 W RMSE on a 15 W step |
+| KF RMSE vs raw sensors | 0.13 / 0.13 / 0.13 / 0.12 K vs 0.29 K raw, below raw on every layer |
+| RLS from wrong priors (UA_hot 1.0, UA_cold 0.6, COP 0.4), 24 h | all within 5 % (test bound 10 %) |
+| RLS tracking a UA_hot step ×2 at 12 h (λ = 0.99), 30 h | 0.97 vs 1.0 W/K |
+| Cold RLS without pump_2 state | no update, prior untouched |
+| d_cold (pump_2 load) estimate | ≈ 4.7 W RMSE on a 0/40 W schedule (incl. the steps) |
+| `Q_cold` from the ESP32 ignored | filter output identical for any `Q_cold` |
 | GRU vs persistence on held-out days | lower RMSE (test) |
-| MPC: cutoff, drive temperature, missing pump_2, fallback, peak shifting, MILP≈OSQP | pass |
-| Closed loop 8 h (KF + RLS + MPC on the rig) | hot tank < 60 °C, cold tank within use band + 1.5 K, no chiller start below T_drive_min |
+| MPC: cutoff, drive temperature, stagnant-pipe T_drive, missing pump_2, fallback, peak shifting, MILP≈OSQP | pass |
+| Closed loop 8 h (KF + RLS + MPC on the twin) | hot tank < 60 °C, cold tank within use band + 1.5 K, no chiller start below T_drive_min |
 
-### Closed loop, 24 h, same rig/seed/TOU tariff (`examples/closed_loop.py`, peak 0.5 vs off-peak 0.1 per kWh, 10:00–16:00)
+### Closed loop, same twin/seed/TOU tariff (`examples/closed_loop.py`, peak 0.5 vs off-peak 0.1 per kWh, 10:00–16:00)
 
-| Policy | Energy cost | Heater kWh in peak | Cold tank > 12 °C | K·h above | Worst overshoot | Mean solve |
-|---|---|---|---|---|---|---|
-| Thermostat baseline | 0.276 | 0.345 | 0.00 h | 0.00 | 0.00 K | – |
-| MPC, persistence, back-off 0 | 0.208 (−25%) | 0.253 | 1.75 h | 0.39 | 0.94 K | 1.7 s |
-| MPC, persistence, back-off 0.5 K | 0.212 (−23%) | 0.261 | 0.34 h | 0.42 | 2.46 K | 1.9 s |
-| MPC, GRU, back-off 0.5 K | 0.214 (−22%) | 0.260 | 0.34 h | 0.42 | 2.46 K | 1.1 s |
-| **MPC, GRU, back-off 1.0 K (default)** | 0.215 (−22%) | 0.262 | 0.28 h | 0.27 | 1.97 K | 1.1 s |
+The rule baseline acts every 5 s window (local thermostat); the MPC every 300 s.
+Energy cost counts heater + pump_1 + Peltier.
 
-Read honestly: the cost saving is real on the sim. **But the MPC is not yet as good
-as the thermostat on cold comfort.** A short ~2 K overshoot remains (~15–20 min).
-The thermostat avoids it by over-cooling to 8 °C, at extra cost. On this sim, the
-GRU forecast of `d_cold` gives no measurable gain over persistence. Not yet
-investigated: whether the spike comes from the pump_2 load starting mid-step under
-the 15-min ZOH, or from the chiller being blocked by T_drive at that moment. A
-shorter MPC step (handover: 5 min) or a 1–2-step input hold are the obvious knobs.
-These numbers come from the synthetic rig only: real-rig numbers need real data.
+| Run | Policy | Energy cost | Heater kWh in peak | Cold tank > 12 °C | K·h above | Worst overshoot | Mean solve |
+|---|---|---|---|---|---|---|---|
+| 24 h | Rule baseline | 0.240 | 0.355 | 0.00 h | 0.00 | 0.00 K | – |
+| 24 h | **MPC, persistence (default)** | 0.223 (−7 %) | 0.322 (−9 %) | 0.12 h | 0.07 | 1.41 K | 0.39 s |
+| 48 h | Rule baseline | 0.483 | 0.718 | 0.00 h | 0.00 | 0.00 K | – |
+| 48 h | **MPC, persistence (default)** | 0.445 (−8 %) | 0.643 (−10 %) | 0.12 h | 0.07 | 1.41 K | 0.44 s |
 
-## Contract discrepancies (flagged, not guessed)
+The 48 h overshoot equals the 24 h one: it all happens on day 1, at the first
+pump_2 load start; day 2 stays in band (not yet checked why: likely better-settled
+θ_t and d_cold estimates).
+Earlier figures (−22 % vs a thermostat) were on the old rig, tariff and cost
+accounting and are not comparable.
 
-The task says `docs/variables.md` and `contract/site.json` are the source of truth.
-**Neither exists on any branch.** The only contract is
-`contract/site.example.json` on `mayssam/trust-layer` (not merged to `main`), and
-it disagrees with the task spec:
+Read honestly: the MPC saves money and shifts heater energy out of the peak, but
+**the rule baseline still has better cold comfort**: the MPC lets the 1 L cold tank
+go ~1.4 K over 12 °C for a few minutes when the 40 W pump_2 load first switches
+on at 12:00. The persistence forecast can't see that step coming, and at 40 W the tank
+warms ~0.6 K/min, faster than a 5-min decision can react. A real demand forecast
+(GRU retargeted at d_cold, or a known schedule) is the lever; a larger
+`use_backoff_K` is the cheap one. These numbers come from the twin only.
 
-| # | Topic | Task spec | `site.example.json` / handover | What the code does |
-|---|---|---|---|---|
-| 1 | Source of truth | `docs/variables.md`, `contract/site.json` | absent; only `site.example.json` on `mayssam/trust-layer` | defaults follow the task spec; all names in `config.py` |
-| 2 | heater_1 vars | `P_heater` | `T_out`, `P_el` | `HeaterConfig.power_var` |
-| 3 | tank_hot_1 layers | `T_top, T_mid, T_bot` (3) | `T_top, T_bottom` (2); handover A3/A5: **4-layer** EKF | N layers = `len(node_vars)`; any N works |
-| 4 | tank_cold_1 | `T_cold` (1) | `T_top, T_bottom` (2) | same, N from `node_vars` |
-| 5 | pump_1 vars | `flow_rate`, `P_pump` | `flow`, `P_el` | `PumpConfig` |
-| 6 | chiller_1 vars | `T_drive`, `Q_cold` | `T_hot_in`, `T_cold_out`, `P_el`; **no Q_cold** | `ChillerConfig` |
-| 7 | params | `UA_loss`, `volume_m3`, `COP_nominal`, `T_drive_min` | `volume_l`; `cop_nominal`; **no UA_loss**; T_drive_min only as `inputs[0].T_in_min = 45` | priors are constructor args; UA priors (1.0 / 0.5 W/K) are placeholders |
-| 8 | pump_2 | P_pump only, no flow | **not in the contract**; which loop it serves is unspecified | *assumed* cold-side distribution pump; load = `d_cold` |
-| 9 | `cutoff_tripped`, `T_amb` | interlock bit; one T_amb per node | **absent**; no machine id. `site.example` is one site with 2 ESP32s; handover B1 says node1 = site1, node2 = site2 | placeholders `heater_1.cutoff_tripped`, `node1.T_amb`, `node2.T_amb` |
-| 10 | **Q_cold provenance** | measured | handover A4: "software forces Q_cold = COP × Q_heat" on the Peltier | ⚠ if firmware *computes* Q_cold from a fixed COP, RLS will just recover that constant. COP needs an independent Q_cold (cold-loop flow + ΔT, or the cold-tank balance) |
-| 11 | COP definition | COP_nominal | Peltier: Q_cold/P_el; absorption: Q_cold/Q_heat | absorption convention (Q_drive drawn from the hot tank) |
-| 12 | MPC period | ~15 min | handover A2/A5: 5 min | `MPCConfig.dt` |
-| 13 | Setpoint message | — | `*.setpoint` "owned by control team", no schema | `MPCResult.setpoints()` returns `{machine: {var: value}}`, chiller as `run` + `Q_cold` |
-| 14 | Bounds | safety + usability | hot `T_max 60` (hardware thermostat), cold `T_min 5`, chiller cold `T_out 12`, cold tank `T_in_max 18` | hot safety ≤ 58 °C (2 K under cutoff), cold safety ≥ 5 °C, cold use ≤ 12 °C; all in `SiteConfig` |
+Two closed-loop failures found and fixed while porting to contract v3:
+1. OSQP stalled (`user_limit`) on the fixed-schedule QP → `adaptive_rho_interval=25`.
+2. The chiller kept dropping out: the MPC asked for tiny Q_drive → pump_1 at 2 %
+   duty → ~1.5 K supply-leg loss → T_drive < 45 °C. Cold tank up to +12 K over
+   bound (17 K·h in 24 h). Fixed with `min_run_flow_lpm`, `drive_margin_K` and the
+   linearisation floor (→ 0.07 K·h).
 
-Building a `SiteConfig` from a settled `site.json` should be a short factory in
-`config.py`, once the contract has the fields above (layer variables, UA priors,
-T_drive_min, pump_2, cutoff, T_amb).
+## Contract v3: remaining gaps (flagged, not guessed)
+
+Names now follow `contract/site.example.json` v3 and `docs/models.md` on
+`mayssam/multi-node` (not yet merged into `main`). What the contract still doesn't
+settle, and what the code does meanwhile:
+
+| # | Topic | Contract v3 | What the code does |
+|---|---|---|---|
+| 1 | **COP on the real rig** | `Q_cold` is *emulated* (`COP_used · Q_drive`); the Peltier's real cooling is "a few W", never compare it with Q_cold | ⚠ the cold-tank RLS regresses the tank on Q_drive. On the twin the emulated cold really cools the tank, so COP is recovered. **On the rig it will converge to the Peltier's tiny real effect, not COP_nominal.** Decide: keep COP as a software constant (`COP_used`) and only estimate UA_cold, or model the Peltier separately |
+| 2 | pump_2 setpoint | `setpoint_request` accepted for `heater_1`, `pump_1`, `chiller_1` **and `pump_2`** | the MPC sends no pump_2 request (demand side, no flow sensor). If the keeper/STM32 expects one, pump_2 falls back to its local schedule. Decide who owns pump_2 |
+| 3 | Drive exchanger UA | not in the contract | `ChillerConfig.UA_drive_prior = 6.5 W/K` (docs/models.md simulator value), used for `Q_drive_max` and the pump_1 duty |
+| 4 | Supply-leg loss | only `pipe_12.expected_loss_pct = 5` | `T_drive_offset = −0.5 K`, `min_run_flow_lpm = 0.15`, `pipe_loss_frac = 0.05`; twin uses UA_leg 0.19 W/K |
+| 5 | `cutoff_tripped` | status bit, "logging/alerts only, never the interlock" | the MPC still forces the heater to 0 when it is set, and treats a *missing* bit as tripped (`cutoff_missing_is_tripped`). Conservative; switch off if the bit is unreliable |
+| 6 | Hot-tank bounds | `T_max 60`, `T_in_min 40`, `T_out_nominal 55` | safety ≤ 58 °C (STM32 cuts at 59, KSD301 at 60); `T_in_min` unused |
+| 7 | Cold-tank bounds | `T_min 5`, `T_in_max 18`, chiller `T_cold_nominal 12` | safety ≥ 5 °C, use ≤ 12 °C |
+| 8 | Site 3 (digital twin node) | `twin_*` machines, `meter_in_3` | not modelled: one `SiteConfig` = site1 + site2 |
+| 9 | `P_pump` | estimated, optional | read if present, never required |
+
+Building a `SiteConfig` from `site.json` should be a short factory in
+`config.py`; all names and params above already live there.
 
 ## Non-goals (not built)
 

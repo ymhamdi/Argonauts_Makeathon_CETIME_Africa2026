@@ -1,196 +1,266 @@
-"""Synthetic rig for validating the stack before real data exists.
+"""Simulation twin of the rig (contract v3 topology) for end-to-end tests.
 
-The "truth" plant uses the same RC structure as the estimators but with its own
-(true, unknown-to-the-estimator) parameters, optional UA drift, a pump_2 cold
-load nobody measures, a hardware cutoff at 60 degC, sensor noise and dropouts.
-It emits telemetry keyed by the *contract* names from ``SiteConfig`` so the
-adapter in ``config.Measurement`` is exercised too.
+Uses the SAME RC model as Stage 1 (``thermal.py``) with KNOWN true parameters from
+``TWIN_TRUTH`` (one dict), plus the pipe and drive exchanger of docs/models.md:
+
+  heater (70 % top / 30 % mid) -> tank_hot_1 (3 layers) -> pipe_12 supply leg -> chiller_1
+  drive exchanger (Q_drive) -> return leg -> tank_hot_1 bottom.   chiller: Q_cold = COP * Q_drive
+  cools tank_cold_1; pump_2 draws a cold load from it (unmeasured: flow_rate always null).
+
+Synthetic assumption (flagged in README): in the twin the emulated absorption chiller
+REALLY cools the cold tank by COP * Q_drive. On the rig only the Peltier's few watts
+do (docs/variables.md); the cold side there needs its own model.
+
+Interlocks as in docs/models.md: KSD301 opens at 60 degC and closes at 50 degC (sets
+``cutoff_tripped``); the STM32 holds the heater at 0 from 59 degC until 57 degC;
+Peltier/chiller off below T_drive_min or at T_min. Trips can be injected.
+
+Telemetry is keyed by contract names (``SiteConfig``) with DS18B20-like noise and
+dropouts, every 5 s window like the ESP32 sends it.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
-from typing import Optional
+from dataclasses import dataclass, field, replace
+from typing import Callable, Optional
 
 import numpy as np
 
-from .config import CP_WATER, LPM_TO_M3S, RHO_WATER, SiteConfig
-from .thermal import IU_D, IU_PH, IU_QC, IU_TAC, IU_TAH, Theta, discrete_model
+from .config import DS18B20_SD, Measurement, SiteConfig, meter_heat_w
+from .thermal import (IU_DC, IU_PH, IU_QD, IU_TAC, IU_TAH, IU_TRET, N_U, Theta, discrete_model, drive_heat,
+                      flow_for_drive_heat, loop_conductance)
+
+# ---- the ONE place with the twin's "true" parameters --------------------------------
+TWIN_TRUTH: dict = {
+    "UA_hot": 0.5,  # W/K
+    "UA_cold": 0.3,  # W/K
+    "COP": 0.7,  # Q_cold / Q_drive
+    "UA_leg": 0.19,  # W/K per pipe leg (docs/models.md: ~5 % loss)
+    "UA_drive": 6.5,  # W/K drive exchanger (docs/models.md)
+    "T_amb_mean": (24.0, 23.0),  # site1, site2
+    "T_amb_amp": (1.5, 1.5),  # daily sine amplitude
+    "cold_load_w": 40.0,  # cold demand drawn through pump_2 while it runs
+    "pump2_hours": (12.0, 18.0),  # daily window pump_2 runs
+    "pump2_duty": 0.6,
+}
 
 
 @dataclass
-class TruthParams:
-    UA_hot: float = 1.4
-    UA_cold: float = 0.35
-    COP: float = 0.6
-    UA_hot_drift_per_day: float = 0.0  # W/K per day (e.g. insulation getting wet)
-    pump2_load_w: float = 15.0  # heat gain of the cold tank while pump_2 runs
-    pump2_power_w: float = 4.0
-    pump2_hours: tuple[float, float] = (13.0, 18.0)  # daily on-window (local hours)
-    T_amb_mean: float = 25.0
-    T_amb_amp: float = 4.0  # daily sine amplitude
-    cutoff_on: float = 60.0
-    cutoff_off: float = 55.0
-    noise_T: float = 0.1
-    noise_P: float = 2.0
-    noise_flow: float = 0.02
-    p_dropout: float = 0.02  # per-variable missing probability
+class TwinConfig:
+    truth: dict = field(default_factory=lambda: dict(TWIN_TRUTH))
+    sd_T: float = DS18B20_SD  # temperature sensor noise (configurable)
+    sd_flow: float = 0.02  # L/min
+    sd_P: float = 2.0  # W
+    p_dropout: float = 0.01  # per-variable missing probability (not for status bits)
+    cop_used: float = 0.7  # COP_used the ESP32 signs (contract prior)
+    trips: tuple[tuple[float, float], ...] = ()  # forced KSD301-open windows (t0, t1) in s
+    ua_hot_change: Optional[tuple[float, float]] = None  # (t, factor): fouling / insulation loss
+    ua_cold_change: Optional[tuple[float, float]] = None
+    cold_load_fn: Optional[Callable[[float], float]] = None  # overrides the pump_2 schedule (W)
+    seed: int = 0
 
 
 @dataclass
-class Command:
-    P_heater: float = 0.0  # W
-    Q_cold: float = 0.0  # W cold requested
-    flow_1_lpm: float = 0.0
+class Duties:
+    heater: float = 0.0
+    pump_1: float = 0.0
+    chiller: float = 0.0
+    pump_2: Optional[float] = None  # None = twin's own pump_2 schedule (demand side)
 
 
-class SyntheticRig:
-    def __init__(self, site: SiteConfig, truth: TruthParams = TruthParams(), T0=None, t0: float = 0.0, seed: int = 0):
-        self.site, self.p = site, truth
-        self.rng = np.random.default_rng(seed)
+class Twin:
+    def __init__(self, site: SiteConfig, cfg: TwinConfig = TwinConfig(), T0=None, t0: float = 0.0):
+        self.site, self.cfg, self.tr = site, cfg, cfg.truth
+        self.rng = np.random.default_rng(cfg.seed)
         self.t = t0
-        self.T = np.array(T0 if T0 is not None else [40.0] * site.n_hot + [15.0] * site.n_cold, float)
-        self.cutoff = False
-        self.applied = Command()
-        self.q_cold_actual = 0.0
+        self.T = np.array(T0 if T0 is not None else [45.0, 44.0, 42.0, 14.0], float)
+        self.T_drive = float(self.T_amb(1))
+        self.ksd_open = False
+        self.stm32_hold = False
+        self.flow = 0.0
+        self.P_heater = 0.0
+        self.Q_drive = 0.0
+        self.T_ret1 = self.T[site.n_hot - 1]
+        self.T_ret2 = self.T_drive
+        self.d_cold = 0.0
+        self.duties = Duties()
+        self.pump2_duty = 0.0
+        self.chiller_on = False
         self._cache: dict = {}
 
-    # ---------------------------------------------------------------- exogenous
+    # ---------------------------------------------------------------- truth
+    def theta_true(self, t: Optional[float] = None) -> Theta:
+        t = self.t if t is None else t
+        ua_h, ua_c = self.tr["UA_hot"], self.tr["UA_cold"]
+        if self.cfg.ua_hot_change and t >= self.cfg.ua_hot_change[0]:
+            ua_h *= self.cfg.ua_hot_change[1]
+        if self.cfg.ua_cold_change and t >= self.cfg.ua_cold_change[0]:
+            ua_c *= self.cfg.ua_cold_change[1]
+        return Theta(ua_h, ua_c, self.tr["COP"])
+
     def hour(self, t: Optional[float] = None) -> float:
         return ((self.t if t is None else t) / 3600.0) % 24.0
 
-    def T_amb(self, t: Optional[float] = None) -> float:
+    def T_amb(self, site_idx: int, t: Optional[float] = None) -> float:
         h = self.hour(t)
-        return self.p.T_amb_mean + self.p.T_amb_amp * math.sin(2 * math.pi * (h - 9.0) / 24.0)
+        return self.tr["T_amb_mean"][site_idx] + self.tr["T_amb_amp"][site_idx] * math.sin(2 * math.pi * (h - 9.0) / 24.0)
 
-    def pump2_on(self, t: Optional[float] = None) -> bool:
-        a, b = self.p.pump2_hours
-        return a <= self.hour(t) < b
+    def _pump2(self, t: float) -> tuple[float, float]:
+        """(duty, cold load W) of the demand side."""
+        if self.cfg.cold_load_fn is not None:
+            load = max(0.0, float(self.cfg.cold_load_fn(t)))
+            return (self.tr["pump2_duty"] if load > 0 else 0.0), load
+        a, b = self.tr["pump2_hours"]
+        on = a <= self.hour(t) < b
+        return (self.tr["pump2_duty"] if on else 0.0), (self.tr["cold_load_w"] if on else 0.0)
 
-    def UA_hot_true(self) -> float:
-        return self.p.UA_hot + self.p.UA_hot_drift_per_day * self.t / 86400.0
+    def _tripped_forced(self) -> bool:
+        return any(a <= self.t < b for a, b in self.cfg.trips)
 
     # ---------------------------------------------------------------- dynamics
-    def step(self, cmd: Command, dt: float) -> dict:
-        s, p = self.site, self.p
-        ch = s.chiller
+    def step(self, d: Duties, dt: float) -> dict:
+        s, tr = self.site, self.tr
+        nh = s.n_hot
+        Ta1, Ta2 = self.T_amb(0), self.T_amb(1)
         T_top = self.T[0]
-        # hardware thermostat on the heater (hysteresis)
-        if T_top >= p.cutoff_on:
-            self.cutoff = True
-        elif T_top <= p.cutoff_off:
-            self.cutoff = False
-        P_h = 0.0 if self.cutoff else float(np.clip(cmd.P_heater, 0.0, s.heater.P_max))
-        flow = float(np.clip(cmd.flow_1_lpm, 0.0, s.pump_1.flow_max_lpm))
-        # chiller physics: needs drive temperature and drive-side flow
-        q_drive_max = RHO_WATER * CP_WATER * flow * LPM_TO_M3S * ch.drive_dT_nominal
-        q_cold = float(np.clip(cmd.Q_cold, 0.0, min(ch.Q_cold_max, p.COP * q_drive_max)))
-        if T_top + ch.T_drive_offset < ch.T_drive_min:
-            q_cold = 0.0
-        d = p.pump2_load_w if self.pump2_on() else 0.0
-        theta = Theta(self.UA_hot_true(), p.UA_cold, p.COP)
-        key = (round(flow, 4), round(theta.UA_hot, 4), dt)
+        # KSD301 (hardware) + forced trips; STM32 hold at T_max - 1
+        if T_top >= 60.0:
+            self._ksd_phys = True
+        elif T_top <= 50.0:
+            self._ksd_phys = False
+        self.ksd_open = self._ksd_phys or self._tripped_forced()
+        if T_top >= 59.0:
+            self.stm32_hold = True
+        elif T_top <= 57.0:
+            self.stm32_hold = False
+        heater_ok = not (self.ksd_open or self.stm32_hold)
+        duty_h = float(np.clip(d.heater, 0, 1)) if heater_ok else 0.0
+        self.P_heater = s.heater.P_max * duty_h
+
+        self.flow = s.pump_1.flow_max_lpm * float(np.clip(d.pump_1, 0, 1))
+        g = loop_conductance(self.flow)
+        if g > 0:
+            self.T_drive = Ta1 + (T_top - Ta1) * math.exp(-tr["UA_leg"] / g)
+        else:
+            self.T_drive += (Ta2 - self.T_drive) * (1 - math.exp(-dt / 600.0))  # stagnant pipe cools
+        Tc = self.T[nh]
+        self.chiller_on = (d.chiller > 0 and g > 0 and self.T_drive >= s.chiller.T_drive_min
+                           and Tc > s.tank_cold.safety.lo)
+        self.Q_drive = drive_heat(g, self.T_drive, Ta2, tr["UA_drive"]) if self.chiller_on else 0.0
+        self.T_ret2 = self.T_drive - self.Q_drive / g if g > 0 else self.T_drive
+        self.T_ret1 = Ta1 + (self.T_ret2 - Ta1) * math.exp(-tr["UA_leg"] / g) if g > 0 else self.T[nh - 1]
+
+        if d.pump_2 is None:
+            self.pump2_duty, self.d_cold = self._pump2(self.t)
+        else:
+            self.pump2_duty = float(np.clip(d.pump_2, 0, 1))
+            self.d_cold = self.tr["cold_load_w"] * (self.pump2_duty > s.pump_2_on_duty)
+        th = self.theta_true()
+        key = (round(self.flow, 5), th.UA_hot, th.UA_cold, dt)
         dm = self._cache.get(key)
         if dm is None:
-            dm = self._cache[key] = discrete_model(s, theta, flow, dt)
-        u = np.zeros(5)
-        u[IU_PH], u[IU_QC], u[IU_TAH], u[IU_TAC], u[IU_D] = P_h, q_cold, self.T_amb(), self.T_amb(), d
+            if len(self._cache) > 4096:
+                self._cache.clear()
+            dm = self._cache[key] = discrete_model(s, th, self.flow, dt, loop="return")
+        u = np.zeros(N_U)
+        u[IU_PH], u[IU_TRET], u[IU_QD], u[IU_TAH], u[IU_TAC], u[IU_DC] = (
+            self.P_heater, self.T_ret1, self.Q_drive, Ta1, Ta2, self.d_cold)
         self.T = dm.A @ self.T + dm.B @ u
-        self._buoyancy_mix()
         self.t += dt
-        self.applied = Command(P_h, q_cold, flow)
-        self.q_cold_actual = q_cold
+        self.duties = replace(d, heater=duty_h)
         return self.telemetry()
 
-    def _buoyancy_mix(self) -> None:
-        """Energy-conserving inversion removal (hot water under colder water rises).
-
-        This is the nonlinearity the linear estimator does NOT model: it shows up as
-        model mismatch, which is what real data will look like."""
-        nh = self.site.n_hot
-        T = self.T[:nh]
-        changed = True
-        while changed:
-            changed = False
-            for i in range(nh - 1):
-                if T[i + 1] > T[i] + 1e-9:
-                    j = i + 1
-                    while j + 1 < nh and T[j + 1] > T[i]:
-                        j += 1
-                    T[i : j + 1] = T[i : j + 1].mean()
-                    changed = True
-        self.T[:nh] = T
+    _ksd_phys = False
 
     # ---------------------------------------------------------------- sensors
     def _n(self, v: float, sd: float) -> Optional[float]:
-        if self.rng.random() < self.p.p_dropout:
+        if self.rng.random() < self.cfg.p_dropout:
             return None
         return float(v + self.rng.normal(0.0, sd))
 
     def telemetry(self) -> dict:
-        s, p, a = self.site, self.p, self.applied
+        s, c, d = self.site, self.cfg, self.duties
         nh = s.n_hot
-        tel: dict = {m: {} for m in (s.tank_hot.machine_id, s.tank_cold.machine_id, s.heater.machine_id,
-                                     s.chiller.machine_id, s.pump_1.machine_id, s.pump_2.machine_id,
-                                     s.t_amb_hot.machine, s.t_amb_cold.machine, s.cutoff.machine)}
-        for i, v in enumerate(s.tank_hot.node_vars):
-            tel[s.tank_hot.machine_id][v] = self._n(self.T[i], p.noise_T)
-        for i, v in enumerate(s.tank_cold.node_vars):
-            tel[s.tank_cold.machine_id][v] = self._n(self.T[nh + i], p.noise_T)
-        tel[s.heater.machine_id][s.heater.power_var] = self._n(a.P_heater, p.noise_P)
-        tel[s.chiller.machine_id][s.chiller.t_drive_var] = self._n(self.T[0] + s.chiller.T_drive_offset, p.noise_T)
-        tel[s.chiller.machine_id][s.chiller.q_cold_var] = self._n(a.Q_cold, p.noise_P * 0.5)
-        tel[s.pump_1.machine_id][s.pump_1.flow_var] = self._n(a.flow_1_lpm, p.noise_flow)
-        tel[s.pump_1.machine_id][s.pump_1.power_var] = None  # P_pump_1: null/estimated in the contract
-        tel[s.pump_2.machine_id][s.pump_2.power_var] = self._n(p.pump2_power_w if self.pump2_on() else 0.0, 0.1)
-        tel[s.t_amb_hot.machine][s.t_amb_hot.name] = self._n(self.T_amb(), p.noise_T)
-        tel[s.t_amb_cold.machine][s.t_amb_cold.name] = self._n(self.T_amb(), p.noise_T)
-        tel[s.cutoff.machine][s.cutoff.name] = self.cutoff  # digital bit: never dropped here
+        Ta1, Ta2 = self.T_amb(0), self.T_amb(1)
+        mo, mi = s.meter_out, s.meter_in
+        flow_meas_1 = self._n(self.flow, c.sd_flow)
+        flow_meas_2 = self._n(self.flow, c.sd_flow)  # a different physical flowmeter
+        Ts1, Tr1 = self._n(self.T[0], c.sd_T), self._n(self.T_ret1, c.sd_T)
+        Ts2, Tr2 = self._n(self.T_drive, c.sd_T), self._n(self.T_ret2, c.sd_T)
+        # node 2's ESP32 formula: Q_drive from meter_in_2's own window values; null if any is missing
+        q_drive = (None if None in (flow_meas_2, Ts2, Tr2)
+                   else meter_heat_w(flow_meas_2, Ts2, Tr2, mi))
+        tel: dict = {
+            s.heater.machine_id: {s.heater.power_var: self._n(self.P_heater, c.sd_P),
+                                  s.heater.duty_var: d.heater, s.heater.cutoff_var: self.ksd_open},
+            s.tank_hot.machine_id: {v: self._n(self.T[i], c.sd_T) for i, v in enumerate(s.tank_hot.node_vars)},
+            s.tank_cold.machine_id: {v: self._n(self.T[nh + i], c.sd_T) for i, v in enumerate(s.tank_cold.node_vars)},
+            s.pump_1.machine_id: {s.pump_1.duty_var: d.pump_1, s.pump_1.power_var: s.pump_1.P_nominal * d.pump_1},
+            s.pump_2.machine_id: {s.pump_2.duty_var: self.pump2_duty, "flow_rate": None,
+                                  s.pump_2.power_var: s.pump_2.P_nominal * self.pump2_duty},
+            mo.machine_id: {mo.flow_var: flow_meas_1, mo.t_supply_var: Ts1, mo.t_return_var: Tr1},
+            mi.machine_id: {mi.flow_var: flow_meas_2, mi.t_supply_var: Ts2, mi.t_return_var: Tr2},
+            s.chiller.machine_id: {
+                s.chiller.t_drive_var: self._n(self.T_drive, c.sd_T),
+                s.chiller.p_peltier_var: 60.0 * d.chiller if self.chiller_on else 0.0,
+                s.chiller.duty_var: d.chiller if self.chiller_on else 0.0,
+                s.chiller.q_drive_var: q_drive,
+                s.chiller.cop_used_var: c.cop_used,
+                s.chiller.q_cold_var: None if q_drive is None else c.cop_used * q_drive,
+            },
+            s.t_amb_hot.machine: {s.t_amb_hot.name: self._n(Ta1, c.sd_T)},
+            s.t_amb_cold.machine: {s.t_amb_cold.name: self._n(Ta2, c.sd_T)},
+        }
         return tel
 
 
 @dataclass
-class ThermostatPolicy:
-    """Rule-based baseline used to generate data and as an MPC comparison."""
+class RuleController:
+    """Thermostat-style baseline with some excitation (used to generate data)."""
 
     hot_on: float = 50.0
     hot_off: float = 56.0
     cold_on: float = 11.0
-    cold_off: float = 8.0
+    cold_off: float = 7.0
+    pump_on_duty: float = 0.6
+    pump_idle_duty: float = 0.0
+    seed: int = 0
     _heat: bool = False
     _cool: bool = False
+    _duty_h: float = 1.0
+    _next_change: float = 0.0
 
-    def __call__(self, site: SiteConfig, T: np.ndarray) -> Command:
-        nh = site.n_hot
+    def __call__(self, site: SiteConfig, T: np.ndarray, t: float) -> Duties:
+        if not hasattr(self, "_rng"):
+            self._rng = np.random.default_rng(self.seed)
+        if t >= self._next_change:  # hourly random heater duty: excitation for the RLS
+            self._duty_h = float(self._rng.uniform(0.4, 1.0))
+            self._next_change = t + 3600.0
         if T[0] < self.hot_on:
             self._heat = True
         elif T[0] > self.hot_off:
             self._heat = False
-        Tc = float(np.mean(T[nh:]))
+        Tc = float(np.mean(T[site.n_hot:site.n_temps]))
         if Tc > self.cold_on:
             self._cool = True
         elif Tc < self.cold_off:
             self._cool = False
-        cool = self._cool and T[0] >= site.chiller.T_drive_min
-        return Command(
-            P_heater=site.heater.P_max if self._heat else 0.0,
-            Q_cold=site.chiller.Q_cold_max if cool else 0.0,
-            flow_1_lpm=site.pump_1.flow_max_lpm if cool else 0.0,
+        cool = self._cool and T[0] + site.chiller.T_drive_offset >= site.chiller.T_drive_min
+        return Duties(
+            heater=self._duty_h if self._heat else 0.0,
+            pump_1=self.pump_on_duty if cool else self.pump_idle_duty,
+            chiller=site.chiller.on_duty if cool else 0.0,
         )
 
 
-def generate_dataset(site: SiteConfig, days: float, dt: float = 60.0, truth: TruthParams = TruthParams(),
-                     seed: int = 0, t0: float = 0.0):
-    """Run the thermostat baseline on the truth rig. Returns (t [N], T_true [N, n_temps], d_true [N])."""
-    rig = SyntheticRig(site, truth, t0=t0, seed=seed)
-    pol = ThermostatPolicy()
+def generate_dataset(site: SiteConfig, days: float, dt: float = 60.0, cfg: TwinConfig = TwinConfig(), t0: float = 0.0):
+    """Rule-controlled twin, truth only. Returns (t [N], T_true [N, n_temps], d_cold_true [N])."""
+    tw = Twin(site, replace(cfg, p_dropout=0.0), t0=t0)
+    ctl = RuleController(seed=cfg.seed)
     n = int(days * 86400 / dt)
-    ts = np.empty(n)
-    Ts = np.empty((n, site.n_temps))
-    ds = np.empty(n)
+    ts, Ts, ds = np.empty(n), np.empty((n, site.n_temps)), np.empty(n)
     for k in range(n):
-        rig.step(pol(site, rig.T), dt)
-        ts[k], Ts[k] = rig.t, rig.T
-        ds[k] = truth.pump2_load_w if rig.pump2_on() else 0.0
+        tw.step(ctl(site, tw.T, tw.t), dt)
+        ts[k], Ts[k], ds[k] = tw.t, tw.T, tw.d_cold
     return ts, Ts, ds

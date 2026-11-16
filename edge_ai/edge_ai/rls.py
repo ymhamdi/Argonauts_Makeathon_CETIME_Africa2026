@@ -1,18 +1,21 @@
-"""Stage 2 -- recursive least squares with forgetting for the slow parameters theta_t.
+"""Stage 2: recursive least squares with forgetting for the slow parameters theta_t.
 
-Regressions (whole-tank energy balances; mixing and advection cancel out):
+Regressions (whole-tank energy balances, averaged over ``RLSConfig.window_s``;
+layer mixing and advection inside a tank cancel out):
 
-  hot tank:   P_heater - C_hot dT_hot_mean/dt = UA_hot (T_hot_mean - T_amb) + (1/COP) Q_cold
-              -> theta_hot = [UA_hot, 1/COP]       (joint: both appear linearly)
-  cold tank:  C_cold dT_cold_mean/dt + Q_cold    = UA_cold (T_amb - T_cold_mean)
-              -> theta_cold = [UA_cold]
-              Updated ONLY while pump_2 is known to be off: its flow is not measured,
-              so when it runs the extra heat gain is unknown and the sample is skipped
-              (P_pump_2 missing -> also skipped).
+  hot tank:   P_heater - Q_out - C_hot dT_hot_mean/dt = UA_hot (T_hot_mean - T_amb_1)
+              Q_out = heat leaving through pipe_12, MEASURED by meter_out_1.
+              -> theta_hot = [UA_hot]
 
-Samples are averaged over ``RLSConfig.window_s`` windows before differentiating.
-Every update exposes the a-priori residual and its variance so a plausibility /
-fault check (CUSUM etc.) can be bolted on later via ``RLSUpdate``.
+  cold tank:  C_cold dT_cold_mean/dt = UA_cold (T_amb_2 - T_cold_mean) - COP * Q_drive
+              Q_drive = drive heat MEASURED at meter_in_2 (chiller_1.Q_drive).
+              -> theta_cold = [UA_cold, COP]
+              Contract note: chiller_1.Q_cold is COP_used * Q_drive, so it can't
+              re-estimate COP; COP comes from the cold tank instead.
+              Updated only while pump_2 is known to be off (its cold load is not
+              measured), unless ``SiteConfig.cold_rls_requires_pump2_off`` is False.
+
+Every update exposes the a-priori residual (``RLSUpdate``) for a later fault check.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from typing import Optional
 
 import numpy as np
 
-from .config import RLSConfig, SiteConfig, ThetaPrior
+from .config import Measurement, RLSConfig, SiteConfig, ThetaPrior
 from .thermal import Theta
 
 
@@ -34,8 +37,8 @@ class RLSUpdate:
     phi: np.ndarray
     y: float
     e_prior: float  # y - phi' theta_{k-1}  (innovation)
-    s_prior: float  # lam + phi' P phi  (scales e_prior)
-    e_post: float  # y - phi' theta_k
+    s_prior: float  # lam + phi' P phi
+    e_post: float
     theta: np.ndarray
 
 
@@ -48,6 +51,7 @@ class RLS:
         if self.P.shape == (1, 1) and len(self.theta) > 1:
             self.P = np.eye(len(self.theta)) * self.P[0, 0]
         self.lam, self.max_trace = lam, max_trace
+        self.n_updates = 0
 
     def update(self, phi, y: float) -> tuple[float, float, float]:
         phi = np.asarray(phi, float)
@@ -61,6 +65,7 @@ class RLS:
         tr = np.trace(self.P)
         if tr > self.max_trace:  # windup guard when the regressor is not exciting
             self.P *= self.max_trace / tr
+        self.n_updates += 1
         return float(e), float(s), float(y - phi @ self.theta)
 
 
@@ -72,7 +77,7 @@ class _Window:
 
     def add(self, **kv: float) -> None:
         for k, v in kv.items():
-            if not math.isnan(v):
+            if math.isfinite(v):
                 s, c = self.sums.get(k, (0.0, 0))
                 self.sums[k] = (s + v, c + 1)
         self.n += 1
@@ -82,7 +87,7 @@ class _Window:
         return s / c if c else math.nan
 
     def complete(self, k: str) -> bool:
-        return self.sums.get(k, (0.0, 0))[1] == self.n and self.n > 0
+        return self.n > 0 and self.sums.get(k, (0.0, 0))[1] == self.n
 
 
 class ThermalParamEstimator:
@@ -90,8 +95,8 @@ class ThermalParamEstimator:
 
     def __init__(self, site: SiteConfig, prior: ThetaPrior, cfg: RLSConfig = RLSConfig()):
         self.site, self.cfg, self.prior = site, cfg, prior
-        self.hot = RLS([prior.UA_hot, 1.0 / prior.COP], np.diag([cfg.P0_UA, cfg.P0_inv_cop]), cfg.lam, cfg.max_trace)
-        self.cold = RLS([prior.UA_cold], [[cfg.P0_UA]], cfg.lam, cfg.max_trace)
+        self.hot = RLS([prior.UA_hot], [[cfg.P0_UA]], cfg.lam, cfg.max_trace)
+        self.cold = RLS([prior.UA_cold, prior.COP], np.diag([cfg.P0_UA, cfg.P0_cop]), cfg.lam, cfg.max_trace)
         self._win = _Window()
         self._prev: Optional[dict] = None
         self.last: dict[str, RLSUpdate] = {}
@@ -100,69 +105,70 @@ class ThermalParamEstimator:
     def theta(self) -> Theta:
         lo, hi = self.cfg.ua_clip
         clo, chi = self.cfg.cop_clip
-        inv_cop = self.hot.theta[1]
-        cop = 1.0 / inv_cop if inv_cop > 0 else chi
         return Theta(
             UA_hot=float(np.clip(self.hot.theta[0], lo, hi)),
             UA_cold=float(np.clip(self.cold.theta[0], lo, hi)),
-            COP=float(np.clip(cop, clo, chi)),
+            COP=float(np.clip(self.cold.theta[1], clo, chi)),
         )
 
     def theta_by_asset(self) -> dict[str, dict[str, float]]:
-        th = self.theta
-        s = self.site
+        th, s = self.theta, self.site
         return {
             s.tank_hot.machine_id: {"UA_loss": th.UA_hot},
             s.tank_cold.machine_id: {"UA_loss": th.UA_cold},
             s.chiller.machine_id: {"COP_nominal": th.COP},
         }
 
-    def update(self, t: float, x_temps: np.ndarray, P_heater: float, Q_cold: float,
-               T_amb_hot: float, T_amb_cold: float, P_pump_2: float,
-               cutoff_tripped: Optional[bool] = None) -> list[RLSUpdate]:
+    def update(self, t: float, x_temps: np.ndarray, m: Measurement) -> list[RLSUpdate]:
         """Feed one sample (any rate). Returns the RLS updates done at this call (0..2)."""
         s = self.site
-        nh = s.n_hot
+        nh, nT = s.n_hot, s.n_temps
         wh = np.asarray(s.tank_hot.ua_fractions)
         wc = np.asarray(s.tank_cold.ua_fractions)
-        if cutoff_tripped:
-            P_heater = 0.0
-        pump2_off = (not math.isnan(P_pump_2)) and P_pump_2 < s.pump_2_on_threshold_w
+        P_h = 0.0 if m.cutoff_tripped else m.P_heater
+        flow_ok = math.isfinite(m.flow_1)
+        q_out = 0.0 if (flow_ok and m.flow_1 == 0.0) else m.Q_out_hot
+        p2 = m.pump_2_duty
+        pump2_off = math.isfinite(p2) and p2 < s.pump_2_on_duty
+        cold_ok = pump2_off or not s.cold_rls_requires_pump2_off
         if math.isnan(self._win.t0):
             self._win.t0 = t
         self._win.add(
-            Th=float(np.mean(x_temps[:nh])), Tc=float(np.mean(x_temps[nh:])),
-            Lh=float(wh @ x_temps[:nh]), Lc=float(wc @ x_temps[nh:]),
-            Ph=P_heater, Qc=Q_cold, Tah=T_amb_hot, Tac=T_amb_cold,
-            p2off=1.0 if pump2_off else math.nan,
+            Th=float(np.mean(x_temps[:nh])), Tc=float(np.mean(x_temps[nh:nT])),
+            Lh=float(wh @ x_temps[:nh]), Lc=float(wc @ x_temps[nh:nT]),
+            Ph=P_h, Qo=q_out, Qd=m.Q_drive, Tah=m.T_amb_hot, Tac=m.T_amb_cold,
+            cold_ok=1.0 if cold_ok else math.nan,
         )
         if t - self._win.t0 < self.cfg.window_s:
             return []
         w, self._win = self._win, _Window(t0=t)
-        cur = {k: w.mean(k) for k in ("Th", "Tc", "Lh", "Lc", "Ph", "Qc", "Tah", "Tac")}
+        keys = ("Th", "Tc", "Lh", "Lc", "Ph", "Qo", "Qd", "Tah", "Tac")
+        cur = {k: w.mean(k) for k in keys}
         cur["t"] = 0.5 * (w.t0 + t)
-        cur["p2off"] = w.complete("p2off")
+        cur["cold_ok"] = w.complete("cold_ok")
+        # inputs must be (almost) complete in the window, else the balance is biased
+        cur["hot_inputs_ok"] = all(w.sums.get(k, (0, 0))[1] >= 0.8 * w.n for k in ("Ph", "Qo", "Tah"))
+        cur["cold_inputs_ok"] = all(w.sums.get(k, (0, 0))[1] >= 0.8 * w.n for k in ("Qd", "Tac"))
         prev, self._prev = self._prev, cur
         if prev is None:
             return []
         dt = cur["t"] - prev["t"]
-        mid = {k: 0.5 * (cur[k] + prev[k]) for k in ("Lh", "Lc", "Ph", "Qc", "Tah", "Tac")}
+        mid = {k: 0.5 * (cur[k] + prev[k]) for k in keys}
         out: list[RLSUpdate] = []
 
-        # hot tank: [UA_hot, 1/COP]
-        y_h = mid["Ph"] - s.tank_hot.capacity * (cur["Th"] - prev["Th"]) / dt
-        phi_h = np.array([mid["Lh"] - mid["Tah"], mid["Qc"]])
-        if np.all(np.isfinite(phi_h)) and math.isfinite(y_h):
-            e, sp, ep = self.hot.update(phi_h, y_h)
-            out.append(RLSUpdate("hot", t, phi_h, y_h, e, sp, ep, self.hot.theta.copy()))
+        if cur["hot_inputs_ok"] and prev["hot_inputs_ok"]:
+            y = mid["Ph"] - mid["Qo"] - s.tank_hot.capacity * (cur["Th"] - prev["Th"]) / dt
+            phi = np.array([mid["Lh"] - mid["Tah"]])
+            if np.all(np.isfinite(phi)) and math.isfinite(y):
+                e, sp, ep = self.hot.update(phi, y)
+                out.append(RLSUpdate("hot", t, phi, y, e, sp, ep, self.hot.theta.copy()))
 
-        # cold tank: [UA_cold], only when pump_2 known off for both windows
-        if cur["p2off"] and prev["p2off"]:
-            y_c = s.tank_cold.capacity * (cur["Tc"] - prev["Tc"]) / dt + mid["Qc"]
-            phi_c = np.array([mid["Tac"] - mid["Lc"]])
-            if np.all(np.isfinite(phi_c)) and math.isfinite(y_c):
-                e, sp, ep = self.cold.update(phi_c, y_c)
-                out.append(RLSUpdate("cold", t, phi_c, y_c, e, sp, ep, self.cold.theta.copy()))
+        if cur["cold_ok"] and prev["cold_ok"] and cur["cold_inputs_ok"] and prev["cold_inputs_ok"]:
+            y = s.tank_cold.capacity * (cur["Tc"] - prev["Tc"]) / dt
+            phi = np.array([mid["Tac"] - mid["Lc"], -mid["Qd"]])
+            if np.all(np.isfinite(phi)) and math.isfinite(y):
+                e, sp, ep = self.cold.update(phi, y)
+                out.append(RLSUpdate("cold", t, phi, y, e, sp, ep, self.cold.theta.copy()))
         for u in out:
             self.last[u.name] = u
         return out

@@ -25,7 +25,7 @@ from .gru import Forecaster, PersistenceForecaster
 from .kalman import KalmanStep, TankKalmanFilter
 from .mpc import MPCInputs
 from .rls import RLSUpdate, ThermalParamEstimator
-from .thermal import Theta
+from .thermal import Theta, drive_heat, loop_conductance
 
 
 @dataclass
@@ -46,12 +46,13 @@ class StateSnapshot:
 class ThreeStageState:
     def __init__(self, site: SiteConfig = DEFAULT_SITE, prior: Optional[ThetaPrior] = None,
                  kf_cfg: KalmanConfig = KalmanConfig(), rls_cfg: RLSConfig = RLSConfig(),
-                 forecaster: Optional[Forecaster] = None, forecast_step_s: float = 900.0,
+                 forecaster: Optional[Forecaster] = None, forecast_step_s: Optional[float] = None,
                  forecast_horizon: int = 24, adapt_kf_theta: bool = True, history_len: int = 256):
         self.site = site
         self.prior = prior or ThetaPrior.from_site(site)
         self.rls = ThermalParamEstimator(site, self.prior, rls_cfg)
         self.kf = TankKalmanFilter(site, self.rls.theta, kf_cfg)
+        forecast_step_s = forecast_step_s or site.decision_period_s
         self.forecaster: Forecaster = forecaster or PersistenceForecaster(forecast_step_s, forecast_horizon)
         if abs(self.forecaster.step_s - forecast_step_s) > 1e-9:
             raise ValueError("forecaster.step_s must equal forecast_step_s")
@@ -81,7 +82,7 @@ class ThreeStageState:
         self.t, self.last_meas, self.last_kf = t, m, ks
         if not self.kf.initialized:
             return ks
-        self.rls.update(t, self.kf.temps, m.P_heater, m.Q_cold, m.T_amb_hot, m.T_amb_cold, m.P_pump_2, m.cutoff_tripped)
+        self.rls.update(t, self.kf.temps, m)
         if self.adapt_kf_theta:
             self.kf.set_theta(self.rls.theta)
         self._accumulate(t, self.kf.x)
@@ -123,13 +124,15 @@ class ThreeStageState:
         )
 
     def mpc_inputs(self, price, horizon: Optional[int] = None, dt: Optional[float] = None,
-                   T_amb_hot=None, T_amb_cold=None, prev_P_heater: float = 0.0, prev_Q_cold: float = 0.0,
-                   chiller_schedule=None) -> MPCInputs:
+                   T_amb_hot=None, T_amb_cold=None, d_hot=0.0, prev_P_heater: float = 0.0,
+                   prev_Q_drive: float = 0.0, chiller_schedule=None) -> MPCInputs:
         """Everything the MPC needs from x_t, theta_t, h_t.
 
         * d_cold over the horizon comes from the Stage-3 forecast of the KF's d state
           (re-sampled to the MPC step); without one, the current estimate is held.
         * T_amb defaults to the last measurement held flat (pass a weather forecast to override).
+        * Q_drive_max: what the drive exchanger can take at full pump_1 flow from the current
+          top-layer temperature (UA_drive prior; not in the contract).
         """
         price = np.asarray(price, float)
         H = horizon or len(price)
@@ -146,12 +149,16 @@ class ThreeStageState:
                 d = np.interp(tm, np.r_[0.0, tf], np.r_[self.kf.cold_load, f[:, -1]])
         else:
             d = 0.0
+        s = self.site
+        T_cold_side = float(np.asarray(T_amb_cold, float).ravel()[0])
+        q_max = drive_heat(loop_conductance(s.pump_1.flow_max_lpm), float(self.kf.temps[0]) + s.chiller.T_drive_offset,
+                           T_cold_side, s.chiller.UA_drive_prior)
         return MPCInputs(
             T0=self.kf.temps, theta=self.theta, price=price[:H], T_amb_hot=T_amb_hot, T_amb_cold=T_amb_cold,
-            d_cold=d, cutoff_tripped=None if m is None else m.cutoff_tripped,
+            d_cold=d, d_hot=d_hot, cutoff_tripped=None if m is None else m.cutoff_tripped,
             T_drive_meas=math.nan if m is None else m.T_drive,
-            flow_lin_lpm=self._held("flow_1"), chiller_schedule=chiller_schedule,
-            prev_P_heater=prev_P_heater, prev_Q_cold=prev_Q_cold,
+            flow_meas_lpm=self._held("flow_1"), Q_drive_max=q_max, chiller_schedule=chiller_schedule,
+            prev_P_heater=prev_P_heater, prev_Q_drive=prev_Q_drive,
         )
 
     def _held(self, name: str) -> float:

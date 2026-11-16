@@ -1,33 +1,39 @@
-"""Stage 1 -- Kalman filter for the physical state x_t.
+"""Stage 1: Kalman filter for the physical state x_t.
 
-x = [T_hot (n_hot layers), T_cold (n_cold layers), d_cold?]
+x = [T_hot layers (top->bottom), T_cold layers, d_cold?]
 
-The RC model is linear in the state for a given (measured) pump_1 flow, so this is a
-linear time-varying KF -- an EKF is not needed. ``d_cold`` (optional, on by default)
-is a random-walk estimate of the cold tank's unmodelled heat gain (pump_2 branch).
+Inputs (all measured, contract v3): P_heater, meter_out_1.flow (= pump_1.flow_rate),
+meter_out_1.T_return, chiller_1.Q_drive, ambient_1/2.T_amb. For a given flow the RC
+model is linear in the state, so this is a linear time-varying KF; no EKF needed.
 
-Missing measurements (``nan``) are dropped row-by-row; missing *inputs* are held at
-their last valid value and reported in ``KalmanStep.inputs_held``.
+Measurements: every tank layer (DS18B20) plus, while water flows, meter_out_1.T_supply
+as a second view of the top layer (the pipe draws from the top).
+
+Missing measurements (``nan``) are dropped row by row; missing *inputs* are held at
+their last valid value and listed in ``KalmanStep.inputs_held``. Q_cold (signed by the
+ESP32 as COP_used * Q_drive) is never used: the filter applies its own COP estimate.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
 from .config import KalmanConfig, Measurement, SiteConfig
-from .thermal import IU_D, IU_PH, IU_QC, IU_TAC, IU_TAH, Theta, discrete_model
+from .thermal import IU_DC, IU_PH, IU_QD, IU_TAC, IU_TAH, IU_TRET, N_U, Theta, discrete_model
+
+MIN_FLOW_FOR_SUPPLY_LPM = 0.1
 
 
 @dataclass
 class KalmanStep:
-    x: np.ndarray  # posterior state
-    P: np.ndarray  # posterior covariance
-    innovation: np.ndarray  # y - H x_prior, full measurement vector (nan where missing)
-    S_diag: np.ndarray  # innovation variance per measurement row (nan where missing)
-    nis: float  # normalised innovation squared over used rows (chi2, dof = n_used)
+    x: np.ndarray
+    P: np.ndarray
+    innovation: np.ndarray  # y - H x_prior over all measurement rows (nan where missing)
+    S_diag: np.ndarray
+    nis: float  # normalised innovation squared over the used rows (chi2, dof = n_used)
     n_used: int
     inputs_held: tuple[str, ...] = ()
 
@@ -42,31 +48,35 @@ class TankKalmanFilter:
         self.nT = site.n_temps
         self.has_d = cfg.estimate_cold_load
         self.n = self.nT + (1 if self.has_d else 0)
-        self.x = np.full(self.n, np.nan) if x0 is None else np.asarray(x0, float).copy()
-        if x0 is not None and len(self.x) == self.nT and self.has_d:
-            self.x = np.append(self.x, 0.0)
+        self.x = np.full(self.n, np.nan)
         self.P = np.diag([cfg.P0_temp] * self.nT + ([cfg.P0_load] if self.has_d else []))
-        # measurement rows: every temperature layer, then (optionally) T_drive
         rows = [np.eye(self.n)[i] for i in range(self.nT)]
         r = [cfg.r_temp] * self.nT
-        if cfg.use_t_drive:
+        if cfg.use_t_supply:
             rows.append(np.eye(self.n)[0])
-            r.append(cfg.r_t_drive)
+            r.append(cfg.r_t_supply)
         self.H = np.array(rows)
         self.R = np.diag(r)
         self.n_meas = len(rows)
         self._last_inputs: dict[str, float] = {}
-        self.initialized = x0 is not None
+        self.initialized = False
+        if x0 is not None:
+            x0 = np.asarray(x0, float)
+            self.x[: len(x0)] = x0
+            if self.has_d and len(x0) == self.nT:
+                self.x[-1] = 0.0
+            self.initialized = True
 
     # ------------------------------------------------------------------ helpers
     def _y(self, m: Measurement) -> np.ndarray:
         y = list(m.T_hot) + list(m.T_cold)
-        if self.cfg.use_t_drive:
-            y.append(m.T_drive - self.site.chiller.T_drive_offset)
+        if self.cfg.use_t_supply:
+            flowing = math.isfinite(m.flow_1) and m.flow_1 >= MIN_FLOW_FOR_SUPPLY_LPM
+            y.append(m.T_supply_1 if flowing else math.nan)
         return np.asarray(y, float)
 
     def _input(self, name: str, value: float, fallback: float, held: list[str]) -> float:
-        if not math.isnan(value):
+        if math.isfinite(value):
             self._last_inputs[name] = value
             return value
         held.append(name)
@@ -76,8 +86,11 @@ class TankKalmanFilter:
         temps = y[: self.nT]
         if np.all(np.isnan(temps)):
             return False
-        fill = np.nanmean(temps)
-        self.x[: self.nT] = np.where(np.isnan(temps), fill, temps)
+        nh = self.site.n_hot
+        for sl in (slice(0, nh), slice(nh, self.nT)):
+            part = temps[sl]
+            fill = np.nanmean(part) if np.any(np.isfinite(part)) else np.nanmean(temps)
+            self.x[sl] = np.where(np.isnan(part), fill, part)
         if self.has_d:
             self.x[-1] = 0.0
         self.initialized = True
@@ -96,33 +109,35 @@ class TankKalmanFilter:
 
         held: list[str] = []
         cfg = self.cfg
-        u = np.zeros(5)
+        nh = self.site.n_hot
+        u = np.zeros(N_U)
         u[IU_PH] = self._input("P_heater", m.P_heater, 0.0, held)
-        u[IU_QC] = self._input("Q_cold", m.Q_cold, 0.0, held)
+        if m.cutoff_tripped:
+            u[IU_PH] = 0.0  # KSD301 open: the heater is electrically off
+        u[IU_TRET] = self._input("T_return_1", m.T_return_1, float(self.x[nh - 1]), held)
+        u[IU_QD] = self._input("Q_drive", m.Q_drive, 0.0, held)
         u[IU_TAH] = self._input("T_amb_hot", m.T_amb_hot, cfg.T_amb_fallback, held)
         u[IU_TAC] = self._input("T_amb_cold", m.T_amb_cold, cfg.T_amb_fallback, held)
-        flow = self._input("flow_1", m.flow_1_lpm, 0.0, held)
-        if m.cutoff_tripped:
-            u[IU_PH] = 0.0  # interlock: heater element is electrically off
+        flow = self._input("flow_1", m.flow_1, 0.0, held)
 
         # ---- predict
-        dm = discrete_model(self.site, self.theta, flow, dt)
+        dm = discrete_model(self.site, self.theta, flow, dt, loop="return")
+        Bu = dm.B.copy()
+        Bu[:, IU_DC] = 0.0
         if self.has_d:
             F = np.zeros((self.n, self.n))
             F[: self.nT, : self.nT] = dm.A
-            F[: self.nT, -1] = dm.B[:, IU_D]
+            F[: self.nT, -1] = dm.B[:, IU_DC]
             F[-1, -1] = 1.0
-            Bu = np.vstack([dm.B, np.zeros((1, 5))])
-            Bu[:, IU_D] = 0.0
+            Bu = np.vstack([Bu, np.zeros((1, N_U))])
         else:
-            F, Bu = dm.A, dm.B.copy()
-            Bu[:, IU_D] = 0.0
-        q = [cfg.q_temp_hot] * self.site.n_hot + [cfg.q_temp_cold] * self.site.n_cold
+            F = dm.A
+        q = [cfg.q_temp_hot] * nh + [cfg.q_temp_cold] * self.site.n_cold
         Q = np.diag([qi * dt for qi in q] + ([cfg.q_load * dt] if self.has_d else []))
         x_prior = F @ self.x + Bu @ u
         P_prior = F @ self.P @ F.T + Q
 
-        # ---- correct (only rows with a valid measurement)
+        # ---- correct (rows with a valid measurement only)
         innov = y - self.H @ x_prior
         S_full = self.H @ P_prior @ self.H.T + self.R
         ok = ~np.isnan(y)
@@ -139,7 +154,8 @@ class TankKalmanFilter:
         else:
             self.x, self.P, nis = x_prior, P_prior, math.nan
         self.P = 0.5 * (self.P + self.P.T)
-        return KalmanStep(self.x.copy(), self.P.copy(), np.where(ok, innov, np.nan), S_diag, nis, int(ok.sum()), tuple(held))
+        return KalmanStep(self.x.copy(), self.P.copy(), np.where(ok, innov, np.nan), S_diag, nis,
+                          int(ok.sum()), tuple(held))
 
     @property
     def temps(self) -> np.ndarray:
