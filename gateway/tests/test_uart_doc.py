@@ -117,7 +117,7 @@ def test_5s_column_is_the_contract_agg():
     """mean for temperatures/powers/flows, last for duty, any for cutoff_tripped (site.json agg)."""
     idx = machine_index(DEP)
     for name in ("node1", "node2"):
-        assert len(agg_column(name)) >= 13, name
+        assert len(agg_column(name)) >= 12, name
         for field, target, agg in agg_column(name):
             m = re.match(r"`(\w+)\.(\w+)`", target)
             if m:
