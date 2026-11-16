@@ -1,0 +1,74 @@
+[
+ {
+  "policy": "rule",
+  "hours": 48.0,
+  "cost": 0.3809,
+  "heater_kwh_peak": 0.5347,
+  "cold_Kh_above": 0.0,
+  "cold_worst_above": 0.0,
+  "cold_Kh_below": 0.0,
+  "cold_worst_below": 0.0,
+  "hot_Kh_above": 0.0,
+  "hot_worst_above": 0.0,
+  "chiller_h": 4.8958,
+  "mean_solve_s": 0.0,
+  "mpc_fallbacks": 0,
+  "flow_source_share": {
+   "duty_estimate": 0.899,
+   "measured": 0.101
+  },
+  "theta": {
+   "UA_hot": 0.51,
+   "UA_cold": 0.296,
+   "COP": 0.7
+  }
+ },
+ {
+  "policy": "mpc_persistence",
+  "hours": 48.0,
+  "cost": 0.4136,
+  "heater_kwh_peak": 0.5446,
+  "cold_Kh_above": 0.1705,
+  "cold_worst_above": 1.9882,
+  "cold_Kh_below": 0.0047,
+  "cold_worst_below": 0.0769,
+  "hot_Kh_above": 0.0,
+  "hot_worst_above": 0.0,
+  "chiller_h": 7.2222,
+  "mean_solve_s": 0.421,
+  "mpc_fallbacks": 1,
+  "flow_source_share": {
+   "duty_estimate": 1.0,
+   "measured": 0.0
+  },
+  "theta": {
+   "UA_hot": 0.5,
+   "UA_cold": 0.302,
+   "COP": 0.7
+  }
+ },
+ {
+  "policy": "mpc_gru",
+  "hours": 48.0,
+  "cost": 0.4124,
+  "heater_kwh_peak": 0.538,
+  "cold_Kh_above": 0.0519,
+  "cold_worst_above": 0.8021,
+  "cold_Kh_below": 0.0036,
+  "cold_worst_below": 0.0839,
+  "hot_Kh_above": 0.0,
+  "hot_worst_above": 0.0,
+  "chiller_h": 7.2431,
+  "mean_solve_s": 0.45,
+  "mpc_fallbacks": 1,
+  "flow_source_share": {
+   "duty_estimate": 0.998,
+   "measured": 0.002
+  },
+  "theta": {
+   "UA_hot": 0.499,
+   "UA_cold": 0.302,
+   "COP": 0.7
+  }
+ }
+]
