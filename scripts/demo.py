@@ -2,8 +2,10 @@
 """ARGONAUTS Makeathon demo runner: one command per demo, each ends with PASS/FAIL lines.
 
     python scripts/demo.py start        # NATS + Neo4j (Docker in WSL) + gateway (dev mode: 1-min periods)
-                                        #   + setpoint keeper + stand-in planner (demo plan)
+                                        #   + setpoint keeper + stand-in planner (demo plan) + OPC UA server (aas/)
     python scripts/demo.py sim          # the 3 simulated nodes -> first anchored batch + HashScan link
+    python scripts/demo.py aas          # contract check, demo 5 (75 degC chiller rejected), AAS JSON built
+    python scripts/demo.py opcua        # what Ons's OPC UA server shows: live v4 values, proofs, settlements
     python scripts/demo.py tamper       # forged / altered / replayed packets rejected; edited DB row detected
     python scripts/demo.py overclaim    # site1 over-claims the pipe heat -> settlement MISMATCH, flagged
     python scripts/demo.py netcut       # node 2 off the network 75 s: offline, STM32 local_fallback,
@@ -16,9 +18,9 @@
 
 Options: start --native-nats (NATS as a Windows process: needed for real ESP32s on the
 WiFi unless WSL mirrored networking is on, see docs/run.md); start --no-planner (another
-planner sends the setpoint requests); start --planner edge_ai (Mhamdi's MPC planner from
-branch mhamdi/edge-ai instead of the stand-in, when that code is checked out: here once
-merged, in a git worktree, or at EDGE_AI_DIR); sim --nodes site3 (only the twin, when
+planner sends the setpoint requests); start --planner edge_ai (Mhamdi's MPC planner, edge_ai/,
+instead of the stand-in; also found in a git worktree or at EDGE_AI_DIR); start --no-opcua
+(no OPC UA server); sim --nodes site3 (only the twin, when
 the real boards are on). Logs: gateway/data/demo/*.log. Guide: docs/demo-checklist.md.
 """
 from __future__ import annotations
@@ -39,10 +41,11 @@ PY = str(L.VENV_PY if L.VENV_PY.exists() else sys.executable)
 SITES = ("site1", "site2", "site3")
 REAL_SITES = ("site1", "site2")
 KID = {"site1": "esp32-01", "site2": "esp32-02", "site3": "esp32-03"}
-SERVICES = ("gateway", "keeper", "planner", "sim")
+SERVICES = ("gateway", "keeper", "planner", "opcua", "sim")
 DEV_ENV = {"ARGONAUTS_DEV": "1", "PYTHONUNBUFFERED": "1"}
 DEV_PERIOD_S = 60          # gateway --dev
-EDGE_AI_WAIT_S = 150       # edge_ai planner: 30 s warm-up + 4 MILP solves before its first requests
+EDGE_AI_WAIT_S = 150       # edge_ai planner: 30 s warm-up + 3 MILP solves before its first requests
+OPCUA_ENDPOINT = "opc.tcp://0.0.0.0:4840/argonauts"     # UAExpert: opc.tcp://<laptop>:4840/argonauts
 
 
 def _gateway_cmd() -> list[str]:
@@ -135,9 +138,29 @@ def cmd_start(a, R: L.Results) -> None:
     else:
         since = L.log_size("planner")
         L.spawn("planner", [PY, "scripts/demo_planner.py"], DEV_ENV)
+        (L.STATE / "planner.kind").write_text("stand-in", encoding="utf-8")
         ok = L.wait_log("planner", "pump_2", 30, since) and "REJECTED" not in "".join(L.log_tail("planner", 4))
         R.check(ok, "stand-in planner: demo plan accepted by the keeper (planner user)",
                 "heater 0.72, pumps 0.6, Peltier 0.2, every 5 min" if ok else " | ".join(L.log_tail("planner", 4)))
+    if not getattr(a, "no_opcua", False):
+        _start_opcua(R)
+
+
+def _start_opcua(R: L.Results) -> None:
+    """Ons's read-only OPC UA server (aas/), on the verified feed as NATS user aas."""
+    if L.pid_of("opcua"):
+        R.check(True, "OPC UA server already running", f"pid {L.pid_of('opcua')}")
+        return
+    ca = Path(L.ENV.get("NATS_CA", "infra/nats/certs/ca.pem"))
+    since = L.log_size("opcua")
+    L.spawn("opcua", [PY, "-m", "aas", "serve", "--endpoint", OPCUA_ENDPOINT,
+                      "--nats", L.ENV.get("NATS_URL", "tls://localhost:4222"),
+                      "--nats-ca", str(ca if ca.is_absolute() else L.ROOT / ca),
+                      "--nats-env-file", str(L.ROOT / "infra" / ".env")], DEV_ENV)   # a path: never the password
+    ok = L.wait_log("opcua", "abonne a", 40, since)
+    R.check(ok, "OPC UA server (Ons's aas/, user aas, verified feed only)",
+            "opc.tcp://<laptop>:4840/argonauts, log gateway/data/demo/opcua.log" if ok
+            else " | ".join(L.log_tail("opcua", 4)))
 
 
 def _edge_ai_root() -> Path | None:
@@ -178,6 +201,13 @@ def _start_edge_ai(R: L.Results) -> None:
            "NATS_CA": str(ca if ca.is_absolute() else L.ROOT / ca)}
     since = L.log_size("planner")
     L.spawn("planner", [py, "-m", "edge_ai.planner"], env, cwd=cwd)
+    (L.STATE / "planner.kind").write_text("edge_ai", encoding="utf-8")
+    if not L.pid_of("sim"):         # no telemetry yet: it decides 30 s after the boards come up (demo.py sim)
+        ok = L.wait_log("planner", "as planner", 30, since) and bool(L.pid_of("planner"))
+        R.check(ok, f"edge_ai planner (Mhamdi's MPC, {root.name}) connected as planner",
+                "first plan 30 s after telemetry starts, then every 5 min; log gateway/data/demo/planner.log" if ok
+                else " | ".join(L.log_tail("planner", 4)))
+        return
     deadline, ok = time.time() + EDGE_AI_WAIT_S, False
     while time.time() < deadline:
         try:
@@ -260,17 +290,28 @@ def cmd_sim(a, R: L.Results) -> None:
     R.check(online >= set(machines), f"{len(machines)} machines online ({', '.join(sites)})",
             "" if online >= set(machines) else f"missing {sorted(set(machines) - online)}")
     real = [s for s in sites if s in REAL_SITES]
-    if real:
-        deadline = time.time() + 25
+    if real:   # the edge_ai planner decides after 30 s of telemetry + its MILP solves
+        deadline = time.time() + (EDGE_AI_WAIT_S if _planner_kind() == "edge_ai" else 25)
         while time.time() < deadline and set(_modes(obs, mark, real).values()) != {"remote"}:
             time.sleep(1)
         m = _modes(obs, mark, real)
-        R.check(set(m.values()) == {"remote"} and set(m) == set(real), "STM32s in mode remote (keeper setpoints arrive)",
+        R.check(set(m.values()) == {"remote"} and set(m) == set(real),
+                f"STM32s in mode remote (keeper setpoints arrive, {_planner_kind()} planner)",
                 (", ".join(f"{k} {v}" for k, v in sorted(m.items())) or "no heartbeat mode yet")
                 + ("" if L.pid_of("keeper") else ": keeper not running (demo.py start)"))
     if any(s in ("site1", "site2") for s in sites):
         _wait_anchored(obs, mark, 150, R, "first period closed, Merkle root anchored on Hedera", first_period)
     obs.close()
+
+
+def _planner_kind() -> str:
+    """Which planner start spawned (gateway/data/demo/planner.kind), if one runs."""
+    if not L.pid_of("planner"):
+        return "none"
+    try:
+        return (L.STATE / "planner.kind").read_text(encoding="utf-8").strip() or "stand-in"
+    except OSError:
+        return "stand-in"
 
 
 def _machines() -> dict:
@@ -451,12 +492,39 @@ def cmd_badconfig(a, R: L.Results) -> None:
 
 
 # ============================================================================= status
+def cmd_aas(a, R: L.Results) -> None:
+    """Ons's AAS on the running contract: the gateway's check, demo 5, the AAS JSON."""
+    for args, what in ((["validate"], "contract check (argosec.siteconfig) + hash"),
+                       (["demo5"], "demo 5: valid contract ACCEPTED, 75 degC chiller REJECTED with the reason"),
+                       (["build"], "AAS built (7 Types, 17 Instances): gateway/data/aas/aas.json")):
+        r = subprocess.run([PY, "-m", "aas", *args], cwd=L.ROOT, capture_output=True, text=True)
+        out = (r.stdout + r.stderr).strip().splitlines()
+        reason = next((x.strip() for x in out if "75 degC" in x), "") if args == ["demo5"] else ""
+        R.check(r.returncode == 0, what, reason or (out[-1] if out else ""))
+
+
+def cmd_opcua(a, R: L.Results) -> None:
+    """What the OPC UA server shows (python -m aas status)."""
+    if not L.pid_of("opcua"):
+        R.check(False, "OPC UA server", "not running: python scripts/demo.py start")
+        return
+    ep = OPCUA_ENDPOINT.replace("0.0.0.0", "127.0.0.1")
+    r = subprocess.run([PY, "-m", "aas", "status", "--endpoint", ep], cwd=L.ROOT, capture_output=True, text=True)
+    for line in r.stdout.strip().splitlines():
+        print(f"      {line}")
+    R.check(r.returncode == 0, "OPC UA server: feed connected, every machine online",
+            ep if r.returncode == 0 else " | ".join((r.stdout + r.stderr).strip().splitlines()[-2:]))
+
+
 def cmd_status(a, R: L.Results) -> None:
     now = time.time()
     for name in SERVICES:
         pid = L.pid_of(name)
         print(f"{'up  ' if pid else 'down'}  {name:10} {f'pid {pid}' if pid else ''}"
               + (f" ({','.join(_sim_sites())})" if name == "sim" and pid else ""))
+    plans = [x for x in L.log_tail("planner", 200) if " plan mpc-" in x]
+    if L.pid_of("planner") and plans:
+        print("      edge_ai last plan: " + plans[-1].split(" plan ", 1)[1][:160])
     if L.wsl_docker_available():
         print(f"      containers: nats {L.container_health('nats')}, neo4j {L.container_health('neo4j')}")
     nat = L.native_nats_pid()
@@ -516,10 +584,10 @@ def cmd_stop(a, R: L.Results) -> None:
         if not L.pid_of("sim"):
             break
         time.sleep(0.5)
-    for name in ("sim", *(f"sim-{s}" for s in SITES), "planner", "keeper", "gateway"):   # sim-site*: older runs
+    for name in ("sim", *(f"sim-{s}" for s in SITES), "opcua", "planner", "keeper", "gateway"):   # sim-site*: older
         L.kill(name)
     L.control(stop=[])
-    R.check(not any(L.pid_of(n) for n in SERVICES), "simulated nodes, planner, keeper and gateway stopped")
+    R.check(not any(L.pid_of(n) for n in SERVICES), "simulated nodes, OPC UA server, planner, keeper and gateway stopped")
     if a.stack:
         r = L.compose("stop")
         L.kill("wsl-keepalive")
@@ -527,7 +595,7 @@ def cmd_stop(a, R: L.Results) -> None:
         R.check(r.returncode == 0, "NATS + Neo4j containers stopped (data kept in Docker volumes)")
 
 
-STEPS = ["start", "sim", "tamper", "overclaim", "netcut", "divergence", "badconfig", "status"]
+STEPS = ["start", "sim", "aas", "opcua", "tamper", "overclaim", "netcut", "divergence", "badconfig", "status"]
 
 
 def cmd_all(a, R: L.Results) -> None:
@@ -545,7 +613,8 @@ def cmd_all(a, R: L.Results) -> None:
 
 def Results_for(step: str, a) -> L.Results:
     sub = L.Results()
-    defaults = dict(native_nats=a.native_nats, no_planner=False, planner="stand-in", nodes=None, pct=30.0,
+    defaults = dict(native_nats=a.native_nats, no_planner=False, planner=getattr(a, "planner", "stand-in"),
+                    no_opcua=False, nodes=None, pct=30.0,
                     site="site2", down=75.0,
                     offset=4.0, file=None, links=False, stack=False)
     COMMANDS[step](argparse.Namespace(**defaults), sub)
@@ -554,7 +623,7 @@ def Results_for(step: str, a) -> L.Results:
 
 COMMANDS = {"start": cmd_start, "sim": cmd_sim, "tamper": cmd_tamper, "overclaim": cmd_overclaim,
             "netcut": cmd_netcut, "divergence": cmd_divergence, "badconfig": cmd_badconfig,
-            "status": cmd_status, "stop": cmd_stop, "all": cmd_all}
+            "status": cmd_status, "stop": cmd_stop, "all": cmd_all, "aas": cmd_aas, "opcua": cmd_opcua}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -565,7 +634,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-planner", action="store_true", help="start no planner (another one sends the requests)")
     p.add_argument("--planner", choices=("stand-in", "edge_ai"), default="stand-in",
                    help="stand-in: fixed demo plan (scripts/demo_planner.py); edge_ai: Mhamdi's MPC "
-                        "(branch mhamdi/edge-ai, needs a checkout: see --help above)")
+                        "(edge_ai/, or a checkout of mhamdi/edge-ai: see --help above)")
+    p.add_argument("--no-opcua", action="store_true", help="do not start Ons's OPC UA server")
     sp.add_parser("sim").add_argument("--nodes", help="comma list of sites (default site1,site2,site3)")
     sp.add_parser("tamper")
     sp.add_parser("overclaim").add_argument("--pct", type=float, default=30.0)
@@ -577,7 +647,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("badconfig").add_argument("--file")
     sp.add_parser("status").add_argument("--links", action="store_true", help="look up HashScan links (mirror node)")
     sp.add_parser("stop").add_argument("--stack", action="store_true", help="also stop the NATS/Neo4j containers")
-    sp.add_parser("all").add_argument("--native-nats", action="store_true")
+    p = sp.add_parser("all")
+    p.add_argument("--native-nats", action="store_true")
+    p.add_argument("--planner", choices=("stand-in", "edge_ai"), default="stand-in")
+    sp.add_parser("aas")
+    sp.add_parser("opcua")
     return ap
 
 

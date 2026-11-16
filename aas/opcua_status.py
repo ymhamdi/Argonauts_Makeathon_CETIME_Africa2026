@@ -53,8 +53,10 @@ async def status(endpoint: str, timeout: float = 10.0) -> dict[str, Any]:
                          f"state {_fmt(await dv(k + '/State'))} unmetered {_fmt(await dv(k + '/Unmetered'))} "
                          f"loss {_fmt(await dv(k + '/LossPct'))} %")
         for sid, mid, names in SAMPLES:
-            vals = ", ".join(f"{n} {_fmt(await dv(f'{sid}/{mid}/Telemetry/{n}'))}" for n in names)
-            lines.append(f"{mid}: {vals}")
+            vals = []
+            for n in names:
+                vals.append(f"{n} {_fmt(await dv(f'{sid}/{mid}/Telemetry/{n}'))}")
+            lines.append(f"{mid}: {', '.join(vals)}")
     return {"ok": ok, "lines": lines}
 
 

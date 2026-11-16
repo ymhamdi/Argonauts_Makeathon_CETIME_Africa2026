@@ -6,13 +6,14 @@ Smart & Provable Trigeneration is the ARGONAUTS team's project (INSAT · IEEE IA
 
 | Branch | Owner | Contains | State |
 |---|---|---|---|
-| `main` | Mayssam Hergli | The stack: `contract/`, `security/`, `gateway/`, `infra/`, `scripts/`, `firmware/esp32/`, `docs/` | Merged (PR #2, `mayssam/multi-node`) |
+| `main` | Mayssam Hergli | The stack: `contract/`, `security/`, `gateway/`, `infra/`, `scripts/`, `firmware/esp32/`, `docs/` | Merged (PR #2, `mayssam/multi-node`); contract v4: PR #3 |
+| `mayssam/integration` | Mayssam Hergli | The stack on contract v4 + `edge_ai/` (Mhamdi) + `aas/` (Ons), wired into `scripts/demo.py` | PR to `main` |
 | `mhamdi/edge-ai` | Youssef El Mhamdi | `edge_ai/`: the MPC planner and its estimator, on the stack's rig model; `docs/edge-ai/` | PR pending |
-| `nouvelle-version` | Ons Sassi | `argonauts_aas_v3/`: contract v3 → AAS → read-only OPC UA server, plus a dashboard | Ons's branch |
+| `nouvelle-version` | Ons Sassi | `argonauts_aas_v3/`: contract v3 → AAS → read-only OPC UA server, plus a dashboard | Integrated as `aas/` (v4) on `mayssam/integration` |
 | `haffouz/edge-ai` | Mohamed Amin Haffouz | First edge-AI prototype on its own synthetic rig (superseded by `edge_ai/` on `mhamdi/edge-ai`) | Kept for reference |
 | `ons`, `mayssam/trust-layer`, `mhamdiyjarebfdash` | — | Earlier versions (an earlier AAS, the trust layer before multi-node, dashboard design groundwork) | Superseded or paused |
 
-`contract/site.example.json` (v3) is the single source of truth for machines, variables, units and parameters. Its rules are in `contract/README.md`. Open a PR and ping the team before changing anything in `contract/`.
+`contract/site.example.json` (v4) is the single source of truth for machines, variables, units and parameters. Its rules are in `contract/README.md`. Open a PR and ping the team before changing anything in `contract/`.
 
 ---
 
@@ -63,11 +64,11 @@ Smart & Provable Trigeneration is the ARGONAUTS team's project (INSAT · IEEE IA
 - **Service:** a NATS service (`python -m edge_ai.planner`) that sends `setpoint_request`s to the keeper.
 - **Validation:** an in-process harness on Mayssam's simulator, fixed plan vs MPC. See `edge_ai/README.md`.
 
-### AAS / OPC UA (`argonauts_aas_v3/`, branch `nouvelle-version`)
-- **Contract:** reads and checks contract v3.
+### AAS / OPC UA (`aas/`, by Ons Sassi; from branch `nouvelle-version`)
+- **Contract:** contract v4, checked with the gateway's own config check (`argosec.siteconfig`).
 - **AAS:** builds Asset Administration Shells (IEC 63278), one Type per machine type and one Instance per machine. Pushing them to BaSyx is implemented but untested.
 - **OPC UA:** serves the verified feed read-only on `opc.tcp://<laptop>:4840/argonauts`.
-- Details in that folder's README (French).
+- `python -m aas validate | demo5 | build | serve | status`; on the demo laptop `scripts/demo.py start` runs the server. Details in `aas/README.md`.
 
 ### Not built yet
 - **Firmware:**
@@ -99,14 +100,15 @@ Every reader except the gateway and the bring-up tool gets `*.verified`, never t
 
 ```
 .
-├── contract/          # site.example.json (v3), schemas, invalid examples for the config-check demos, README (formats, subjects)
+├── contract/          # site.example.json (v4), legacy/site.v3.json, schemas, invalid examples for the config-check demos, README (formats, subjects)
 ├── security/          # argosec (envelope, merkle, records, siteconfig, settlement…), keytool, verify.py, devices.json (public keys)
 │   └── tools/         # sim_nodes.py (simulated nodes), rig_model.py (rig + STM32 model), fake_device.py, demo_overclaim.py
 ├── gateway/           # argogw: ingest, aggregator, liveness, keeper, settle, twin, outbox, anchor, graph, config_check
 ├── infra/             # docker-compose (NATS 2.14.3, Neo4j 5.26), nats.conf, gen-certs.sh, gen_auth.py, .env.example
 ├── scripts/           # demo.py, demo_planner.py (stand-in planner), watch_devices.py, venue_wifi.py, resilience.py
 ├── firmware/esp32/    # sign_packet: argonauts_sign ESP-IDF component, host test, test vectors
-├── edge_ai/           # [mhamdi/edge-ai] planner: rig.py, estimator.py, rig_mpc.py, planner.py, harness.py, gru.py, rls.py
+├── aas/               # [Ons] contract → AAS → read-only OPC UA server (python -m aas)
+├── edge_ai/           # [Mhamdi] planner: rig.py, estimator.py, rig_mpc.py, planner.py, harness.py, gru.py, rls.py
 ├── docs/              # run.md, demo-checklist.md, dashboard-api.md, models.md, uart.md, variables.md, aas-feed.md, hedera.md,
 │   ├── handover/      #   team handover notes
 │   └── edge-ai/       #   [mhamdi/edge-ai] planner notes: handover, branch survey, mismatch plan, contract alignment
