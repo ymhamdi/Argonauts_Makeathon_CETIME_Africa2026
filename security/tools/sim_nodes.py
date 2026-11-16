@@ -458,7 +458,10 @@ def dev_mode(env: dict) -> bool:
 
 def main(argv=None) -> int:
     import faulthandler
-    faulthandler.enable()          # a native crash still leaves a traceback in the log
+    try:
+        faulthandler.enable()      # a native crash still leaves a traceback in the log
+    except (OSError, ValueError, AttributeError):   # no real stderr (captured): skip
+        pass
     env = load_env()
     args = parser(env).parse_args(argv)
     if not dev_mode(env):
