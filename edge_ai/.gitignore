@@ -7,3 +7,5 @@ __pycache__/
 logs/
 results/**/messages.csv
 results/**/values.csv
+# trained Stage 3 models are deliverables (B5): keep their weights
+!models/**/weights.pt

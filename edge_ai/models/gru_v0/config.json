@@ -1,0 +1,26 @@
+{
+ "arch": {
+  "n_state": 2,
+  "step_s": 300.0,
+  "horizon": 36,
+  "lookback": 24,
+  "hidden": 32,
+  "layers": 1,
+  "exog": "time_of_day_sin_cos",
+  "params": 6024
+ },
+ "train": {
+  "target": "ambient",
+  "days": 30,
+  "seed": 0,
+  "epochs": 40,
+  "lr": 0.003,
+  "batch": 128,
+  "step_s": 300.0,
+  "lookback": 24,
+  "horizon": 36,
+  "split": "time-based: train 2/3, val 1/6, test 1/6",
+  "data": "PlantSim (security/tools/sim_nodes.py, rig_model.py, unmodified) fixed demo plan, RigEstimator last ambients at each 300 s decision",
+  "data_gen_s": 374.5
+ }
+}

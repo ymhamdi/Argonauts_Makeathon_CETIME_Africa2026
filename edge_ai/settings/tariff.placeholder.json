@@ -1,0 +1,9 @@
+{
+  "label": "PLACEHOLDER - not a STEG tariff",
+  "_comment": "No official STEG time-of-use tariff is in the repo or confirmed. These values come from edge_ai/examples/closed_loop.py:27-31 (Haffouz's example) and only shape the cost; never present costs under this tariff as real.",
+  "currency": "unit/kWh (placeholder)",
+  "kind": "time_of_use",
+  "periods": [{"from_h": 10.0, "to_h": 16.0, "price": 0.5}],
+  "default_price": 0.1,
+  "timezone": "UTC (simulation clock)"
+}

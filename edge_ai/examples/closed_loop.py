@@ -8,7 +8,8 @@ the cold limit (12 degC), below the cold minimum (5 degC) and above the hot cap 
 Writes <out>.json and <out>.png.
 
 Policies: rule (thermostat, reacts every 5 s window), mpc_persistence (MPC every 300 s,
-demand forecast = persistence), mpc_gru (MPC + saved GRU demand forecast, Part B).
+demand forecast = persistence), mpc_gru (MPC + saved GRU demand forecast, models/gru_demand_v0;
+--retrain trains a fresh one first). TRACK: the twin (emulated cooling, pump_2 = demand), NOT rig_model.py.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from edge_ai.config import DEFAULT_SITE as SITE
+from edge_ai.data.demand_pattern import DemandConfig
 from edge_ai.mpc import HeatMPC
 from edge_ai.sim import Duties, RuleController, Twin, TwinConfig
 from edge_ai.state import ThreeStageState
@@ -45,14 +47,15 @@ def electric_w(tw: Twin) -> float:
 
 def make_forecaster(policy: str):
     if policy == "mpc_gru":
-        from edge_ai.gru import load_default_forecaster  # Part B
+        from edge_ai.forecast import DemandGRU  # models/gru_demand_v0 (tools/train_gru.py demand)
 
-        return load_default_forecaster()
+        return DemandGRU()
     return None
 
 
 def run(policy: str, hours: float, spinup_h: float = 3.0) -> dict:
-    tw = Twin(SITE, TwinConfig(seed=SEED), T0=[45.0] * SITE.n_hot + [12.0])
+    # demand seed 5: the GRU was trained on demand seed 0, so these days are unseen (no leakage)
+    tw = Twin(SITE, TwinConfig(seed=SEED, demand=DemandConfig(seed=SEED, jitter=True)), T0=[45.0] * SITE.n_hot + [12.0])
     st = ThreeStageState(SITE, forecaster=make_forecaster(policy))
     mpc, rule = HeatMPC(SITE), RuleController(seed=SEED)
     H = mpc.cfg.horizon
@@ -151,7 +154,15 @@ if __name__ == "__main__":
     ap.add_argument("--hours", type=float, default=48)
     ap.add_argument("--policies", default="rule,mpc_persistence")
     ap.add_argument("--out", default="results/closed_loop")
+    ap.add_argument("--retrain", action="store_true", help="retrain models/gru_demand_v0 first (fixed seed)")
     a = ap.parse_args()
+    if a.retrain:
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        import train_gru
+
+        train_gru.main(["demand"])
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     results = []

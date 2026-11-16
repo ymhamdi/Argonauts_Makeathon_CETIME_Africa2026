@@ -1,0 +1,8 @@
+{
+  "label": "FLAT reference tariff (1 per kWh) - shows how much of a saving comes only from the tariff's shape",
+  "currency": "unit/kWh",
+  "kind": "flat",
+  "periods": [],
+  "default_price": 1.0,
+  "timezone": "UTC (simulation clock)"
+}
