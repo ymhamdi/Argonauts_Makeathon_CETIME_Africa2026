@@ -68,7 +68,8 @@ def settlement_status(store: Store, sid: str, now: float | None = None) -> dict[
     return {
         "kind": "settlement", "type": s["type"], "id": sid, "pipe": s["pipe"],
         "from": s["from_site"], "to": s["to_site"], "status": s["status"],
-        "mismatch": s["status"] == "mismatch", "state": s["state"], "sha256": s["sha256"],
+        "mismatch": s["status"] == "mismatch", "unmetered": s["status"] == "unmetered",
+        "state": s["state"], "sha256": s["sha256"],
         "hedera": ({"topic": s["hedera_topic"], "seq": s["hedera_seq"], "tx": s["hedera_tx"]}
                    if s["hedera_tx"] else None),
         "neo4j": "pending" if pending_graph else "written",
@@ -217,7 +218,7 @@ class OutboxWorker:
     def _hedera_settlement(self, sid: str) -> None:
         s = self.store.settlement(sid)
         if s["state"] == "anchored" or s["status"] != "ok":
-            return  # a mismatch is flagged, never anchored as a settlement
+            return  # a mismatch (flagged) or an unmetered period is never anchored as a settlement
         res = self._need_anchor().submit(settlement_anchor_message(json.loads(s["record"])))
         with self.store.tx():
             self.store.update_settlement(sid, state="anchored", hedera_topic=res.topic, hedera_seq=res.seq,

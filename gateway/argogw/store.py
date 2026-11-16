@@ -75,8 +75,8 @@ CREATE TABLE IF NOT EXISTS settlements (
     period_start INTEGER NOT NULL,
     record       TEXT    NOT NULL,       -- canonical JSON
     sha256       TEXT    NOT NULL,       -- of record
-    status       TEXT    NOT NULL,       -- ok | mismatch
-    state        TEXT    NOT NULL,       -- pending | retrying | anchored | flagged (mismatch: never anchored)
+    status       TEXT    NOT NULL,       -- ok | mismatch | unmetered
+    state        TEXT    NOT NULL,       -- pending | retrying | anchored | flagged | unmetered (never anchored)
     hedera_topic TEXT,
     hedera_seq   INTEGER,
     hedera_tx    TEXT,

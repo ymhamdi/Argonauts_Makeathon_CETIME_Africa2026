@@ -64,8 +64,10 @@ def test_missing_meter_is_a_mismatch():
     assert settle(sent=[], recv=[]) is None
 
 
-def test_no_flow_on_both_sides_is_ok():
-    assert settle(sent_flow=0.0, recv=rows("esp32-02", "meter_in_2", 0.0, 54.5, 45.0))["status"] == "ok"
+def test_no_flow_on_both_sides_is_ok_in_v1_only():
+    """Before site.json v4 (no flowmeter range) a period without flow settled as ok; v4: unmetered."""
+    sent, recv = rows("esp32-01", "meter_out_1", 0.0, 55.0, 45.0), rows("esp32-02", "meter_in_2", 0.0, 54.5, 45.0)
+    assert build_settlement(P12, DEP, START, 60, sent, recv, version=1)["status"] == "ok"
 
 
 def test_simulated_meter_cannot_settle_as_real():
@@ -86,3 +88,32 @@ def test_deterministic_and_anchor_message_small():
     assert settlement_hash(a) == settlement_hash(b)
     msg = settlement_anchor_message(a)
     assert len(msg) < 1024 and settlement_hash(a).encode() in msg and b'"type":"settlement"' in msg
+
+
+# ----------------------------------------------------------------------------- v4: flowmeter range
+def test_a_reading_below_the_flowmeter_range_makes_the_period_unmetered():
+    """YF-S201: flow_range_min 1.0 L/min (site.json v4). One reading of meter_out_1 under
+    it -> "unmetered": not a mismatch, never anchored, the count is on its side."""
+    sent = rows("esp32-01", P12.from_meter, 1.2, 55.0, 45.0)
+    sent[3] = {**sent[3], "body": make_body("esp32-01", P12.from_meter, sent[3]["seq"], sent[3]["ts"],
+                                            {"flow": 0.8, "T_supply": 55.0, "T_return": 45.0}, "measured")}
+    s = settle(sent=sent)
+    assert s["v"] == 2 and s["status"] == "unmetered"
+    assert (s["sent"]["below_range"], s["received"]["below_range"]) == (1, 0)
+    assert s["reason"] == "flow below the flowmeter range: 1 readings of meter_out_1 < 1.0 L/min"
+    assert s["loss_pct"] is not None                 # shown for information, not compared
+
+
+def test_pump_off_is_unmetered_not_ok():
+    """0 L/min is below the range too: the YF-S201 cannot tell 0 from 0.9 L/min."""
+    s = settle(sent_flow=0.0, recv=rows("esp32-02", P12.to_meter, 0.0, 54.5, 45.0))
+    assert s["status"] == "unmetered" and s["sent"]["below_range"] == s["received"]["below_range"] == 13
+
+
+def test_in_range_periods_carry_a_zero_count_and_v1_rebuilds_unchanged():
+    s = settle()
+    assert s["status"] == "ok" and s["sent"]["below_range"] == s["received"]["below_range"] == 0
+    sent = rows("esp32-01", P12.from_meter, 0.5, 55.0, 45.0)
+    recv = rows("esp32-02", P12.to_meter, 0.5, 54.5, 45.0)
+    old = build_settlement(P12, DEP, START, 60, sent, recv, version=1)   # verify.py, pre-v4 records
+    assert old["v"] == 1 and old["status"] == "ok" and "below_range" not in old["sent"]

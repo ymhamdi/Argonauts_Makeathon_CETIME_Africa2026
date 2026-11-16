@@ -41,14 +41,14 @@ def test_genuine_telemetry_is_republished_with_audit_fields(gw, devices):
     body = json.loads(msg["body"])
     assert (msg["seq"], msg["ts"], msg["source"], msg["site"]) == (body["seq"], body["ts"], "measured", "site1")
     assert msg["verified"] == {"at": int((T0 + 0.25) * 1000), "gateway_version": __version__,
-                               "contract_hash": site_hash(gw.dep)}
+                               "contract_hash": site_hash(gw.dep), "below_range": []}
     # audit: the republished packet re-verifies on its own against security/devices.json
     rebuilt = json.dumps({k: msg[k] for k in ("v", "kid", "body", "sig")}).encode()
     assert verify_envelope(rebuilt, Keyring.from_devices_json(devices.path)).values == VALS
 
 
 def test_twin_keeps_source_simulated(gw, devices):
-    vals = {"T_top": 54.0, "T_mid": 52.0, "T_bot": 51.0}
+    vals = {"T_top": 54.0, "T_upper": 52.5, "T_lower": 51.5, "T_bot": 51.0}
     [(subj, msg)] = verified(gw.on_message(tsubj("twin_tank_hot_1"),
                                            devices.env("esp32-03", "twin_tank_hot_1", T0, vals), now=T0))
     assert subj == "argonauts.site3.twin_tank_hot_1.verified"
@@ -101,3 +101,15 @@ def test_republish_adds_no_hop_and_little_time(gw, devices):
     print(f"\non_message {per_packet_ms:.3f} ms/packet (verify + store + republish); building .verified "
           f"{build_ms * 1000:.1f} us")
     assert build_ms < 0.5 and build_ms < per_packet_ms
+
+
+def test_flow_below_the_flowmeter_range_is_flagged_not_rejected(gw, devices):
+    """YF-S201 (flow_range_min 1.0 L/min): a 0.6 L/min reading is valid and republished,
+    flagged below_range (its settlement period will be unmetered)."""
+    low = {"flow": 0.6, "T_supply": 50.0, "T_return": 48.0}
+    [(_, msg)] = verified(gw.on_message(tsubj("meter_out_1"), devices.env("esp32-01", "meter_out_1", T0, low), now=T0))
+    assert msg["verified"]["below_range"] == ["flow"]
+    ok = {**low, "flow": 1.2}
+    [(_, msg)] = verified(gw.on_message(tsubj("meter_out_1"), devices.env("esp32-01", "meter_out_1", T0 + 5, ok),
+                                        now=T0 + 5))
+    assert msg["verified"]["below_range"] == []

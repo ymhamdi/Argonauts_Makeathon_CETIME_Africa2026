@@ -5,6 +5,10 @@
 * status mismatch  -> state "flagged": NOT anchored as a settlement; flag on
                       argonauts.<site>.proof.status, an alert, and a Neo4j node with
                       mismatch = true.
+* status unmetered -> state "unmetered": a meter read below its flowmeter's range
+                      (site.json flow_range_min) in the period, so the energy is not
+                      trusted: NOT anchored, NOT a mismatch (no alert); shown on
+                      proof.status and written to Neo4j.
 Virtual pipes to the digital twin always produce type "settlement_sim" and are only
 published on the twin site's subjects.
 """
@@ -19,6 +23,7 @@ from argosec.siteconfig import pipes, site_index
 from .store import Store
 
 log = logging.getLogger("argogw.settle")
+STATE_OF = {"ok": "pending", "mismatch": "flagged", "unmetered": "unmetered"}   # initial state per status
 
 
 class Settler:
@@ -51,7 +56,7 @@ class Settler:
             row = {
                 "id": sid, "type": rec["type"], "pipe": p.id, "from_site": p.from_site, "to_site": p.to_site,
                 "period_start": start, "record": settlement_bytes(rec).decode(), "sha256": settlement_hash(rec),
-                "status": rec["status"], "state": "pending" if rec["status"] == "ok" else "flagged",
+                "status": rec["status"], "state": STATE_OF[rec["status"]],
                 "created": int(now),
             }
             with self.store.tx():
@@ -59,7 +64,7 @@ class Settler:
                 if rec["status"] == "ok":
                     self.store.enqueue("hedera_settlement", sid, now)
                 self.store.enqueue("neo4j_settlement", sid, now)
-            lvl = logging.INFO if rec["status"] == "ok" else logging.WARNING
+            lvl = logging.WARNING if rec["status"] == "mismatch" else logging.INFO
             log.log(lvl, "%s %s %s: sent %.4f kWh, received %.4f kWh, loss %s %%%s", rec["type"], sid,
                     rec["status"].upper(), rec["e_sent_kwh"], rec["e_received_kwh"], rec["loss_pct"],
                     f" ({rec['reason']})" if rec["reason"] else "")
