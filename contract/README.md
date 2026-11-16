@@ -145,6 +145,7 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
 | `gateway` | NATS | per site: `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (measured) / `settlement_sim` (simulated) | per site: `*.telemetry`, `*.heartbeat` |
 | `controller` (setpoint keeper) | NATS | per site: `*.setpoint` (+ replies to requests) | per site: `*.setpoint_request` |
 | `planner` (Haffouz) | NATS | **only** `setpoint_request` of `heater_1`, `pump_1`, `chiller_1`, `pump_2` | per site: `*.telemetry`, `*.heartbeat`, `*.record`, `*.status`, `*.setpoint`, `proof.status`, settlements, `alert`; `_INBOX.>` (replies) |
+| `aas` (Ons's AAS / OPC UA adapter) | NATS | **nothing** | per site: `*.telemetry` (signed envelopes), `*.record`, `proof.status`, `settlement` / `settlement_sim` |
 | `dashboard` | NATS / WebSocket | **nothing** | `argonauts.>` |
 
 ## 4. Signed envelope (`envelope.schema.json`)

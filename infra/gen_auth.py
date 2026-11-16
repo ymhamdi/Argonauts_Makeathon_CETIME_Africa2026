@@ -4,11 +4,13 @@
 * one NATS user per ESP32 kid (MQTT connections only), allowed to publish ONLY the
   telemetry/heartbeat of the machines site.json assigns to it (all in its own site)
   and to subscribe ONLY to their setpoints
-* gateway / controller / planner / dashboard users (dashboard is read-only):
+* gateway / controller / planner / aas / dashboard users (aas and dashboard are read-only):
   - controller = the setpoint keeper (python -m argogw.keeper): reads setpoint_request,
     publishes setpoint (+ replies to the planner's requests)
   - planner = Haffouz's MPC / fixed schedule: may publish ONLY setpoint_request, for the
     actuators of the measured sites, and read what it needs to decide
+  - aas = Ons's AAS / OPC UA adapter: read-only (signed telemetry, records,
+    proof.status, settlements), denied every publish
 * empty NATS_PASS_* entries in infra/.env are filled with random passwords; auth.conf
   only contains bcrypt hashes. Passwords are never printed.
 
@@ -33,7 +35,7 @@ from argosec.siteconfig import device_machines, load_site, validate_site  # noqa
 ENV_FILE = HERE / ".env"
 ENV_EXAMPLE = HERE / ".env.example"
 AUTH_FILE = HERE / "nats" / "auth.conf"
-SERVICE_USERS = ("gateway", "controller", "planner", "dashboard")
+SERVICE_USERS = ("gateway", "controller", "planner", "aas", "dashboard")
 
 
 def env_key(user: str) -> str:
@@ -71,6 +73,11 @@ def permissions(dep: dict) -> dict[str, dict]:
             "sub": [f"argonauts.{s}.{x}" for s in sites
                     for x in ("*.telemetry", "*.heartbeat", "*.record", "*.status", "*.setpoint", "proof.status",
                               settle[s], "alert")] + ["_INBOX.>"],
+        },
+        "aas": {                 # Ons's AAS / OPC UA adapter: read-only, narrower than the dashboard
+            "types": ["STANDARD"],
+            "pub": [],           # explicit deny of everything
+            "sub": [f"argonauts.{s}.{x}" for s in sites for x in ("*.telemetry", "*.record", "proof.status", settle[s])],
         },
         "dashboard": {
             "types": ["STANDARD", "WEBSOCKET"],

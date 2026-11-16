@@ -35,6 +35,7 @@ refuses to generate permissions from an invalid site file.
 | `esp32-03` (twin) | MQTT only | `argonauts.site3.{twin_*,meter_in_3}.{telemetry,heartbeat}` | `argonauts.site3.{…}.setpoint` |
 | `gateway` | NATS | per site: `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (site1/2) / `settlement_sim` (site3) | per site: `*.telemetry`, `*.heartbeat` |
 | `controller` (setpoint keeper) | NATS | per site: `*.setpoint` (+ replies) | per site: `*.setpoint_request` |
+| `aas` (Ons's AAS / OPC UA adapter) | NATS | **nothing** | per site: `*.telemetry`, `*.record`, `proof.status`, settlements |
 | `planner` (Haffouz's MPC) | NATS | only `setpoint_request` of the 4 real actuators | per site: telemetry, heartbeat, record, status, setpoint, proof, settlements, alert; `_INBOX.>` |
 | `dashboard` | NATS, WebSocket | **deny `>`** | `argonauts.>` |
 

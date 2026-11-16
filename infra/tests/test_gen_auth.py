@@ -14,7 +14,7 @@ SITE3 = ("ambient_3", "meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tan
 
 def test_least_privilege_per_device():
     p = gen_auth.permissions(load_site(CONTRACT_DIR / "site.example.json"))
-    assert set(p) == {"gateway", "controller", "planner", "dashboard", "esp32-01", "esp32-02", "esp32-03"}
+    assert set(p) == {"gateway", "controller", "planner", "aas", "dashboard", "esp32-01", "esp32-02", "esp32-03"}
     e1, e3 = p["esp32-01"], p["esp32-03"]
     assert e1["types"] == e3["types"] == ["MQTT"]
     assert sorted(e1["pub"]) == sorted(f"argonauts.site1.{m}.{k}" for m in SITE1 for k in ("telemetry", "heartbeat"))
@@ -65,12 +65,12 @@ def test_end_to_end_writes_hashes_not_passwords(tmp_path, capsys):
     values = parse_env(env.read_text())
     assert values["NATS_PASS_GATEWAY"] == "keepme-123"
     pw = [values[k] for k in values if k.startswith("NATS_PASS_")]
-    assert len(pw) == 7 and all(pw)
+    assert len(pw) == 8 and all(pw)
     conf = out.read_text()
     printed = capsys.readouterr().out
     for secret in pw:
         assert secret not in conf and secret not in printed
-    assert conf.count("$2b$") == 7
+    assert conf.count("$2b$") == 8
     assert 'publish: { deny: [">"] }' in conf  # dashboard
 
 
@@ -80,3 +80,17 @@ def test_refuses_invalid_site(tmp_path):
     rc = gen_auth.main(["--env", str(env), "--out", str(tmp_path / "a.conf"),
                         "--site", str(CONTRACT_DIR / "site.invalid.example.json")])
     assert rc == 1 and not (tmp_path / "a.conf").exists()
+
+
+def test_aas_adapter_is_read_only():
+    """Ons's AAS / OPC UA adapter: signed telemetry, records, proof.status and settlements,
+    nothing else, and no publish at all."""
+    p = gen_auth.permissions(load_site(CONTRACT_DIR / "site.example.json"))["aas"]
+    assert p["types"] == ["STANDARD"] and p["pub"] == []
+    settle = {"site1": "settlement", "site2": "settlement", "site3": "settlement_sim"}
+    assert sorted(p["sub"]) == sorted(f"argonauts.{s}.{x}" for s in settle
+                                      for x in ("*.telemetry", "*.record", "proof.status", settle[s]))
+    assert not any(x.endswith((".setpoint", ".setpoint_request", ".heartbeat", ".alert", ".status"))
+                   and not x.endswith("proof.status") for x in p["sub"])
+    conf = gen_auth.render({"aas": p}, {"aas": "$2b$11$x"})
+    assert 'publish: { deny: [">"] }' in conf

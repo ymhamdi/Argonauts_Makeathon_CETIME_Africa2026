@@ -218,3 +218,32 @@ def test_planner_may_only_request_and_the_keeper_feeds_the_board(server, env):
     assert any("permissions violation" in str(e).lower() for e in errors)
     msgs = [json.loads(p) for _, p in received]
     assert msgs and all(m["value"] == 0.7 and m["plan_id"] == "it" for m in msgs)   # never the planner's 1.0
+
+
+def test_aas_adapter_reads_but_cannot_publish(server, env):
+    """aas: may read signed telemetry, cannot publish anything (not a setpoint, not a
+    request, not even on the subjects it may read)."""
+    async def run():
+        errors = []
+        planner = await nconnect(env, "planner")             # sees setpoints / requests
+        seen, _ = await collect(planner, "argonauts.site1.*.setpoint")
+        gw = await nconnect(env, "gateway")
+        tele, _ = await collect(gw, "argonauts.site1.*.telemetry")
+        aas = await nconnect(env, "aas", errors)
+        got, _ = await collect(aas, "argonauts.site1.*.telemetry")
+        for subj in ("argonauts.site1.heater_1.setpoint", "argonauts.site1.heater_1.telemetry",
+                     "argonauts.site1.heater_1.record", "argonauts.site1.proof.status"):
+            await aas.publish(subj, b"from-aas")
+        await aas.flush()
+        c, rc = mqtt_client(env, "esp32-01")                 # genuine telemetry still reaches it
+        assert rc == 0
+        c.publish("argonauts/site1/heater_1/telemetry", b"real", qos=1).wait_for_publish(5)
+        await asyncio.sleep(1.5)
+        c.loop_stop(); c.disconnect()
+        for nc in (aas, gw, planner):
+            await nc.close()
+        return seen, tele, got, errors
+    seen, tele, got, errors = asyncio.run(run())
+    assert seen == [] and [m.data for m in tele] == [b"real"]
+    assert [m.data for m in got] == [b"real"]
+    assert sum("permissions violation" in str(e).lower() for e in errors) >= 1
