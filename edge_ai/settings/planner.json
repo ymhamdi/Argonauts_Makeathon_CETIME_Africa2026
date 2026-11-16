@@ -1,0 +1,36 @@
+{
+  "_comment": "Planner settings. Bands come from contract/site.example.json params (cited per field); every band is a soft constraint with slack and a heavy penalty.",
+  "decision_period_s": "contract",
+  "horizon_s": 10800,
+  "block_steps": 3,
+  "pump1_candidates": [
+    0.0,
+    0.3,
+    0.6,
+    0.9
+  ],
+  "pump2_duty": 0.6,
+  "_pump2_duty_comment": "Fixed, not optimised (G1 decision 3). 0.6 = DEMO_PLAN in security/tools/rig_model.py:50, sent by scripts/demo_planner.py:77. pump_2 has no thermal effect in the simulator: Rig.step() in security/tools/rig_model.py:124-160 never reads duty['pump_2'].",
+  "hot_band": {
+    "lo": "tank_hot_1.T_in_min",
+    "hi_from_T_max_minus": 2.0,
+    "_comment": "lo = minimum useful inlet temperature; hi = T_max - 1 (STM32 heater inhibit, rig_model.py:40 SOFT_MARGIN) - 1 K margin"
+  },
+  "cold_band": {
+    "lo_from_T_min_plus": 1.0,
+    "hi": "chiller_1.T_cold_nominal",
+    "_comment": "lo = T_min + 1 (STM32 chiller release, rig_model.py:228); hi = design cold temperature"
+  },
+  "chiller_gate_margin_K": 1.0,
+  "_chiller_gate_comment": "chiller planned on only when T_drive >= T_drive_min + 1 and T_cold >= T_min + 1, the STM32 release thresholds (rig_model.py:225-231)",
+  "drive_gate_margin_K": 2.0,
+  "_drive_gate_comment": "planner-side T_drive gate = T_drive_min + 2 K: the STM32 inhibits the Peltier below T_drive_min and releases it only at T_drive_min + 1 (rig_model.py:225-229); planning right at +1 K let model error trip the inhibit (1 h PlantSim run, 2026-11-16: 511/720 windows inhibited), so the plan keeps 1 K of headroom above the release",
+  "plan_backoff_K": 0.3,
+  "_plan_backoff_comment": "the MPC plans 0.3 K inside every band (reports use the contract bands): the cost optimum rides the band edge, and without a back-off the true T_cold sat 0.01 K outside it 37 % of the time (3 h PlantSim run, 2026-11-16)",
+  "w_band": 20.0,
+  "w_safety": 200.0,
+  "cutoff_missing_is_tripped": true,
+  "solver_time_limit_s": 20.0,
+  "forecaster": "persistence",
+  "checkpoint_every_s": 900
+}

@@ -1,0 +1,10 @@
+{
+  "_comment": "Starting values for the rig parameters that contract/site.example.json does not carry. Source: security/tools/rig_model.py:33-38 and docs/models.md section 2 (origin/mayssam/multi-node b795ab6). In the simulator these are its true values; on the physical rig they must come from datasheets or measurements. Stage 2 (RLS) refines UA_leg, UA_drive and the cold-tank coefficients online; K_mix and the heater split stay at these priors.",
+  "UA_leg": {"value": 0.19, "unit": "W/K", "source": "rig_model.py:33 UA_LEG (each insulated leg of pipe_12)"},
+  "UA_drive": {"value": 6.5, "unit": "W/K", "source": "rig_model.py:34 UA_DRIVE (node 2 drive heat exchanger to the room)"},
+  "K_mix": {"value": 2.0, "unit": "W/K", "source": "rig_model.py:35 K_MIX (mixing between hot-tank layers)"},
+  "heater_to_top": {"value": 0.7, "unit": "ratio", "source": "rig_model.py:36 HEATER_TO_TOP (rest goes to the middle layer)"},
+  "peltier_eta0": {"value": 0.7, "unit": "ratio", "source": "rig_model.py:37 PELT_ETA0 (Peltier COP at zero lift)"},
+  "peltier_eta_slope": {"value": 0.02, "unit": "1/K", "source": "rig_model.py:37 PELT_ETA_SLOPE"},
+  "K_back": {"value": 0.2, "unit": "W/K", "source": "rig_model.py:38 K_BACK (heat leaking back through the Peltier)"}
+}
