@@ -1,4 +1,90 @@
-# edge_ai: three-stage state estimator + heat-optimisation MPC
+# edge_ai
+
+Two layers live in this package:
+
+1. **The planner for the live stack** (this section, added 2026-11-16 on `mhamdi/edge-ai`). It reads verified telemetry, runs Stage 1–2 estimation and an MPC in duties, and asks the setpoint keeper for heater_1, pump_1, chiller_1 and pump_2 setpoints every 300 s. It is built on contract v3 and the rig of `mayssam/multi-node`.
+2. **Haffouz's original estimator + MPC** (everything below the line), built on its own synthetic rig (`sim.py`). It is kept, with its tests, but its numbers are never evidence about the stack.
+
+## Planner for the live stack
+
+| Module | What |
+|---|---|
+| `edge_ai/rig.py` | `RigSpec.from_contract()`: machine roles, variable names and parameters read from `contract/site.example.json`, with no hand-copied machine ids. `RigTheta`: contract values plus labelled priors (`settings/priors.json`). Linear model matching `security/tools/rig_model.py`: 3-layer hot tank (heater 70 % top / 30 % middle, pipe draws from the top, return into the bottom), pipe_12 and the node-2 drive exchanger (T_drive affine in T_top for a given flow), Peltier-cooled cold tank |
+| `edge_ai/estimator.py` | Stage 1: Kalman filter on [T_top, T_mid, T_bot, T_cold]. Stage 2: RLS (Haffouz's `rls.RLS` core) on UA_hot, pipe-leg UA, drive-exchanger UA, cold-tank UA (+K_back) and Peltier η. COP is **not** estimated (circular, see `notes/MISMATCH_PLAN.md`). Only window pairs with steady inputs update the RLS |
+| `edge_ai/rig_mpc.py` | MILP (HiGHS) in duties, one solve per pump_1 duty in `{0, 0.3, 0.6, 0.9}`, the cheapest kept. 5-min steps, 3 h horizon, step 0 in its own block and then blocks of 3. Soft bands with slack and a heavy penalty, planned 0.3 K inside the bands |
+| `edge_ai/planner_core.py` | Transport-free planner: `ingest(window, t)`, `decide(t)`, JSON checkpoint. Stage 3 is pluggable: `persistence` (default) or `gru` (refused until a trained checkpoint exists; the planner never needs torch) |
+| `edge_ai/planner.py` | The NATS service (user `planner`, TLS) |
+| `edge_ai/harness.py` | Validation track 1, "PlantSim in-process": Mayssam's `PlantSim` imported **unmodified**, plus a labelled keeper emulation outside it |
+| `settings/planner.json` | Bands, gates, horizon, pump candidates, the fixed `pump2_duty` 0.6, each with its source |
+| `settings/tariff.placeholder.json` | **PLACEHOLDER, not a STEG tariff.** `tariff.flat.json` is the flat reference |
+
+### Objective (decided at G1)
+
+Keep both tanks in their bands at minimum electricity cost:
+- **Hot band:** T_top from `T_in_min` (40 °C) to `T_max − 2` (58 °C).
+- **Cold band:** T_cold from `T_min + 1` (6 °C) to `T_cold_nominal` (12 °C).
+
+All bands are taken from the contract.
+
+Safety rules:
+- **Heater:** `cutoff_tripped` true or unknown ⇒ heater 0.
+- **Chiller:** on only when T_drive is high enough (the STM32's release threshold, T_drive_min + 1, on the measured step 0; +2 K on predicted steps) and T_cold ≥ T_min + 1.
+- **No solution:** nothing is sent, and the keeper and STM32 fall back as designed.
+
+`chiller_1.Q_cold` (emulated: COP_used × Q_drive, signed by node 2's ESP32) is logged as a KPI only; it cools nothing.
+
+### What the planner uses: measured, estimated, emulated
+
+| Quantity | Source | Kind |
+|---|---|---|
+| T_top, T_mid, T_bot, T_cold, T_amb (×2), T_drive, P_heater, P_peltier, pipe-meter flow and temperatures | `*.verified` | measured |
+| Q_drive | node 2's ESP32, from `meter_in_2` | estimated (used by Stage 2 for UA_drive) |
+| P_pump | P_nominal × duty | estimated (cost only) |
+| Q_cold | COP_used × Q_drive | **emulated**, KPI only |
+| UA_leg, UA_drive, K_mix, heater split, Peltier η, K_back | `settings/priors.json` (from `rig_model.py:33-38`) | prior; refined by Stage 2 except K_mix and the heater split |
+
+### Run
+
+```sh
+# once (repo under OneDrive: uv needs copy mode)
+export UV_LINK_MODE=copy
+uv venv --python 3.12 .venv
+uv pip install --python .venv/Scripts/python.exe -e "./security[tools]" -e ./gateway -e "./edge_ai[test]" bcrypt pytest
+
+# validation track 1 (no NATS, no keys): fixed plan vs MPC, 24 h simulated, ~25 min
+.venv/Scripts/python.exe -m edge_ai.harness --hours 24 --theta-scale 1.3 --theta-scale 0.7 --out edge_ai/results/<date>
+
+# live stack (needs Mayssam's dev setup: infra/.env, certs, device keys)
+python scripts/demo.py start --no-planner
+python scripts/demo.py sim
+.venv/Scripts/python.exe -m edge_ai.planner --dry-run      # first: decide and log only
+.venv/Scripts/python.exe -m edge_ai.planner                # then: send setpoint requests
+
+# tests
+cd edge_ai && ../.venv/Scripts/python.exe -m pytest -q
+```
+
+Run the commands from the repo root as shown. The JSON settings live in `edge_ai/settings/`, not `config/`: a `config/` folder would shadow `edge_ai/config.py` when the package is resolved from the repo root.
+
+### Results
+
+`results/2026-11-16/` ("PlantSim in-process", 24 h) holds `summary.md`, `summary.json` (with the stack commit hash and the exact command) and per-run CSV series at 60 s. **No result here comes from the live NATS stack yet** (blocked on the dev device keys), and none comes from `sim.py`.
+
+### Open questions
+
+- **Youssef:** the official STEG tariff. Every cost here uses the placeholder; compare with the flat-tariff column.
+- **Mayssam:**
+  - the dev setup (device keys) for the live NATS track;
+  - whether pump_2 matters thermally on the physical rig;
+  - a demand profile, if objective (b) is ever wanted.
+- **Haffouz:**
+  - agreement to drop the COP regression;
+  - the STM32's real local fixed schedule (the simulator's `FALLBACK` is a stand-in);
+  - whether the planner model should move to the STM32 later.
+
+---
+
+## Haffouz's original package: three-stage state estimator + heat-optimisation MPC
 
 Hub/training-side Python module (on-device deployment is a later step). It
 estimates the rig's state in three recurrent stages and feeds a receding-horizon

@@ -22,7 +22,7 @@ Sources:
 | 5 | `T_drive` = (T_s2 + T_r2)/2 at node 2 (`rig_model.py:158`), not "hot top + offset" | **Change.** For a fixed pump_1 flow, the quasi-static pipe/exchanger relations (`rig_model.py:110-122`) make `T_drive` **affine in T_top**, with UA_leg and UA_drive from Stage 2. Step 0 uses the measured `T_drive`. Constraint: chiller on ⇒ `T_drive ≥ T_drive_min + 1` (big-M), which matches the STM32 inhibit and release (`rig_model.py:225-231`) | `mpc.py`, `kalman.py` (T_drive measurement model) |
 | 6 | Names: T_amb, pump_1 flow, optional/estimated variables | **Change.** A `SiteConfig` factory reads contract v3: layer variables from type/variant, ambients per site, `shared_sensor` (pump_1 flow = `meter_out_1.flow`), `kind`/`optional`, actuators = machines with a `duty` variable, params from `params.*.value`. No hand-copied names | `config.py` (`SiteConfig.from_contract`) |
 | 7 | Period 300 s (`contract/site.example.json:445`) vs 900 s (`mpc.py:41`) | **Change.** The step = `control.decision_period_s`. Horizon in config, default 6 h = 72 steps, with move-blocking (decisions held for 3 steps) to keep solves fast. Requests carry `ttl_s` = `setpoint_request_stale_s` (900) | `mpc.py`, planner |
-| 8 | No tariff anywhere | **Keep a placeholder**: `edge_ai/config/tariff.placeholder.json`, labelled "PLACEHOLDER, not a STEG tariff" (peak 10:00–16:00 at 0.5, off-peak 0.1 per kWh, the values of `edge_ai/examples/closed_loop.py:27-31`). Every report prints the label. The official STEG tariff is the first open question | new config + loader |
+| 8 | No tariff anywhere | **Keep a placeholder**: `edge_ai/settings/tariff.placeholder.json`, labelled "PLACEHOLDER, not a STEG tariff" (peak 10:00–16:00 at 0.5, off-peak 0.1 per kWh, the values of `edge_ai/examples/closed_loop.py:27-31`). Every report prints the label. The official STEG tariff is the first open question | new config + loader |
 
 ## What the branch survey adds
 
@@ -50,7 +50,7 @@ Sources:
 - `edge_ai/edge_ai/kalman.py`, `edge_ai/edge_ai/rls.py`: new measurement model and regressions.
 - `edge_ai/edge_ai/mpc.py`: duties, pump_1 enumeration, 300 s step, move-blocking.
 - `edge_ai/edge_ai/planner.py`: NATS planner. `edge_ai/edge_ai/harness.py`: in-process `PlantSim` harness (track ii).
-- `edge_ai/config/`: priors and the tariff placeholder.
+- `edge_ai/settings/`: priors and the tariff placeholder.
 - Tests for each.
 
 Nothing changes in `contract/`, `gateway/`, `security/` or `infra/`. `edge_ai/sim.py` stays, for its own unit tests only.
@@ -70,3 +70,19 @@ Setup: `uv venv --python 3.12 .venv` (Python 3.12.15) at the repo root (excluded
 No failures: 299 passed, 18 skipped. One harmless config warning: `asyncio_default_fixture_loop_scope` is set but pytest-asyncio is not installed.
 
 **Prerequisites for track (i), the end-to-end run through NATS.** None exist on this laptop: `infra/.env`, `infra/nats/certs/` and the dev device keys (`security/keys/`). All three are gitignored. The certs and `.env` can be generated locally (`infra/gen-certs.sh`, `infra/gen_auth.py`) without touching tracked files. The private keys for `esp32-01` to `esp32-03` are on Mayssam's laptop. Making new ones with `keytool gen --rotate` would rewrite the tracked `security/devices.json` (gate G3). The alternative is local-only keys plus a local devices file through `--devices`, `--keys-dir` and `DEVICES_JSON`, still to be checked against the gateway's key-registry check. Track (ii), the in-process `PlantSim` run, needs none of this.
+
+## As built (2026-11-16, commit `5636cbb` and later)
+
+Implemented as planned above, with these deviations. Each one came from a PlantSim in-process run, as noted.
+
+| Item | Plan | As built | Why |
+|---|---|---|---|
+| Code layout | Change Haffouz's modules in place | **New modules** next to his: `rig.py`, `estimator.py`, `rig_mpc.py`, `planner_core.py`, `planner.py`, `harness.py`, `tariff.py`. His `config.py`/`thermal.py`/`kalman.py`/`mpc.py`/`sim.py` and their tests are untouched (the `rls.RLS` core is reused) | His sim-based model and tests keep working; the stack-facing code does not depend on `sim.py` |
+| Settings folder | `edge_ai/config/` | `edge_ai/settings/` | A `config/` folder shadows `edge_ai/config.py` when the package resolves as a namespace from the repo root (the editable finder runs after the path finder) |
+| Horizon | 6 h, blocks of 3 | **3 h** (36 steps); step 0 in its own block, then blocks of 3 | About 1.2–1.5 s per decision over the 4 pump_1 candidates; enough look-ahead for the tank time constants |
+| pump_1 candidates | {0.3 … 0.9} | {0, 0.3, 0.6, 0.9} | 0 lets the plan stop the hot loop when no drive heat is needed |
+| Chiller gate | T_drive ≥ T_drive_min + 1 | Step 0: **measured** T_drive ≥ T_drive_min + 1 (the STM32 release). Predicted steps: **+2 K** (`drive_gate_margin_K`) | +1 K on predicted steps let model error trip the STM32 inhibit (1 h run: 511/720 windows inhibited). Then judging the measured step 0 against the +2 K planning gate made the plan postpone cooling forever (T_drive settled at 46.97 < 47; the cold tank reached 13.8 °C) |
+| Band back-off | — | Plan 0.3 K inside each band (`plan_backoff_K`); reports use the contract bands | Without it the cost optimum rode the 12 °C edge and the true T_cold sat 0.01 K above it 37 % of the time (3 h run) |
+| Stage 2 data | Every 60 s window pair | Only pairs with **steady inputs** (heater power within 10 W, flow within 0.05 L/min, Peltier within 3 W) | Pairs straddling a duty change gave UA_hot samples of −2 W/K and pulled the estimate to 0.34 against a true 0.50 (1.5 h run with switching duties) |
+| Cold-tank parameters | UA_cold and K_back | Their **sum** `UA_cold_eff` (and Peltier η0, slope) | Only the sum is identifiable from the cold-tank balance |
+| Keeper emulation | Validate, re-send every 10 s, stop at ttl | As planned, **plus mirroring to the twin** (`twins_of`), as the real keeper does | Fidelity; the twin does not affect site1/site2 physics |
