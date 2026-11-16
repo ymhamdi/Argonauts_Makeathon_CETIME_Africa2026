@@ -97,7 +97,9 @@ The boards connect to `mqtts://<laptop LAN IP>:8883`. Three things must be true:
 3. **The server certificate contains the IP** (the ESP32 checks it): `python scripts\venue_wifi.py` (§5).
 
 Bring-up: `python scripts\watch_devices.py` shows per board the last message, signature
-OK/FAIL, seq, gaps, replays and clock skew (SNTP). Don't run `demo.py sim` for site1/site2
+OK/FAIL, seq, gaps, replays and clock skew (SNTP). It reads the raw packets as the
+read-only `devwatch` user (with the gateway, the only reader of raw `*.telemetry`;
+everyone else gets `*.verified`). Don't run `demo.py sim` for site1/site2
 while their real boards are on (same keys and seq counters): use `sim --nodes site3` for
 the twin only.
 

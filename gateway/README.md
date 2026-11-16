@@ -7,6 +7,7 @@ verifies, stores, aggregates and anchors:
  envelope ─► subject ok (known site, machine of that site)? ─► Ed25519 sig ok? ─► kid == body.device?
           ─► kid owns machine (site.json)? ─► body.source == site source? ─► |ts−now| ≤ 5 min?
           ─► period still open? ─► seq not replayed (64-wide window)? ─► SQLite
+                                   ─► telemetry: argonauts.<site>.<machine>.verified (docs/aas-feed.md)
                                    any "no" ─► dropped + argonauts.<site>.security.reject
  every period (15 min, 1 min with --dev), per MEASURED site ─► one record per machine ─► Merkle tree
           ─► root ─► outbox ─► Hedera topic (fingerprint only) + Neo4j (records + proof chain)

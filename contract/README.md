@@ -125,7 +125,8 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
 
 | Subject (NATS) | Producer | Payload | Notes |
 |---|---|---|---|
-| `argonauts.<site>.<machine>.telemetry` | ESP32 (MQTT, QoS 1) | signed envelope | every 5 s |
+| `argonauts.<site>.<machine>.telemetry` | ESP32 (MQTT, QoS 1) | signed envelope (raw, unchecked) | every 5 s; read only by the gateway and `devwatch` (bring-up tools) |
+| `argonauts.<site>.<machine>.verified` | gateway | the same packet after **every** check: `v`, `kid`, `site`, `machine`, `source`, `seq`, `ts`, `body` and `sig` as received, `verified: {at, gateway_version, contract_hash}` (`docs/aas-feed.md`) | per accepted telemetry packet, published before anything else; rejected packets never |
 | `argonauts.<site>.<machine>.heartbeat` | ESP32 (MQTT, QoS 0/1) | signed envelope, `values: {"mode": …}` (real nodes) or `{}` (twin) | every 5 s; machine **offline after 15 s** without one |
 | `argonauts.<site>.<machine>.setpoint_request` | planner (MPC / fixed schedule) | `{"value": 0.72, "ttl_s": 900, "ts": …, "plan_id": …}` (`docs/dashboard-api.md` §10) | any rate (decisions every 5 min); only the 4 real actuators |
 | `argonauts.<site>.<machine>.setpoint` | setpoint keeper (`controller` user) | `{"v":1,"machine","var":"duty","value","ttl_s":60,"setpoint_id",…}` (§10 of the dashboard doc) | on a change + **republished every 10 s** (keep-alive) until 15 min after the last request; mirrored to `twin_of` machines; an ESP32 may only subscribe to its own machines' setpoints |
@@ -142,11 +143,12 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
 | User | Connection | Publish | Subscribe |
 |---|---|---|---|
 | `esp32-01`, `esp32-02`, `esp32-03` | MQTT only | its own machines' `.telemetry`, `.heartbeat` (its own site only, no wildcards) | its own machines' `.setpoint` |
-| `gateway` | NATS | per site: `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (measured) / `settlement_sim` (simulated) | per site: `*.telemetry`, `*.heartbeat` |
+| `gateway` | NATS | per site: `*.verified` (**only** the gateway), `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (measured) / `settlement_sim` (simulated) | per site: `*.telemetry`, `*.heartbeat` |
 | `controller` (setpoint keeper) | NATS | per site: `*.setpoint` (+ replies to requests) | per site: `*.setpoint_request` |
-| `planner` (Haffouz) | NATS | **only** `setpoint_request` of `heater_1`, `pump_1`, `chiller_1`, `pump_2` | per site: `*.telemetry`, `*.heartbeat`, `*.record`, `*.status`, `*.setpoint`, `proof.status`, settlements, `alert`; `_INBOX.>` (replies) |
-| `aas` (Ons's AAS / OPC UA adapter) | NATS | **nothing** | per site: `*.telemetry` (signed envelopes), `*.record`, `proof.status`, `settlement` / `settlement_sim` |
-| `dashboard` | NATS / WebSocket | **nothing** | `argonauts.>` |
+| `planner` (Haffouz) | NATS | **only** `setpoint_request` of `heater_1`, `pump_1`, `chiller_1`, `pump_2` | per site: `*.verified`, `*.heartbeat`, `*.record`, `*.status`, `*.setpoint`, `proof.status`, settlements, `alert`; `_INBOX.>` (replies) |
+| `aas` (Ons's AAS / OPC UA adapter) | NATS | **nothing** | per site: `*.verified`, `*.record`, `proof.status`, `settlement` / `settlement_sim` |
+| `dashboard` | NATS / WebSocket | **nothing** | `argonauts.>` **except** raw `*.telemetry` (denied: it reads `*.verified`) |
+| `devwatch` (bring-up: `scripts/watch_devices.py`, demo checks) | NATS | **nothing** | per site: raw `*.telemetry`, `*.heartbeat`, `*.verified`, `*.status`, `security.reject` |
 
 ## 4. Signed envelope (`envelope.schema.json`)
 

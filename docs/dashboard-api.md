@@ -17,7 +17,7 @@ Hedera topic: [`docs/hedera.md`](hedera.md).
 | Backend | NATS over TLS: `tls://<laptop>:4222` |
 | User | `dashboard` (read-only). Password: ask Mayssam (it lives only in `infra/.env`, never in git or chat) |
 | TLS | dev CA: `infra/nats/certs/ca.pem` (generated per laptop by `infra/gen-certs.sh`, trust it in the browser/OS) |
-| Subscribe | `argonauts.>` (everything) or the narrower subjects below |
+| Subscribe | `argonauts.>` (everything you may read: NATS filters out raw `*.telemetry`) or the narrower subjects below |
 
 ```js
 import { connect, JSONCodec } from "nats.ws";
@@ -53,7 +53,7 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 
 | Subject | What | When |
 |---|---|---|
-| `argonauts.<site>.<machine>.telemetry` | raw signed reading (§3) | every 5 s per machine |
+| `argonauts.<site>.<machine>.verified` | reading that **passed every gateway check** (§3) | every 5 s per machine |
 | `argonauts.<site>.<machine>.heartbeat` | signed heartbeat (§3) | every 5 s per machine |
 | `argonauts.<site>.<machine>.status` | online / offline + control mode (§4) | on change + every 30 s |
 | `argonauts.<site>.<machine>.record` | period record (§5) | once per machine per period (real sites only) |
@@ -65,11 +65,15 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 | `argonauts.<site>.<machine>.setpoint_request` | the planner's request (§10) | every decision (5 min) |
 | `argonauts.<site>.<machine>.setpoint` | the setpoint the board follows (§10) | on a change + every 10 s |
 
-## 3. Telemetry and heartbeat (raw, signed)
+Raw `argonauts.<site>.<machine>.telemetry` (what the boards send, before any check) is
+**not** visible to the dashboard: only the gateway and the bring-up tool
+(`scripts/watch_devices.py`, user `devwatch`) read it.
 
-`argonauts.site1.heater_1.telemetry`
+## 3. Verified telemetry and heartbeat
+
+`argonauts.site1.heater_1.verified` (captured on 16 Nov from the running stack)
 ```json
-{"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":17467,\"ts\":1794821933205,\"source\":\"measured\",\"values\":{\"P_heater\":215.689,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "hJcyDTn/U8IjMOkLzRt8xUE9/CcKpRn6+vhjviMkiIsw94IciX7WhpBzPIxEf3E/PyeFJEX7tNS/8ILbItUdCw=="}
+{"v": 1, "kid": "esp32-01", "site": "site1", "machine": "heater_1", "source": "measured", "seq": 21087, "ts": 1794824909346, "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==", "verified": {"at": 1794824909400, "gateway_version": "0.2.0", "contract_hash": "cc233aa55be54595610297e09202b13962883cf0bfb82e8949cd0be3004dc789"}}
 ```
 
 `argonauts.site1.heater_1.heartbeat`
@@ -77,6 +81,13 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 {"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":17468,\"ts\":1794821933205,\"source\":\"measured\",\"values\":{\"mode\":\"remote\"}}", "sig": "UPCaqRjj4D4ZGMpYxxsR8dlgdqdAZcCwxj3w/c5mRst0rniy94NlkueC5V7w+e6jABF1azHhQGON0G4eP+M1CA=="}
 ```
 
+* `*.verified` is republished by the gateway **only after every check passed**: Ed25519
+  signature, the device may sign for that machine, `source` matches the site, values
+  match the contract (names, bool vs number, `duty` 0..1), clock within 5 min, seq not
+  replayed, period still open. Forged, altered, replayed or wrong-machine packets never
+  appear here; they go to `security.reject` (§9). `body` and `sig` are exactly what the
+  board signed (re-check them for audit: `docs/aas-feed.md`); `verified.at` = when the
+  gateway accepted it (ms), `contract_hash` = the `site.json` it was checked against.
 * `body` is a **string**: `JSON.parse(msg.body)` to get `{device, machine, seq, ts, source, values}`.
 * `ts` = Unix **milliseconds**. `values` = variable → number, `true`/`false` (unit `bool`,
   e.g. `cutoff_tripped`) or `null` (sensor missing). A machine may send a subset of its
@@ -92,20 +103,21 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
   cooling.** Show it next to the Peltier's own electrical power `chiller_1.P_peltier`
   (measured), both labelled, e.g. "emulated chiller: Q_cold 132 W (from Q_drive 189 W,
   COP 0.7)" and "Peltier module: 12 W electric". The Peltier really removes only a few
-  watts from the cold tank: never plot one as produced by the other, never divide them. `P_pump` is **estimated and
-  optional** (no power sensor on the pumps: `P_nominal × duty` or `null`).
+  watts from the cold tank: never plot one as produced by the other, never divide them.
+* `P_pump` is **estimated and optional** (no power sensor on the pumps: `P_nominal × duty` or `null`).
   `heater_1.cutoff_tripped` is a **status** bit (thermostat open), not a measurement.
 * **Shared flowmeter:** `pump_1` never sends `flow_rate`: its flowmeter *is*
   `meter_out_1.flow` (`shared_sensor` in `site.json`). Live, show `meter_out_1.flow` as
   pump_1's flow; in records it is filled for you and marked `"shared"`. `pump_2` has no
   flowmeter: `flow_rate` is absent or `null` (optional).
-* **Heartbeat** `values`: `{"mode": "remote"}` on the real nodes: the STM32's control
-  mode (§4); `{}` on the twin.
-* `source`: `"measured"` (site1/site2) or `"simulated"` (site3 twin). Show twin values as
-  *predictions*, never as measurements.
-* The dashboard sees raw telemetry **before** the gateway checks it. For anything
-  official (energy, proofs) use records, settlements and proof status, which only
-  contain verified data. Rejected packets show up on `security.reject`.
+* **Heartbeat** (the raw signed packet, shown above) `values`: `{"mode": "remote"}` on the
+  real nodes: the STM32's control mode (§4); `{}` on the twin. Use it for the mode
+  badge; the gateway's verdict on liveness and mode is `.status` (§4).
+* `source`: `"measured"` (site1/site2) or `"simulated"` (site3 twin, also on `*.verified`:
+  verified means "checked", not "measured"). Show twin values as *predictions*, never as
+  measurements.
+* Live values: `*.verified`. Period energy and proofs: records, settlements and proof
+  status (also built only from verified packets). Rejected packets: `security.reject`.
 
 ## 4. Status: online / offline
 
@@ -368,6 +380,7 @@ setpoint frame, `docs/uart.md` §5):
   and the node's control **mode** badge (`remote` / `local_fallback` / `boot_safe`, §4) on site1 and site2.
 - Pipe `pipe_12`: last settlement (`e_sent_kwh`, `e_received_kwh`, `loss_pct`, status colour).
 - Twin vs reality: plot twin and measured telemetry of each `twin_of` pair; show `twin_divergence` alerts.
+- Live values from `*.verified` only (raw `*.telemetry` is not readable by the dashboard user).
 - Units from `docs/variables.md` / `machine_types`; mark `Q_drive`, `Q_cold`, `COP_used` and `P_pump` as estimated; `T_amb` per site.
 - `Q_cold` labelled "emulated absorption chiller (software COP law)", with the Peltier's own `P_peltier` next to it, never one as the cause of the other.
 - Setpoints (§10): requested vs applied duty per actuator, `plan_id`, plan valid until; amber when a node is in `local_fallback`.

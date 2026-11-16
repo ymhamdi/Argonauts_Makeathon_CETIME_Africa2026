@@ -22,6 +22,8 @@ def doc_examples():
 
 
 def key_of(d):
+    if "verified" in d and "body" in d:
+        return "verified"
     if "setpoint_id" in d and "mirror_of" in d:
         return "setpoint"
     if "ok" in d:

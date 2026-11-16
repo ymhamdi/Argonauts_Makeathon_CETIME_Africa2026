@@ -47,6 +47,22 @@ for machine, site, duty in (("heater_1", "site1", 0.72), ("pump_1", "site1", 0.6
     print(machine, json.loads(r.data))
 ```
 
+**Reading the plant: subscribe to `argonauts.<site>.<machine>.verified`**, not raw
+`*.telemetry` (the planner user cannot read raw packets any more). It carries only
+packets that passed every gateway check (signature, device-machine binding, values,
+clock, replay); `json.loads(msg["body"])["values"]` is the 5 s window, `ts` its time in
+ms. Format: [`docs/aas-feed.md`](aas-feed.md). The RLS estimator reads the same feed
+(and `*.record` for period summaries); the STM32 mode is in `*.heartbeat`.
+
+```python
+async def on_verified(m):
+    d = json.loads(m.data)
+    values = json.loads(d["body"])["values"]          # e.g. tank_hot_1: {"T_top": 53.8, ...}
+    state[d["machine"]] = (d["ts"], values)
+for site in ("site1", "site2"):
+    await nc.subscribe(f"argonauts.{site}.*.verified", cb=on_verified)
+```
+
 Until your planner runs, `scripts/demo_planner.py` does exactly this with a fixed plan
 (heater 0.72, pumps 0.6, Peltier 0.2). Start with `python scripts/demo.py start
 --no-planner` when yours takes over. The password is `NATS_PASS_PLANNER` in
