@@ -1,0 +1,353 @@
+{
+ "_source": "contract/site.example.json v3 @ origin/mayssam/multi-node b795ab6 (generated, do not edit by hand)",
+ "machines": {
+  "heater_1": {
+   "site": "site1",
+   "type": "heater",
+   "device": "esp32-01",
+   "source": "measured",
+   "variables": {
+    "P_heater": {
+     "unit": "W",
+     "kind": "measured",
+     "optional": false
+    },
+    "duty": {
+     "unit": "ratio",
+     "kind": "measured",
+     "optional": false
+    },
+    "cutoff_tripped": {
+     "unit": "bool",
+     "kind": "status",
+     "optional": false
+    }
+   }
+  },
+  "tank_hot_1": {
+   "site": "site1",
+   "type": "tank",
+   "device": "esp32-01",
+   "source": "measured",
+   "variables": {
+    "T_top": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_mid": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_bot": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "pump_1": {
+   "site": "site1",
+   "type": "pump",
+   "device": "esp32-01",
+   "source": "measured",
+   "variables": {
+    "flow_rate": {
+     "unit": "L/min",
+     "kind": "measured",
+     "optional": false
+    },
+    "P_pump": {
+     "unit": "W",
+     "kind": "estimated",
+     "optional": true
+    },
+    "duty": {
+     "unit": "ratio",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "meter_out_1": {
+   "site": "site1",
+   "type": "pipe_meter",
+   "device": "esp32-01",
+   "source": "measured",
+   "variables": {
+    "flow": {
+     "unit": "L/min",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_supply": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_return": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "ambient_1": {
+   "site": "site1",
+   "type": "ambient",
+   "device": "esp32-01",
+   "source": "measured",
+   "variables": {
+    "T_amb": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "chiller_1": {
+   "site": "site2",
+   "type": "chiller",
+   "device": "esp32-02",
+   "source": "measured",
+   "variables": {
+    "T_drive": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    },
+    "P_peltier": {
+     "unit": "W",
+     "kind": "measured",
+     "optional": false
+    },
+    "duty": {
+     "unit": "ratio",
+     "kind": "measured",
+     "optional": false
+    },
+    "Q_drive": {
+     "unit": "W",
+     "kind": "estimated",
+     "optional": false
+    },
+    "COP_used": {
+     "unit": "ratio",
+     "kind": "estimated",
+     "optional": false
+    },
+    "Q_cold": {
+     "unit": "W",
+     "kind": "estimated",
+     "optional": false
+    }
+   }
+  },
+  "tank_cold_1": {
+   "site": "site2",
+   "type": "tank",
+   "device": "esp32-02",
+   "source": "measured",
+   "variables": {
+    "T_cold": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "pump_2": {
+   "site": "site2",
+   "type": "pump",
+   "device": "esp32-02",
+   "source": "measured",
+   "variables": {
+    "flow_rate": {
+     "unit": "L/min",
+     "kind": "estimated",
+     "optional": true
+    },
+    "P_pump": {
+     "unit": "W",
+     "kind": "estimated",
+     "optional": true
+    },
+    "duty": {
+     "unit": "ratio",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "meter_in_2": {
+   "site": "site2",
+   "type": "pipe_meter",
+   "device": "esp32-02",
+   "source": "measured",
+   "variables": {
+    "flow": {
+     "unit": "L/min",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_supply": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_return": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "ambient_2": {
+   "site": "site2",
+   "type": "ambient",
+   "device": "esp32-02",
+   "source": "measured",
+   "variables": {
+    "T_amb": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "twin_heater_1": {
+   "site": "site3",
+   "type": "heater",
+   "device": "esp32-03",
+   "source": "simulated",
+   "variables": {
+    "P_heater": {
+     "unit": "W",
+     "kind": "measured",
+     "optional": false
+    },
+    "duty": {
+     "unit": "ratio",
+     "kind": "measured",
+     "optional": false
+    },
+    "cutoff_tripped": {
+     "unit": "bool",
+     "kind": "status",
+     "optional": false
+    }
+   }
+  },
+  "twin_tank_hot_1": {
+   "site": "site3",
+   "type": "tank",
+   "device": "esp32-03",
+   "source": "simulated",
+   "variables": {
+    "T_top": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_mid": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_bot": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "twin_chiller_1": {
+   "site": "site3",
+   "type": "chiller",
+   "device": "esp32-03",
+   "source": "simulated",
+   "variables": {
+    "T_drive": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    },
+    "P_peltier": {
+     "unit": "W",
+     "kind": "measured",
+     "optional": false
+    },
+    "duty": {
+     "unit": "ratio",
+     "kind": "measured",
+     "optional": false
+    },
+    "Q_drive": {
+     "unit": "W",
+     "kind": "estimated",
+     "optional": false
+    },
+    "COP_used": {
+     "unit": "ratio",
+     "kind": "estimated",
+     "optional": false
+    },
+    "Q_cold": {
+     "unit": "W",
+     "kind": "estimated",
+     "optional": false
+    }
+   }
+  },
+  "twin_tank_cold_1": {
+   "site": "site3",
+   "type": "tank",
+   "device": "esp32-03",
+   "source": "simulated",
+   "variables": {
+    "T_cold": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "meter_in_3": {
+   "site": "site3",
+   "type": "pipe_meter",
+   "device": "esp32-03",
+   "source": "simulated",
+   "variables": {
+    "flow": {
+     "unit": "L/min",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_supply": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    },
+    "T_return": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  },
+  "ambient_3": {
+   "site": "site3",
+   "type": "ambient",
+   "device": "esp32-03",
+   "source": "simulated",
+   "variables": {
+    "T_amb": {
+     "unit": "degC",
+     "kind": "measured",
+     "optional": false
+    }
+   }
+  }
+ }
+}

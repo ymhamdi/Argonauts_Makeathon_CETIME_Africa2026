@@ -3,3 +3,7 @@ __pycache__/
 *.pt
 .pytest_cache/
 *.egg-info/
+# rig-logger sessions: big CSVs stay local (summaries + plots are committed)
+logs/
+results/**/messages.csv
+results/**/values.csv

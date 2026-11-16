@@ -123,10 +123,10 @@ def test_cold_plan_backs_off_15K(site):
     assert r.ok and r.T_pred[1:, -1].max() <= site.tank_cold.use.hi - 1.5 + 1e-3
 
 
-def test_three_layer_contract_site_also_solves():
-    s3 = make_site(3)
-    r = HeatMPC(s3).solve(inputs(s3, T0=T0(s3, 50.0, 14.0)))
-    assert r.ok and r.T_pred.shape[1] == 4
+def test_four_layer_site_also_solves():
+    s4 = make_site(4)
+    r = HeatMPC(s4).solve(inputs(s4, T0=T0(s4, 50.0, 14.0)))
+    assert r.ok and r.T_pred.shape[1] == 5
 
 
 def test_pump_duty_uses_calibration_curve(site):

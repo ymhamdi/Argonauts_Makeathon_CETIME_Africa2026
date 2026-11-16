@@ -1,0 +1,65 @@
+{
+ "session": "20261116-173054",
+ "started_utc": "2026-11-16T17:30:54.511185+00:00",
+ "contract_table": "contract/site.example.json v3 @ origin/mayssam/multi-node b795ab6 (generated, do not edit by hand)",
+ "url": "nats://fake:4222",
+ "user": "planner",
+ "raw_user": "devwatch",
+ "sites": [
+  "site1",
+  "site2",
+  "site3"
+ ],
+ "subjects_verified": [
+  "argonauts.site1.*.verified",
+  "argonauts.site1.*.heartbeat",
+  "argonauts.site1.*.record",
+  "argonauts.site1.*.status",
+  "argonauts.site1.*.setpoint",
+  "argonauts.site1.proof.status",
+  "argonauts.site1.alert",
+  "argonauts.site1.settlement",
+  "argonauts.site2.*.verified",
+  "argonauts.site2.*.heartbeat",
+  "argonauts.site2.*.record",
+  "argonauts.site2.*.status",
+  "argonauts.site2.*.setpoint",
+  "argonauts.site2.proof.status",
+  "argonauts.site2.alert",
+  "argonauts.site2.settlement",
+  "argonauts.site3.*.verified",
+  "argonauts.site3.*.heartbeat",
+  "argonauts.site3.*.record",
+  "argonauts.site3.*.status",
+  "argonauts.site3.*.setpoint",
+  "argonauts.site3.proof.status",
+  "argonauts.site3.alert",
+  "argonauts.site3.settlement_sim"
+ ],
+ "subjects_raw": [
+  "argonauts.site1.*.telemetry",
+  "argonauts.site1.security.reject",
+  "argonauts.site2.*.telemetry",
+  "argonauts.site2.security.reject",
+  "argonauts.site3.*.telemetry",
+  "argonauts.site3.security.reject"
+ ],
+ "errors": [],
+ "ended_utc": "2026-11-16T17:30:57.526778+00:00",
+ "messages": 87482,
+ "value_rows": 228240,
+ "by_stream": {
+  "raw": 47521,
+  "verified": 39600,
+  "heartbeat": 360,
+  "record": 1
+ },
+ "unparsed": 1,
+ "unknown_machines": [
+  "ina226_1"
+ ],
+ "unknown_variables": [
+  "heater_1.mode",
+  "pump_1.vib_rms"
+ ]
+}

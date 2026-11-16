@@ -171,7 +171,7 @@ class MeterConfig:
 class SiteConfig:
     tank_hot: TankConfig = TankConfig(
         machine_id="tank_hot_1",
-        node_vars=HOT_LAYER_VARS[4],  # rig: 4 probes; contract: 3 (flagged). make_site(3) for the contract
+        node_vars=HOT_LAYER_VARS[3],  # contract v3 (team decision). make_site(4) once the 4th probe is in the frame
         volume_m3=0.002,  # TODO hardware owner: real stratified-tank volume (placeholder = contract value)
         UA_loss_prior=0.5,
         k_mix=2.0,
@@ -188,7 +188,7 @@ class SiteConfig:
         safety=Bounds(5.0, 40.0),  # T_min 5
         use=Bounds(-math.inf, 12.0),  # T_cold_nominal 12; the MPC backs off from it (MPCConfig.cold_backoff_K)
     )
-    heater: HeaterConfig = HeaterConfig(split=HEATER_SPLIT[4])
+    heater: HeaterConfig = HeaterConfig(split=HEATER_SPLIT[3])
     chiller: ChillerConfig = ChillerConfig()
     # pump_1 drives pipe_12; its flow_rate is the SAME sensor as meter_out_1.flow.
     pump_1: PumpConfig = PumpConfig("pump_1", flow=VarRef("meter_out_1", "flow"))
@@ -431,8 +431,8 @@ class ThetaPrior:
         return cls(site.tank_hot.UA_loss_prior, site.tank_cold.UA_loss_prior, site.chiller.COP_nominal)
 
 
-def make_site(n_hot_layers: int = 4, **kw) -> SiteConfig:
-    """SiteConfig with 3 (contract) or 4 (rig) hot-tank layers. Other fields via ``kw``."""
+def make_site(n_hot_layers: int = 3, **kw) -> SiteConfig:
+    """SiteConfig with 3 (contract v3, default) or 4 (rig probes, optional) hot-tank layers."""
     if n_hot_layers not in HOT_LAYER_VARS:
         raise ValueError(f"n_hot_layers must be one of {sorted(HOT_LAYER_VARS)}")
     base = SiteConfig()

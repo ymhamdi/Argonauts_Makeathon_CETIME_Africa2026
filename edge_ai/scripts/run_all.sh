@@ -13,3 +13,7 @@ $PY -m pytest -q "${MARK[@]}"
 
 echo "== A7: closed loop, rule vs MPC + persistence (${HOURS} h, jittered demand)"
 $PY examples/closed_loop.py --hours "$HOURS" --policies rule,mpc_persistence --out results/A7_closed_loop
+
+echo "== C3: dry run, fake publisher -> rig logger -> replay (6 h, no network)"
+rm -rf results/C3_dry_run
+NATS_PASS_PLANNER=dry-run NATS_PASS_DEVWATCH=dry-run $PY tools/dry_run.py --hours 6 --out results/C3_dry_run

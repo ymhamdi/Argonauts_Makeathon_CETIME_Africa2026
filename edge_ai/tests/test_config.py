@@ -14,7 +14,7 @@ REF_HEAT_0730 = 40.22740336231843  # heat_w(t=7.5 h), seed 0
 
 def test_hot_layers_configurable():
     assert make_site(3).n_hot == 3 and make_site(4).n_hot == 4
-    assert SiteConfig().n_hot == 4  # rig default
+    assert SiteConfig().n_hot == 3  # contract v3 default (team decision)
     with pytest.raises(ValueError):
         make_site(5)
 

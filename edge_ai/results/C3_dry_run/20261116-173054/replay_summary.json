@@ -1,0 +1,47 @@
+{
+ "windows": 4320,
+ "hours": 5.998611111111111,
+ "missing_share_per_layer": [
+  0.0104,
+  0.0102,
+  0.0116,
+  0.0086
+ ],
+ "rms_meas_minus_kf": [
+  0.0495,
+  0.0391,
+  0.0382,
+  0.0556
+ ],
+ "theta_final": {
+  "UA_hot": 0.5344874692668639,
+  "UA_cold": 0.29195954728327655,
+  "COP": 0.7
+ },
+ "mean_nis": 2.2579249541782778,
+ "flow_source_share": {
+  "duty_estimate": 0.7514,
+  "measured": 0.2486
+ },
+ "rmse_kf_vs_truth": [
+  0.131,
+  0.0884,
+  0.0852,
+  0.0794
+ ],
+ "published": 87482,
+ "logged": 87482,
+ "by_stream": {
+  "raw": 47521,
+  "verified": 39600,
+  "heartbeat": 360,
+  "record": 1
+ },
+ "unknown_machines": [
+  "ina226_1"
+ ],
+ "unknown_variables": [
+  "heater_1.mode",
+  "pump_1.vib_rms"
+ ]
+}
