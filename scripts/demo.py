@@ -15,14 +15,17 @@
     python scripts/demo.py all          # dry run: every step above in order, with timings
 
 Options: start --native-nats (NATS as a Windows process: needed for real ESP32s on the
-WiFi unless WSL mirrored networking is on, see docs/run.md); start --no-planner (Haffouz's
-planner sends the setpoint requests); sim --nodes site3 (only the twin, when the real
-boards are on). Logs: gateway/data/demo/*.log. Guide: docs/demo-checklist.md.
+WiFi unless WSL mirrored networking is on, see docs/run.md); start --no-planner (another
+planner sends the setpoint requests); start --planner edge_ai (Mhamdi's MPC planner from
+branch mhamdi/edge-ai instead of the stand-in, when that code is checked out: here once
+merged, in a git worktree, or at EDGE_AI_DIR); sim --nodes site3 (only the twin, when
+the real boards are on). Logs: gateway/data/demo/*.log. Guide: docs/demo-checklist.md.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -39,6 +42,7 @@ KID = {"site1": "esp32-01", "site2": "esp32-02", "site3": "esp32-03"}
 SERVICES = ("gateway", "keeper", "planner", "sim")
 DEV_ENV = {"ARGONAUTS_DEV": "1", "PYTHONUNBUFFERED": "1"}
 DEV_PERIOD_S = 60          # gateway --dev
+EDGE_AI_WAIT_S = 150       # edge_ai planner: 30 s warm-up + 4 MILP solves before its first requests
 
 
 def _gateway_cmd() -> list[str]:
@@ -125,13 +129,70 @@ def cmd_start(a, R: L.Results) -> None:
     if a.no_planner:
         R.info("no stand-in planner: the boards stay boot_safe until a planner sends setpoint_request")
     elif L.pid_of("planner"):
-        R.check(True, "stand-in planner already running", f"pid {L.pid_of('planner')}")
+        R.check(True, "planner already running", f"pid {L.pid_of('planner')}")
+    elif getattr(a, "planner", "stand-in") == "edge_ai":
+        _start_edge_ai(R)
     else:
         since = L.log_size("planner")
         L.spawn("planner", [PY, "scripts/demo_planner.py"], DEV_ENV)
         ok = L.wait_log("planner", "pump_2", 30, since) and "REJECTED" not in "".join(L.log_tail("planner", 4))
         R.check(ok, "stand-in planner: demo plan accepted by the keeper (planner user)",
                 "heater 0.72, pumps 0.6, Peltier 0.2, every 5 min" if ok else " | ".join(L.log_tail("planner", 4)))
+
+
+def _edge_ai_root() -> Path | None:
+    """Checkout that holds Mhamdi's planner (branch mhamdi/edge-ai, edge_ai/edge_ai/planner.py):
+    EDGE_AI_DIR (the checkout or its edge_ai/ folder), this checkout once merged, or any git
+    worktree of this repo (git worktree add --detach ../argonauts-edge-ai origin/mhamdi/edge-ai)."""
+    cands = [Path(x) for x in (os.environ.get("EDGE_AI_DIR"), L.ENV.get("EDGE_AI_DIR")) if x] + [L.ROOT]
+    wt = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=L.ROOT, capture_output=True, text=True)
+    cands += [Path(line[9:]) for line in wt.stdout.splitlines() if line.startswith("worktree ")]
+    for c in cands:
+        for root in (c, c.parent):
+            if (root / "edge_ai" / "edge_ai" / "planner.py").is_file():
+                return root.resolve()
+    return None
+
+
+def _start_edge_ai(R: L.Results) -> None:
+    """Mhamdi's planner instead of the stand-in: same NATS user (planner), same pid/log name
+    (stop/status handle it), pointed at THIS checkout's contract, infra/.env and CA."""
+    root = _edge_ai_root()
+    if root is None:
+        R.check(False, "edge_ai planner", "not found: git worktree add --detach ..\\argonauts-edge-ai "
+                "origin/mhamdi/edge-ai (or set EDGE_AI_DIR), then pip install -e <it>\\edge_ai")
+        return
+    own = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    py = str(own) if root != L.ROOT and own.exists() else PY
+    cwd = root / "edge_ai"
+    probe = subprocess.run([py, "-c", "import cvxpy, scipy, argosec, edge_ai.planner"], cwd=cwd,
+                           capture_output=True, text=True)
+    if probe.returncode != 0:
+        R.check(False, "edge_ai planner", f"{py} cannot import it ({probe.stderr.strip().splitlines()[-1:]}): "
+                f"pip install -e {cwd}")
+        return
+    site = Path(L.ENV.get("SITE_JSON", "contract/site.example.json"))
+    ca = Path(L.ENV.get("NATS_CA", "infra/nats/certs/ca.pem"))
+    env = {**DEV_ENV, "SITE_JSON": str(site if site.is_absolute() else L.ROOT / site),
+           "ARGONAUTS_ENV_FILE": str(L.ROOT / "infra" / ".env"),       # a path: the password is never copied
+           "NATS_CA": str(ca if ca.is_absolute() else L.ROOT / ca)}
+    since = L.log_size("planner")
+    L.spawn("planner", [py, "-m", "edge_ai.planner"], env, cwd=cwd)
+    deadline, ok = time.time() + EDGE_AI_WAIT_S, False
+    while time.time() < deadline:
+        try:
+            new = (L.STATE / "planner.log").read_text(encoding="utf-8", errors="replace")[since:]
+        except OSError:
+            new = ""
+        if "REJECTED" in new or "Traceback" in new or not L.pid_of("planner"):
+            break
+        if "accepted (setpoint_id" in new:
+            ok = True
+            break
+        time.sleep(1)
+    R.check(ok, f"edge_ai planner (Mhamdi's MPC, {root.name}): first plan accepted by the keeper",
+            f"pid {L.pid_of('planner')}, decides every 5 min, log gateway/data/demo/planner.log" if ok
+            else " | ".join(L.log_tail("planner", 4)))
 
 
 # ============================================================================= sim
@@ -484,7 +545,8 @@ def cmd_all(a, R: L.Results) -> None:
 
 def Results_for(step: str, a) -> L.Results:
     sub = L.Results()
-    defaults = dict(native_nats=a.native_nats, no_planner=False, nodes=None, pct=30.0, site="site2", down=75.0,
+    defaults = dict(native_nats=a.native_nats, no_planner=False, planner="stand-in", nodes=None, pct=30.0,
+                    site="site2", down=75.0,
                     offset=4.0, file=None, links=False, stack=False)
     COMMANDS[step](argparse.Namespace(**defaults), sub)
     return sub
@@ -500,7 +562,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("start")
     p.add_argument("--native-nats", action="store_true", help="NATS as a Windows process (real ESP32s on the WiFi)")
-    p.add_argument("--no-planner", action="store_true", help="do not start the stand-in planner (Haffouz's runs)")
+    p.add_argument("--no-planner", action="store_true", help="start no planner (another one sends the requests)")
+    p.add_argument("--planner", choices=("stand-in", "edge_ai"), default="stand-in",
+                   help="stand-in: fixed demo plan (scripts/demo_planner.py); edge_ai: Mhamdi's MPC "
+                        "(branch mhamdi/edge-ai, needs a checkout: see --help above)")
     sp.add_parser("sim").add_argument("--nodes", help="comma list of sites (default site1,site2,site3)")
     sp.add_parser("tamper")
     sp.add_parser("overclaim").add_argument("--pct", type=float, default=30.0)
