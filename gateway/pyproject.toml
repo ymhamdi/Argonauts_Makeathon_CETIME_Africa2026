@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "argonauts-gateway"
-version = "0.1.0"
+version = "0.2.0"
 description = "ARGONAUTS trust gateway: verify signed telemetry, 15-min records, Merkle batches, Hedera + Neo4j"
 requires-python = ">=3.10"
 dependencies = [

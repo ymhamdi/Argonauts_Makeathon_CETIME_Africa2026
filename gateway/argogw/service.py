@@ -18,6 +18,7 @@ from argosec.keys import Keyring
 from argosec.registry import entry_bytes, entry_hash, registry_entries
 from argosec.siteconfig import load_site, machine_index, site_hash, validate_site
 
+from . import __version__
 from .aggregator import Aggregator
 from .anchor import Anchor, HederaAnchor
 from .config import Settings
@@ -73,7 +74,7 @@ class Gateway:
         self.rejected: dict[str, int] = {}
         self._last_status_push = 0.0
         # the running config is fingerprinted and anchored too
-        h = site_hash(self.dep)
+        h = self.contract_hash = site_hash(self.dep)
         with self.store.tx():
             self.store.upsert_config(hash=h, site=self.dep["deployment"], path=s.site_path, valid=True)
             self.store.enqueue("neo4j_site", self.dep["deployment"], now)
@@ -114,7 +115,8 @@ class Gateway:
             site = parts[1] if len(parts) > 1 and parts[1] in self.sites else self.sites[0]
             return [(self.subject(site, "security", "reject"),
                      _j({"kid": e.kid, "subject": subject, "reason": e.reason, "ts": int(now * 1000)}))]
-        out: list[Pub] = []
+        # the live verified feed first (aas, dashboard, planner): nothing queued before it
+        out: list[Pub] = [self._verified(acc, now)] if acc.kind == "telemetry" else []
         came_online = self.liveness.seen(acc.machine, now)
         mode_changed = acc.kind == "heartbeat" and self.liveness.set_mode(acc.machine, acc.verified.values.get("mode"))
         if came_online:
@@ -131,6 +133,17 @@ class Gateway:
                 for site in dict.fromkeys((a["site"], a["twin_site"])):
                     out.append((self.subject(site, "alert"), _j(a)))
         return out
+
+    def _verified(self, acc, now: float) -> Pub:
+        """argonauts.<site>.<machine>.verified: a telemetry packet that passed EVERY check
+        (signature, kid-machine binding, source, values, clock, replay/seq, period), with
+        the exact signed body and signature as received, so anyone can re-verify it."""
+        v = acc.verified
+        return (self.subject(acc.site, acc.machine, "verified"), _j({
+            "v": 1, "kid": v.kid, "site": acc.site, "machine": acc.machine, "source": v.source,
+            "seq": v.seq, "ts": v.ts, "body": v.body_str, "sig": v.sig_b64,
+            "verified": {"at": int(now * 1000), "gateway_version": __version__, "contract_hash": self.contract_hash},
+        }))
 
     # ------------------------------------------------------------------ periodic
     def tick(self, now: float | None = None) -> list[Pub]:
