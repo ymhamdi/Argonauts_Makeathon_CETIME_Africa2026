@@ -1,0 +1,13 @@
+{
+  "machines": [
+    {"id": "chiller_75C_2", "site": "site2", "type": "chiller_absorption",
+     "carrier_in": "heat", "carrier_out": "cold",
+     "params": {
+       "COP":       {"value": 0.7,  "unit": "-"},
+       "T_in_min_C":{"value": 75.0, "unit": "degC"},
+       "T_out_C":   {"value": 7.0,  "unit": "degC"}}}
+  ],
+  "links": [
+    {"id": "tank1_to_chiller75", "from": "tank_hot_1", "to": "chiller_75C_2", "carrier": "heat", "kind": "pipe", "loss_tolerance_pct": 5.0}
+  ]
+}

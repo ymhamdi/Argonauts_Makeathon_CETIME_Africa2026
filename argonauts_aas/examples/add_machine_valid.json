@@ -1,0 +1,13 @@
+{
+  "machines": [
+    {"id": "chiller_extra_2", "site": "site2", "type": "chiller_peltier",
+     "carrier_in": "heat", "carrier_out": "cold",
+     "params": {
+       "COP":       {"value": 0.7,  "unit": "-"},
+       "T_in_min_C":{"value": 40.0, "unit": "degC"},
+       "T_out_C":   {"value": 10.0, "unit": "degC"}}}
+  ],
+  "links": [
+    {"id": "tank1_to_extra", "from": "tank_hot_1", "to": "chiller_extra_2", "carrier": "heat", "kind": "pipe", "loss_tolerance_pct": 5.0}
+  ]
+}

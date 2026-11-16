@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," /><title>ARGONAUTS · éditeur</title>
+<link rel="stylesheet" href="fonts.css" /><link rel="stylesheet" href="style.css" />
+<script src="config.js"></script>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : ((window.ARGO_DASH||{}).theme === "dark" ? "dark" : "light");</script>
+<style>
+body{grid-template-rows:auto auto 1fr}
+.bar{display:flex;gap:8px;flex-wrap:wrap;padding:0 28px 10px;align-items:center}
+.bar button,dialog button,.insp button{font:inherit;font-size:16px;padding:6px 12px;border:1px solid var(--grid);background:var(--panel);color:var(--ink);border-radius:4px;cursor:pointer}
+.bar button.on{background:var(--ink);color:var(--bg)}
+.bar a{color:var(--ink-2);margin-left:auto}
+.ed{display:grid;grid-template-columns:1fr 340px;gap:12px;padding:0 28px 14px;min-height:0}
+#cv{width:100%;height:100%;background:var(--panel);border:1px solid var(--grid);border-radius:4px;display:block}
+.cvw{position:relative;min-height:420px}
+.insp{background:var(--panel);border:1px solid var(--grid);border-radius:4px;padding:12px;overflow:auto;font-size:16px}
+.insp h3{font-size:20px;margin-bottom:6px}.insp table{width:100%;border-collapse:collapse}.insp td{padding:2px 0}
+.insp input,dialog input,dialog select{font:inherit;font-size:16px;width:100%;padding:4px;background:var(--bg);color:var(--ink);border:1px solid var(--grid);border-radius:3px}
+.insp .danger,dialog .danger{border-color:var(--warning);color:var(--warning)}
+#msg{position:absolute;left:10px;right:10px;bottom:10px;background:var(--panel);border:1px solid var(--warning);color:var(--warning);padding:8px 12px;border-radius:4px;display:none;white-space:pre-line;font-size:15px}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--grid);border-radius:6px;min-width:320px}
+dialog label{display:block;margin:6px 0 2px;color:var(--ink-2);font-size:14px}
+.hint{color:var(--ink-2);font-size:14px}
+</style>
+</head>
+<body>
+<header class="top"><h1>ARGONAUTS · éditeur du site</h1><div class="status"><span id="conn" class="conn">connexion…</span><a href="index.html" class="conn" style="text-decoration:underline">Supervision</a></div></header>
+<div class="bar">
+  <button id="t-sel" class="on">Sélection</button><button id="t-link">Lien</button>
+  <button id="b-site">+ Site</button><button id="b-mach">+ Machine</button>
+  <span class="hint" id="hint">Glisser pour déplacer · molette = zoom · fond = déplacer la vue · clic sur une machine = valeurs en direct</span>
+</div>
+<main class="ed">
+  <div class="cvw"><canvas id="cv"></canvas><div id="msg"></div></div>
+  <aside class="insp" id="insp"><p class="hint">Cliquer sur une machine, un site ou un lien.</p></aside>
+</main>
+<dialog id="dlg"><form method="dialog" id="dform"></form></dialog>
+<script src="editor.js"></script>
+</body>
+</html>

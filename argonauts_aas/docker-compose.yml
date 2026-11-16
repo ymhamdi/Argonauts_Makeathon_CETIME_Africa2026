@@ -1,0 +1,6 @@
+# Serveur AAS Eclipse BaSyx (non testé ici : vérifier image/tag/ports dans la doc BaSyx).
+services:
+  basyx-aas-env:
+    image: eclipsebasyx/aas-environment:2.0.0-SNAPSHOT
+    ports:
+      - "8081:8081"

@@ -1,0 +1,487 @@
+/* ARGONAUTS dashboard: "dark cockpit". Nominal is quiet and colourless; colour appears only for abnormal
+   states (amber: off the expected range, red: offline / overload / cut or refused link, blue: back to normal).
+   Sizes for 1920x1080: 15 / 18 / 24 / 36 / 56 px. */
+:root,
+:root[data-theme="light"] {
+  --bg: #e8ecef;
+  --panel: #f7f9fa;
+  --ink: #1c2730;
+  --ink-2: #5b6872;
+  --grid: #cbd3d9;
+  --caution: #d98e04;
+  --warning: #c0392b;
+  --safe: #2e6da4;
+  --link: #5b6872;
+}
+:root[data-theme="dark"] {
+  --bg: #12171b;
+  --panel: #1b2228;
+  --ink: #e4e9ed;
+  --ink-2: #98a4ae;
+  --grid: #2e3841;
+  --caution: #f0a92a;
+  --warning: #e5594b;
+  --safe: #5b9bd5;
+  --link: #98a4ae;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Barlow", "Segoe UI", system-ui, sans-serif;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  -webkit-font-smoothing: antialiased;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+body {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-height: 100vh;
+}
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------ header */
+.top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 14px 28px 10px;
+}
+.top h1 {
+  font-size: 24px;
+  letter-spacing: 0.01em;
+}
+.status {
+  display: flex;
+  gap: 28px;
+  align-items: baseline;
+}
+.clock {
+  font-size: 24px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.conn {
+  font-size: 18px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.conn.down {
+  color: var(--caution);
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------ layout */
+.main {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  grid-template-rows: minmax(0, 1fr) minmax(250px, 30vh);
+  gap: 16px;
+  padding: 0 28px;
+  min-height: 0;
+}
+.panel {
+  background: var(--panel);
+  border-radius: 2px;
+  padding: 16px 22px;
+  min-width: 0;
+  min-height: 0;
+}
+.label {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ plant diagram */
+.plant-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+#plant {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+}
+#plant .frame {
+  fill: none;
+  stroke: var(--grid);
+  stroke-width: 1.5;
+}
+#plant .frame.sim {
+  stroke-dasharray: 6 6;
+}
+#plant .site-title {
+  fill: var(--ink);
+  font-size: 19px;
+  font-weight: 600;
+}
+#plant .card {
+  fill: none;
+  stroke: var(--grid);
+  stroke-width: 1.5;
+}
+.ln-up,
+#plant .ln-up {
+  stroke: var(--link);
+  stroke-width: 1.6;
+  opacity: 0.6;
+}
+#plant .ln-up.pipe {
+  stroke-width: 3;
+}
+#plant .ln-up.virtual,
+.legend .ln-up.virtual {
+  stroke-dasharray: 2 6;
+  stroke-linecap: round;
+}
+.ln-cut,
+#plant .ln-cut {
+  stroke: var(--warning);
+  stroke-width: 2.5;
+  stroke-dasharray: 7 6;
+}
+.arr-up {
+  fill: var(--link);
+  opacity: 0.7;
+}
+.arr-cut {
+  fill: var(--warning);
+}
+#plant .link-label {
+  fill: var(--ink-2);
+  font-size: 14px;
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+#plant .link-label.cut {
+  fill: var(--warning);
+  font-weight: 600;
+}
+.mk-sim,
+#plant .mk-sim {
+  fill: var(--panel);
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+.mk-hw,
+#plant .mk-hw {
+  fill: var(--ink);
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+#plant .m-label {
+  fill: var(--ink);
+  font-size: 18px;
+  font-weight: 600;
+}
+#plant .m-val {
+  fill: var(--ink-2);
+  font-size: 15px;
+}
+/* abnormal: the card, marker and text take the colour (nominal stays colourless) */
+#plant .tone-caution {
+  color: var(--caution);
+}
+#plant .tone-warning {
+  color: var(--warning);
+}
+#plant [class^="tone-"] .card,
+#plant [class*=" tone-"] .card {
+  stroke: currentColor;
+  stroke-width: 3;
+  fill: currentColor;
+  fill-opacity: 0.12;
+}
+#plant [class^="tone-"] .mk-sim,
+#plant [class*=" tone-"] .mk-sim,
+#plant [class^="tone-"] .mk-hw,
+#plant [class*=" tone-"] .mk-hw {
+  stroke: currentColor;
+  fill: currentColor; /* solid: the one colour on screen, readable through a washed-out projector */
+}
+#plant [class^="tone-"] .m-label,
+#plant [class*=" tone-"] .m-label,
+#plant [class^="tone-"] .m-val,
+#plant [class*=" tone-"] .m-val {
+  fill: currentColor;
+}
+#plant .silent .mk-sim,
+#plant .silent .mk-hw,
+#plant .silent .card {
+  stroke-dasharray: 3 4;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 15px;
+  color: var(--ink-2);
+}
+.legend li[hidden] {
+  display: none; /* a colour key shows only while that colour is on screen */
+}
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.legend svg {
+  width: 20px;
+  height: 20px;
+}
+.legend svg[viewBox="0 0 28 20"] {
+  width: 28px;
+}
+.legend .mk-sim {
+  stroke-width: 2;
+}
+.legend .sw,
+.legend .ln-cut {
+  opacity: 0.6; /* keep the legend quiet: the faulty machine is the only strong colour */
+}
+.sw {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+.sw-caution {
+  background: var(--caution);
+}
+.sw-warning {
+  background: var(--warning);
+}
+
+/* ------------------------------------------------------------ events */
+.events {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: hidden;
+}
+.summary {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 500;
+}
+.timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.timeline li {
+  display: grid;
+  grid-template-columns: 5.2em 1fr;
+  gap: 12px;
+  font-size: 18px;
+  line-height: 1.3;
+  padding-left: 10px;
+  border-left: 4px solid transparent;
+}
+.timeline time {
+  color: var(--ink-2);
+  font-size: 15px;
+  padding-top: 2px;
+  white-space: nowrap;
+}
+.timeline li.tone-caution {
+  border-left-color: var(--caution);
+}
+.timeline li.tone-warning {
+  border-left-color: var(--warning);
+}
+.timeline li.tone-safe {
+  border-left-color: var(--safe);
+}
+.timeline li.old {
+  color: var(--ink-2);
+}
+.timeline li.empty {
+  display: block;
+  color: var(--ink-2);
+  border: 0;
+  padding: 0;
+  font-size: 24px;
+}
+
+/* ------------------------------------------------------------ machine in focus */
+.focus {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 300px 1fr 1fr;
+  gap: 28px;
+  align-items: stretch;
+}
+.who {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.who-label {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.who-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 14px;
+}
+.focus-id {
+  font-size: 36px;
+  font-weight: 600;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+.focus-state {
+  font-size: 24px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.focus-state.tone-caution {
+  color: var(--caution);
+  font-weight: 600;
+}
+.focus-state.tone-warning {
+  color: var(--warning);
+  font-weight: 600;
+}
+.focus-reason {
+  font-size: 15px;
+  color: var(--ink-2);
+}
+.model {
+  margin-top: auto;
+  font-size: 15px;
+  color: var(--ink-2);
+}
+.plot {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.plot figcaption {
+  font-size: 18px;
+  font-weight: 500;
+  margin-bottom: 4px;
+  white-space: nowrap;
+}
+.thr {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ink-2);
+  margin-left: 10px;
+}
+.plot-area {
+  flex: 1;
+  min-height: 0;
+}
+
+/* uPlot */
+.uplot,
+.uplot * {
+  font-family: "Barlow", "Segoe UI", system-ui, sans-serif !important;
+  font-variant-numeric: tabular-nums;
+}
+.u-legend {
+  display: none;
+}
+
+/* ------------------------------------------------------------ footer */
+.honesty {
+  padding: 10px 28px 14px;
+  font-size: 15px;
+  color: var(--ink-2);
+}
+
+/* ------------------------------------------------------------ smaller screens (1280x720) */
+@media (max-width: 1400px), (max-height: 800px) {
+  html,
+  body {
+    font-size: 15px;
+  }
+  .top h1,
+  .clock {
+    font-size: 20px;
+  }
+  .label,
+  .summary {
+    font-size: 15px;
+  }
+  .timeline li,
+  .plot figcaption {
+    font-size: 15px;
+  }
+  .timeline time,
+  .legend,
+  .model,
+  .who-label,
+  .honesty,
+  .focus-reason,
+  .thr {
+    font-size: 13px;
+  }
+  .focus {
+    grid-template-columns: 210px 1fr 1fr;
+    gap: 18px;
+  }
+  #plant .site-title {
+    font-size: 15px;
+  }
+  #plant .m-label {
+    font-size: 15px;
+  }
+  #plant .m-val,
+  #plant .link-label {
+    font-size: 13px;
+  }
+  .focus-id {
+    font-size: 28px;
+  }
+  .focus-state {
+    font-size: 18px;
+  }
+  .main {
+    grid-template-rows: minmax(0, 1fr) minmax(170px, 28vh);
+    gap: 12px;
+  }
+  .panel {
+    padding: 12px 16px;
+  }
+}
