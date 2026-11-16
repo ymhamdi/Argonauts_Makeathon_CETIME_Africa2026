@@ -12,7 +12,9 @@ integrated with the trapezoid rule (no energy across gaps > 30 s) -> kWh.
     status   = "ok" iff -margin_pct <= loss_pct <= tolerance_pct, else "mismatch";
                v2: "unmetered" if either meter signed a reading below its flowmeter's
                range (pipe_meter flow_range_min, YF-S201 1.0 L/min) in the period: the
-               energy cannot be trusted, so it is neither compared nor anchored
+               energy cannot be trusted, so it is neither compared nor anchored;
+               "warming_up" if a board of either end was in boot_safe in the period (the
+               gateway's signed heartbeats): start-up, not a metering result, never anchored
 
 A physical pipe between two measured sites gives type "settlement"; a virtual pipe to
 the digital twin gives type "settlement_sim" (never mixed with real settlements).
@@ -69,7 +71,8 @@ def _side(rows: Iterable[Mapping[str, Any]], meter: str, info: Mapping[str, Any]
 def build_settlement(pipe: PipeInfo, dep: Mapping[str, Any], start: int, period_s: int,
                      sent_rows: Iterable[Mapping[str, Any]],
                      received_rows: Iterable[Mapping[str, Any]],
-                     version: int = SETTLEMENT_VERSION) -> dict[str, Any] | None:
+                     version: int = SETTLEMENT_VERSION,
+                     warming_up: Iterable[str] = ()) -> dict[str, Any] | None:
     """Settlement record for one pipe and period, or None if neither meter sent data.
 
     Rows: keys seq, ts, body (exact signed text), as stored by the gateway. Every row
@@ -87,7 +90,13 @@ def build_settlement(pipe: PipeInfo, dep: Mapping[str, Any], start: int, period_
     e_recv = recv[1] if recv else 0.0
     loss = None
     below = {s[0]["meter"]: s[0]["below_range"] for s in (sent, recv) if s and s[0].get("below_range")}
-    if sent is None or recv is None:
+    warm = sorted(set(warming_up))
+    if warm:
+        if sent and recv and e_sent >= MIN_KWH:   # for information only: not compared
+            loss = round((e_sent - e_recv) / e_sent * 100.0, 6)
+        status = "warming_up"
+        reason = f"{', '.join(warm)} in boot_safe (warming up, before the first setpoint): not a metering result"
+    elif sent is None or recv is None:
         status, reason = "mismatch", f"no signed readings from {pipe.from_meter if sent is None else pipe.to_meter}"
     elif below:
         if e_sent >= MIN_KWH:   # for information only: not compared

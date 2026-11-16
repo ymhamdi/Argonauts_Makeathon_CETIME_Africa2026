@@ -327,3 +327,27 @@ def test_clean_shutdown_continues_the_sequence(tmp_path):
     assert s2.next() == 4                                    # continuous after a clean stop
     s3 = SeqStore(tmp_path / "k.seq")                        # s2 "crashed" without close()
     assert s3.next() == 4 + SeqStore.BLOCK                   # never reused
+
+
+def test_a_local_fallback_period_is_metered():
+    """docs/uart.md section 5: fallback pumps 0.6 = 1.2 L/min, inside the YF-S201 range, so a
+    period run on the STM32's fixed schedule settles (ok), never unmetered."""
+    s = sim(plan=None, seed=9)
+    s.window(START)
+    for m in ("heater_1", "pump_1", "chiller_1", "pump_2"):
+        s.setpoint(m, DEMO_PLAN[m], START)                         # one plan, then silence
+    t0 = START + 120                                               # > 60 s later: local_fallback
+    s.window(t0)
+    assert {s.modes()[k] for k in ("esp32-01", "esp32-02")} == {"local_fallback"} and FALLBACK["pump"] == 0.6
+    p = pipes(DEP)[0]
+    kid_of = {m["id"]: m["device"] for _, m in iter_machines(DEP)}
+    sent, recv = [], []
+    for i in range(12):
+        t = t0 + 5 * (i + 1)
+        v = s.window(t)
+        assert v["pump_1"]["duty"] == 0.6 and v["meter_out_1"]["flow"] >= 1.0
+        for meter, rows in ((p.from_meter, sent), (p.to_meter, recv)):
+            rows.append({"seq": i + 1, "ts": t * 1000,
+                         "body": make_body(kid_of[meter], meter, i + 1, t * 1000, v[meter], "measured")})
+    st = build_settlement(p, DEP, t0, 60, sent, recv)
+    assert st["status"] == "ok" and st["sent"]["below_range"] == st["received"]["below_range"] == 0

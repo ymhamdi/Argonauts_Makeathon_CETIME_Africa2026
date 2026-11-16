@@ -5,6 +5,8 @@
 * status mismatch  -> state "flagged": NOT anchored as a settlement; flag on
                       argonauts.<site>.proof.status, an alert, and a Neo4j node with
                       mismatch = true.
+* status warming_up -> state "warming_up": a board of either end was in boot_safe in the
+                      period (no setpoint yet): not a metering result, NOT anchored, no alert.
 * status unmetered -> state "unmetered": a meter read below its flowmeter's range
                       (site.json flow_range_min) in the period, so the energy is not
                       trusted: NOT anchored, NOT a mismatch (no alert); shown on
@@ -23,7 +25,8 @@ from argosec.siteconfig import pipes, site_index
 from .store import Store
 
 log = logging.getLogger("argogw.settle")
-STATE_OF = {"ok": "pending", "mismatch": "flagged", "unmetered": "unmetered"}   # initial state per status
+STATE_OF = {"ok": "pending", "mismatch": "flagged", "unmetered": "unmetered",   # initial state per status
+            "warming_up": "warming_up"}
 
 
 class Settler:
@@ -50,7 +53,8 @@ class Settler:
                 continue  # idempotent across restarts
             sent = self.store.readings_for_period(start, machine=p.from_meter)
             recv = self.store.readings_for_period(start, machine=p.to_meter)
-            rec = build_settlement(p, self.dep, start, self.period_s, sent, recv)
+            warm = [s for s in (p.from_site, p.to_site) if self.store.warming_up(s, start)]
+            rec = build_settlement(p, self.dep, start, self.period_s, sent, recv, warming_up=warm)
             if rec is None:
                 continue
             row = {

@@ -365,3 +365,22 @@ def test_live_nats_feed():
         await task
         assert box["s"].stats["verified"] >= 17
     asyncio.run(main())
+
+
+def test_opcua_warming_up_and_estimated_p_pump():
+    async def body(space, node, dv):
+        rec = copy.deepcopy(FX["record_pump_1"])
+        rec["warming_up"] = True
+        await space.dispatch("argonauts.site1.pump_1.record", json.dumps(rec).encode())
+        assert (await dv("site1/pump_1/Record/Estimated")).Value.Value == "P_pump"
+        assert (await dv("site1/pump_1/Record/WarmingUp")).Value.Value is True
+        st = copy.deepcopy(FX["settlement_pipe_12"])
+        st["settlement"].update(status="warming_up", reason="site1 in boot_safe")
+        st["state"] = "warming_up"
+        await space.dispatch("argonauts.site1.settlement", json.dumps(st).encode())
+        assert (await dv("Pipes/pipe_12/Settlement/WarmingUp")).Value.Value is True
+        assert (await dv("Pipes/pipe_12/Settlement/Unmetered")).Value.Value is False
+        batch = dict(FX["proof_batch_anchored"], warming_up=True)
+        await space.dispatch("argonauts.site1.proof.status", json.dumps(batch).encode())
+        assert (await dv("site1/Proof/WarmingUp")).Value.Value is True
+    asyncio.run(_with_server(body))

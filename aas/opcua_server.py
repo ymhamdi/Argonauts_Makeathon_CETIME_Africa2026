@@ -150,6 +150,7 @@ class AddressSpace:
                 "HederaSeq": (0, I, None, None),
                 "HederaTx": (na, S, None, None),
                 "UpdatedAt": (EPOCH if sim else None, T, None, None),
+                "WarmingUp": (False, B, "a board of this site was in boot_safe in that period (start-up)", None),
             })
             if sim:   # never updated: say so instead of waiting forever
                 for n in ("HederaSeq", "UpdatedAt"):
@@ -171,15 +172,17 @@ class AddressSpace:
                 "LossTolerancePct": (p["loss_tolerance_pct"], D, "expected_loss_pct + margin", "%"),
             })
             await self._group(po, f"settle:{p['id']}", "Settlement", {
-                "Id": ("", S, None, None), "Status": ("", S, "ok | mismatch | unmetered", None),
+                "Id": ("", S, None, None), "Status": ("", S, "ok | mismatch | unmetered | warming_up", None),
                 "Unmetered": (False, B, "a meter read below its flowmeter range (YF-S201 < 1.0 L/min): "
                               "energy not trusted, never anchored, not a mismatch", None),
+                "WarmingUp": (False, B, "a board of either end was in boot_safe (start-up): not a metering "
+                              "result, never anchored", None),
                 "BelowRangeSent": (0, I, "readings of the sending meter below its range", None),
                 "BelowRangeReceived": (0, I, "readings of the receiving meter below its range", None),
                 "LossPct": (0.0, D, None, "%"), "ESentKWh": (0.0, D, None, "kWh"),
                 "EReceivedKWh": (0.0, D, None, "kWh"), "TolerancePct": (0.0, D, None, "%"),
                 "PeriodStart": (None, T, None, None), "Reason": ("", S, None, None),
-                "State": ("", S, "pending | retrying | anchored | flagged | unmetered", None),
+                "State": ("", S, "pending | retrying | anchored | flagged | unmetered | warming_up", None),
             })
 
     async def _machine(self, sobj, m: c3.Machine) -> None:
@@ -238,7 +241,9 @@ class AddressSpace:
         await self._group(mobj, f"rec:{m.id}", "Record", {
             "Batch": ("", S, None, None), "PeriodStart": (None, T, None, None), "PeriodEnd": (None, T, None, None),
             "N": (0, I, None, None), "SeqFirst": (0, I, None, None), "SeqLast": (0, I, None, None),
-            "Leaf": ("", S, "Merkle leaf of this record", None), **kwh,
+            "Leaf": ("", S, "Merkle leaf of this record", None),
+            "Estimated": ("", S, "variables the gateway estimated (record v3, e.g. P_pump = P_nominal * duty)", None),
+            "WarmingUp": (False, B, "the site's board was in boot_safe in this period", None), **kwh,
         })
 
     # --- mise a jour ----------------------------------------------------------------------------------
@@ -303,6 +308,8 @@ class AddressSpace:
         for f, src in (("N", "n"), ("SeqFirst", "seq_first"), ("SeqLast", "seq_last")):
             await self._set(k, f, rec.get(src, 0))
         await self._set(k, "Leaf", msg.get("leaf", ""))
+        await self._set(k, "Estimated", ",".join(sorted(rec.get("estimated", {}))))
+        await self._set(k, "WarmingUp", bool(msg.get("warming_up")))
         for var, e in rec.get("kwh", {}).items():
             await self._set(k, "kWh_" + var, e)
         self.stats["record"] += 1
@@ -316,6 +323,7 @@ class AddressSpace:
             k = f"proof:{site}"
             h = msg.get("hedera") or {}
             await self._set(k, "LatestBatch", msg.get("batch", ""))
+            await self._set(k, "WarmingUp", bool(msg.get("warming_up")))
             await self._set(k, "BatchState", msg.get("state", ""))
             await self._set(k, "UpdatedAt", now)
             if msg.get("state") == "anchored":       # LatestRoot = la derniere racine ANCREE sur Hedera
@@ -331,6 +339,7 @@ class AddressSpace:
             if msg.get("status"):
                 await self._set(k, "Status", msg["status"])
             await self._set(k, "Unmetered", bool(msg.get("unmetered", msg.get("status") == "unmetered")))
+            await self._set(k, "WarmingUp", bool(msg.get("warming_up", msg.get("status") == "warming_up")))
         self.stats["proof"] += 1
 
     async def on_settlement(self, msg: dict) -> None:
@@ -346,6 +355,7 @@ class AddressSpace:
         await self._set(k, "Reason", s.get("reason") or "")
         await self._set(k, "State", msg.get("state", ""))
         await self._set(k, "Unmetered", s.get("status") == "unmetered")
+        await self._set(k, "WarmingUp", s.get("status") == "warming_up")
         await self._set(k, "BelowRangeSent", (s.get("sent") or {}).get("below_range", 0))
         await self._set(k, "BelowRangeReceived", (s.get("received") or {}).get("below_range", 0))
         self.stats["settlement"] += 1

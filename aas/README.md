@@ -75,6 +75,10 @@ Objects / Argonauts /
 - A value in `verified.below_range` (pipe flow under the YF-S201's 1.0 L/min) is written with
   status `UncertainSensorNotAccurate`; its settlement period is `Unmetered`.
 - The twin site (site3) is never batched: its `Proof` says `n/a (simulated)`.
+- `Record/Estimated` lists what the gateway estimated in that record (v4: `pump_*.P_pump` =
+  `P_nominal × duty`, since the v4 frames carry no pump power; `kWh_P_pump` is that estimate).
+- `WarmingUp` (Proof, Settlement, Record): a board was in `boot_safe` in that period (start-up,
+  before the first setpoint). Such a settlement has `Status` `warming_up`: not a metering result.
 
 ## What changed from `nouvelle-version` (integration, contract v4)
 

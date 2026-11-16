@@ -128,18 +128,18 @@ A5 5A 01 12 2A 21 40 E2 01 00 00 01 03 70 08 20 1C 08 15 5D 14 12 14 15 14 70 17
  "heartbeat": {"mode": "remote"}}
 ```
 
-Example B (mode `2` = local_fallback, schedule heater 0.6 / pump 0.5, but the KSD301 is
+Example B (mode `2` = local_fallback, schedule heater 0.6 / pump 0.6, but the KSD301 is
 open: `cutoff_tripped`, heater duty forced to 0; no ADXL345 and no TEG fitted, `present`
 = 0, their fields `FF FF` / `00 80` are ignored):
 
 ```text node1b
-A5 5A 01 12 2B 21 40 E2 01 00 01 02 00 00 00 00 00 7C 17 D0 16 7F 15 8C 14 88 13 FF FF EC 03 7A 17 3F 16 6A 09 00 80 68 7F
+A5 5A 01 12 2B 21 40 E2 01 00 01 02 00 00 00 00 00 7C 17 D0 16 7F 15 8C 14 70 17 FF FF B0 04 7A 17 73 16 6A 09 00 80 FD 67
 ```
 ```json node1b
 {"heater_1": {"P_heater": 0.0, "duty": 0.0, "cutoff_tripped": true},
  "tank_hot_1": {"T_top": 60.12, "T_upper": 58.4, "T_lower": 55.03, "T_bot": 52.6},
- "pump_1": {"duty": 0.5},
- "meter_out_1": {"flow": 1.004, "T_supply": 60.1, "T_return": 56.95},
+ "pump_1": {"duty": 0.6},
+ "meter_out_1": {"flow": 1.2, "T_supply": 60.1, "T_return": 57.47},
  "ambient_1": {"T_amb": 24.1},
  "heartbeat": {"mode": "local_fallback"}}
 ```
@@ -182,7 +182,7 @@ A5 5A 01 13 2C 16 40 E2 01 00 00 01 78 00 D0 07 92 04 70 17 B0 04 00 15 1E 14 06
 
 Example B (mode `0` = boot_safe after a reset: Peltier 0, pump 0.3; the inlet is cold,
 `T_drive` = 31.2 °C < 45: the Peltier gate holds it off anyway; 0.6 L/min is under the
-YF-S201 range, so this period's settlement will be `unmetered`):
+YF-S201 range: the gateway marks this period `warming_up` from the boot_safe heartbeats):
 
 ```text node2b
 A5 5A 01 13 2D 16 40 E2 01 00 00 00 00 00 00 00 30 07 B8 0B 58 02 30 0C 12 0C FC 08 2D BD
@@ -352,10 +352,11 @@ at `T_drive_min + 1` (46 °C); also at `T_min` (5 °C) of the cold tank.
 | Mode | Heater | Pumps | Peltier |
 |---|---|---|---|
 | `boot_safe` (`duty_boot_safe`) | 0 | 0.3 | 0 |
-| `local_fallback` (fixed schedule) | 0.6 | 0.5 | 0.25 |
+| `local_fallback` (fixed schedule) | 0.6 | 0.6 | 0.25 |
 
-Interlocks apply in every mode, after the mode's duty. Pumps at 0.5 run pipe_12 at
-1.0 L/min, the YF-S201's minimum: fallback periods can come out `unmetered` (§4.1).
+Interlocks apply in every mode, after the mode's duty. Pumps at 0.6 run pipe_12 at
+1.2 L/min, inside the YF-S201 range (≥ 1.0 L/min): fallback periods are metered (§4.1).
+`boot_safe` pumps (0.3 = 0.6 L/min) are below it: those periods are `warming_up`.
 
 The **KSD301 60 °C
 thermostat is a hard interlock in series with the heater power**: it cuts the heater by
@@ -384,7 +385,7 @@ permissions protect it); the STM32 clipping is what keeps the rig safe.
 |---|---|---|---|
 | `0` | `boot_safe` | after power-on / reset, until the first valid setpoint | each at its `duty_boot_safe` (`site.json`): **heater 0, pumps 0.3, Peltier 0** |
 | `1` | `remote` | a valid setpoint arrived less than 60 s ago | the controller's setpoints (an actuator without one yet keeps its boot-safe duty) |
-| `2` | `local_fallback` | no valid setpoint for **60 s** (`ttl_s`) | the STM32's **local fixed schedule** (in its firmware; not all-off): **heater 0.6, pumps 0.5, Peltier 0.25** |
+| `2` | `local_fallback` | no valid setpoint for **60 s** (`ttl_s`) | the STM32's **local fixed schedule** (in its firmware; not all-off): **heater 0.6, pumps 0.6, Peltier 0.25** |
 
 * The 60 s timer restarts on every valid setpoint frame of the node; the keep-alive
   (every 10 s) means 6 lost setpoints in a row before the fallback. The next valid

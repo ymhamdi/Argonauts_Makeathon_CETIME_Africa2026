@@ -195,3 +195,30 @@ def test_flow_below_the_yf_s201_range_gives_an_unmetered_period(settings, device
     gw.outbox_step(T0 + 68)
     assert not [m for m in anchor.messages if json.loads(m)["type"] == "settlement"]       # never anchored
     assert graph.settlements[P12]["status"] == "unmetered"
+
+
+def test_boot_safe_period_is_warming_up_not_a_metering_failure(settings, devices):
+    """A signed heartbeat with mode boot_safe in the period: the board is warming up (no
+    setpoint yet). Its settlement is "warming_up" (never anchored, no alert), and the
+    batch proof and record messages say so: never shown as unmetered or mismatch."""
+    anchor, graph = FakeAnchor(), FakeGraph()
+    gw = Gateway(settings, anchor, graph, now=T0)
+    gw.on_message(tsubj("heater_1", "heartbeat"), devices.env("esp32-01", "heater_1", T0 + 1, {"mode": "boot_safe"}),
+                  now=T0 + 1)
+    feed_meters(gw, devices, overclaim=0.6 / 1.2)                  # boot_safe pump 0.3: 0.6 L/min
+    pubs = by_subject(gw.tick(T0 + 66))
+    for site in ("site1", "site2"):
+        rec = pubs[f"argonauts.{site}.settlement"][0]
+        assert (rec["settlement"]["status"], rec["state"]) == ("warming_up", "warming_up")
+        assert "site1 in boot_safe" in rec["settlement"]["reason"]
+        st = [p for p in pubs[f"argonauts.{site}.proof.status"] if p["kind"] == "settlement"][0]
+        assert (st["warming_up"], st["unmetered"], st["mismatch"]) == (True, False, False)
+    batch = [p for p in pubs["argonauts.site1.proof.status"] if p["kind"] == "batch"][0]
+    assert batch["warming_up"] is True
+    assert pubs["argonauts.site1.meter_out_1.record"][0]["warming_up"] is True
+    assert [p for p in pubs["argonauts.site2.proof.status"] if p["kind"] == "batch"][0]["warming_up"] is False
+    assert not any(s.endswith(".alert") for s in pubs if not s.startswith("argonauts.site3"))
+    gw.outbox_step(T0 + 67)
+    gw.outbox_step(T0 + 68)
+    assert not [m for m in anchor.messages if json.loads(m)["type"] == "settlement"]
+    assert graph.settlements[P12]["status"] == "warming_up"

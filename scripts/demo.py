@@ -55,7 +55,39 @@ def _gateway_cmd() -> list[str]:
 
 
 # ============================================================================= start
+START_FILE = L.STATE / "start.time"
+
+
+def _wait_ready(R: L.Results, timeout: float = EDGE_AI_WAIT_S + 30) -> None:
+    """READY = the planner's first plan accepted by the keeper and every real board in remote.
+    Prints how long it took since `start`."""
+    try:
+        t0 = float(START_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        t0 = time.time()
+    if _planner_kind() == "none":
+        R.info("no planner: READY when an external planner's setpoints arrive (demo.py status)")
+        return
+    real = [s for s in REAL_SITES if s in _sim_sites() or _kid_sending(KID[s])]
+    obs = L.Observer(("argonauts.*.*.heartbeat",))
+    deadline, ok, m = time.time() + timeout, False, {}
+    while time.time() < deadline:
+        accepted = any("accepted" in x for x in L.log_tail("planner", 400))
+        m = _modes(obs, 0, real)
+        if accepted and real and set(m) == set(real) and set(m.values()) == {"remote"}:
+            ok = True
+            break
+        time.sleep(1)
+    obs.close()
+    R.check(ok, f"READY in {time.time() - t0:.0f} s since start ({_planner_kind()} plan accepted, "
+                f"{', '.join(real) or 'no board'} remote)",
+            "" if ok else f"modes {m or 'none'}; planner log: " + " | ".join(L.log_tail("planner", 2)))
+
+
 def cmd_start(a, R: L.Results) -> None:
+    L.STATE.mkdir(parents=True, exist_ok=True)
+    if not L.pid_of("gateway"):
+        START_FILE.write_text(str(time.time()), encoding="utf-8")
     docker = L.wsl_docker_available()
     if docker:
         L.ensure_wsl_keepalive()
@@ -148,6 +180,10 @@ def cmd_start(a, R: L.Results) -> None:
                 "heater 0.72, pumps 0.6, Peltier 0.2, every 5 min" if ok else " | ".join(L.log_tail("planner", 4)))
     if not getattr(a, "no_opcua", False):
         _start_opcua(R)
+    if L.pid_of("sim") or any(_kid_sending(KID[s]) for s in REAL_SITES):
+        _wait_ready(R)
+    else:
+        R.info("no board sending yet: READY is printed by `demo.py sim` (or once the real boards send: demo.py status)")
 
 
 def _start_opcua(R: L.Results) -> None:
@@ -352,6 +388,7 @@ def cmd_sim(a, R: L.Results) -> None:
     if any(s in ("site1", "site2") for s in sites):
         _wait_anchored(obs, mark, 150, R, "first period closed, Merkle root anchored on Hedera", first_period)
     obs.close()
+    _wait_ready(R)
 
 
 def _planner_kind() -> str:

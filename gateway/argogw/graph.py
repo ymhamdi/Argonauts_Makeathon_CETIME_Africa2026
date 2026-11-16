@@ -262,6 +262,7 @@ class Neo4jGraph:
                  "e_sent_kwh": rec["e_sent_kwh"], "e_received_kwh": rec["e_received_kwh"],
                  "loss_pct": rec["loss_pct"], "tolerance_pct": rec["tolerance_pct"], "status": s["status"],
                  "mismatch": s["status"] == "mismatch", "unmetered": s["status"] == "unmetered",
+                 "warming_up": s["status"] == "warming_up",
                  "reason": rec["reason"], "state": s["state"],
                  "sha256": s["sha256"], "record": json.dumps(rec, sort_keys=True)}
         self._run(Q_SETTLEMENT.format(label=label), id=s["id"], props=props, pipe=s["pipe"], status=s["status"],

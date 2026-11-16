@@ -75,8 +75,8 @@ CREATE TABLE IF NOT EXISTS settlements (
     period_start INTEGER NOT NULL,
     record       TEXT    NOT NULL,       -- canonical JSON
     sha256       TEXT    NOT NULL,       -- of record
-    status       TEXT    NOT NULL,       -- ok | mismatch | unmetered
-    state        TEXT    NOT NULL,       -- pending | retrying | anchored | flagged | unmetered (never anchored)
+    status       TEXT    NOT NULL,       -- ok | mismatch | unmetered | warming_up
+    state        TEXT    NOT NULL,       -- pending | retrying | anchored | flagged | unmetered | warming_up
     hedera_topic TEXT,
     hedera_seq   INTEGER,
     hedera_tx    TEXT,
@@ -121,6 +121,14 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- periods in which a site's STM32 reported boot_safe (signed heartbeats): warming up, before
+-- the first setpoint; their settlements are "warming_up", not a metering result
+CREATE TABLE IF NOT EXISTS warmups (
+    site         TEXT    NOT NULL,
+    period_start INTEGER NOT NULL,
+    PRIMARY KEY (site, period_start)
+);
 """
 
 REPLAY_WINDOW = 64
@@ -152,6 +160,14 @@ class Store:
     # ---------------------------------------------------------------- tx helper
     def tx(self):
         return _Tx(self.db)
+
+    # ---------------------------------------------------------------- warm-up (boot_safe periods)
+    def mark_warmup(self, site: str, start: int) -> None:
+        self.db.execute("INSERT OR IGNORE INTO warmups(site, period_start) VALUES(?,?)", (site, start))
+
+    def warming_up(self, site: str, start: int) -> bool:
+        return self.db.execute("SELECT 1 FROM warmups WHERE site=? AND period_start=?",
+                               (site, start)).fetchone() is not None
 
     # ---------------------------------------------------------------- meta
     def get_meta(self, key: str, default: str | None = None) -> str | None:

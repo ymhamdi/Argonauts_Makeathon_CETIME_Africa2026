@@ -75,3 +75,24 @@ def test_simulated_reading_can_never_enter_a_real_record():
         rebuild_period([_row("esp32-03", "twin_heater_1", 1, "measured")], DEP, "site1", 1763028000, 60)
     with pytest.raises(NotRealDataError, match="simulated site"):
         rebuild_period([_row("esp32-03", "twin_heater_1", 1, "simulated")], DEP, "site3", 1763028000, 60)
+
+
+def test_v3_record_fills_p_pump_as_an_estimate():
+    """v4 frames carry no P_pump: record v3 computes P_nominal * duty per reading, lists it
+    under "estimated", integrates it to kWh; v2 (older batches, verifier) leaves it out."""
+    from argosec.siteconfig import machine_index
+    from argosec.records import estimated_power
+    dep = load_site(CONTRACT_DIR / "site.example.json")
+    info = machine_index(dep)["pump_1"]
+    assert estimated_power(info["var_specs"]) == {"P_pump": "P_nominal * duty"}
+    rs = [Reading(i + 1, 1763028000000 + 5000 * i, f"b{i}", {"duty": 0.6}) for i in range(13)]
+    kw = dict(site="site1", machine="pump_1", device="esp32-01", start=1763028000, period_s=60, readings=rs,
+              power_vars=info["power_vars"], estimated=estimated_power(info["var_specs"]), params=info["params"])
+    r3 = build_record(**kw)
+    assert r3["v"] == 3 and r3["estimated"] == {"P_pump": "P_nominal * duty"}
+    assert r3["avg"]["P_pump"] == pytest.approx(3.6) and r3["kwh"]["P_pump"] == pytest.approx(3.6 * 60 / 3.6e6)
+    r2 = build_record(**kw, version=2)
+    assert r2["v"] == 2 and "P_pump" not in r2["avg"] and "estimated" not in r2
+    measured = [Reading(r.seq, r.ts, r.body_str, {"duty": 0.6, "P_pump": 3.0}) for r in rs]
+    r = build_record(**{**kw, "readings": measured})
+    assert r["avg"]["P_pump"] == pytest.approx(3.0) and r["estimated"] == {}        # sent: never overwritten
