@@ -282,3 +282,40 @@ def test_peltier_gate_follows_the_stm32_hysteresis(spec):
     assert on.ok and not on.rules["chiller_gated_step0"]
     low = mpc.solve(x0, RigTheta.from_spec(spec), T0, 24.0, 23.0, 44.9, False, chiller_on=True)
     assert low.ok and low.duties["chiller_1"] == 0.0
+
+
+def test_plan_aims_above_the_stm32_thresholds_not_at_them(spec):
+    """Regression (6 h v4 PlantSim, 2026-11-16): planning T_drive exactly at 45.0 / 46.0 left the
+    true inlet just under them (44.8: Peltier cut; then 45.84 for hours: never released, cold
+    tank to 21.9 degC). The STM32 thresholds stay the requirement (step 0 checks the measured
+    T_drive against 45 / 46); the plan keeps drive_plan_margin_K above them."""
+    mpc = _mpc(spec)
+    b, th = mpc.bands, RigTheta.from_spec(spec)
+    assert (b.hold_T_drive, b.release_T_drive) == (45.0, 46.0)          # requirement, unchanged
+    assert b.hold_plan_T_drive > b.hold_T_drive and b.gate_T_drive > b.release_T_drive
+    # the stuck state of that run: inlet 45.84, Peltier off, cold tank above its band
+    x0 = state(spec, 45.9, 44.0, 13.0, mid=44.6)
+    plan = mpc.solve(x0, th, T0 + 2 * 3600, 24.0, 23.0, 45.84, False, chiller_on=False)
+    lc = loop_coeffs(spec, th, spec.flow_max_hot * plan.duties["pump_1"])
+    drive1 = affine(lc.T_drive, plan.T_pred[0, 1], 24.0, 23.0)
+    assert plan.ok and plan.rules["chiller_gated_step0"]                  # 45.84 < 46: not yet
+    assert drive1 >= b.gate_T_drive - 1e-6, drive1                       # but heated past 46 now
+    # Peltier running at 46.2: the end of step 0 is planned >= 45.5, not at 45.0
+    on = mpc.solve(state(spec, 46.3, 44.5, 11.0, mid=45.2), th, T0 + 2 * 3600, 24.0, 23.0, 46.2, False,
+                   chiller_on=True)
+    if on.duties["chiller_1"] > 0:
+        lc = loop_coeffs(spec, th, spec.flow_max_hot * on.duties["pump_1"])
+        assert affine(lc.T_drive, on.T_pred[0, 1], 24.0, 23.0) >= b.hold_plan_T_drive - 1e-6
+
+
+def test_peltier_stays_available_in_plantsim(spec):
+    """2 h in PlantSim from the warm start: the hot tank no longer coasts below the Peltier
+    release (Mayssam, 2026-11-16: tank coasting to ~44 degC), the STM32 never cuts the
+    Peltier after the first decision, the cold tank stays in band."""
+    r = run("mpc", 2.0, 7, T0, Tariff.load(), Tariff.load(CONFIG_DIR / "tariff.flat.json"))
+    m = r["metrics"]
+    assert m["decision_failures"] == 0
+    assert m["interlock_windows"]["chiller_inhibit"] == 0, m["interlock_windows"]
+    assert m["in_band_s"]["cold"] >= 0.95 * m["time_s"], m["in_band_s"]
+    assert min(row["T_top"] for row in r["series"]) >= 45.5
+    assert m["solve_time_s"]["max"] < 20.0

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
@@ -44,29 +45,34 @@ class Bands:
     hot_ceiling_plan: float  # what the plan may reach: T_max_mpc - ceiling_margin_K
     cold_lo: float
     cold_hi: float
-    gate_T_drive: float      # planning gate on predicted steps (release + margin)
+    gate_T_drive: float      # planning gate on predicted steps: release + drive_plan_margin_K (46.5)
     gate_T_cold: float
-    release_T_drive: float   # the STM32's release threshold (T_drive_min + 1 = 46), step 0 if off
-    hold_T_drive: float      # the STM32's cut threshold (T_drive_min = 45), step 0 if already on
+    release_T_drive: float   # REQUIREMENT, the STM32's release threshold (T_drive_min + 1 = 46)
+    hold_T_drive: float      # REQUIREMENT, the STM32's cut threshold (T_drive_min = 45)
+    hold_plan_T_drive: float  # end of step 0 with the Peltier running: cut + drive_plan_margin_K (45.5)
+    drive_floor: float       # soft floor on T_drive (Peltier always available): gate + drive_floor_margin_K
 
     @classmethod
     def from_config(cls, spec: RigSpec, cfg: Mapping[str, Any]) -> "Bands":
-        m = float(cfg.get("chiller_gate_margin_K", 1.0))
-        md = float(cfg.get("drive_gate_margin_K", m))
+        m = float(cfg.get("chiller_gate_margin_K", 1.0))   # STM32 release offset (requirement: +1 K)
+        pm = float(cfg.get("drive_plan_margin_K", 0.0))      # planner's margin above the STM32 thresholds
+        gate = spec.T_drive_min + m + pm
         t_max_mpc = t_max_mpc_of(spec, cfg)
         return cls(hot_lo=spec.T_in_min, hot_hi=t_max_mpc,
                    hot_ceiling_plan=t_max_mpc - float(cfg.get("ceiling_margin_K", 0.0)),
                    cold_lo=spec.T_min_cold + float(cfg["cold_band"]["lo_from_T_min_plus"]),
-                   cold_hi=spec.T_cold_nominal, gate_T_drive=spec.T_drive_min + md, gate_T_cold=spec.T_min_cold + m,
-                   release_T_drive=spec.T_drive_min + m, hold_T_drive=spec.T_drive_min)
+                   cold_hi=spec.T_cold_nominal, gate_T_drive=gate, gate_T_cold=spec.T_min_cold + m,
+                   release_T_drive=spec.T_drive_min + m, hold_T_drive=spec.T_drive_min,
+                   hold_plan_T_drive=spec.T_drive_min + pm,
+                   drive_floor=gate + float(cfg.get("drive_floor_margin_K", math.nan)))
 
 
 def t_max_mpc_of(spec: RigSpec, cfg: Mapping[str, Any]) -> float:
-    """The planner's hard hot-tank ceiling: the contract's T_max_mpc, else the configured
-    fallback (contract v3 has no T_max_mpc; v4 brings 55 degC)."""
-    if spec.T_max_mpc is not None:
-        return float(spec.T_max_mpc)
-    return float(cfg["T_max_mpc_fallback"])
+    """The planner's hard hot-tank ceiling: the contract's control.T_max_mpc (v4: 55 degC).
+    No fallback: a contract without it is refused (Mayssam, 2026-11-16)."""
+    if spec.T_max_mpc is None:
+        raise ValueError("contract: control.T_max_mpc missing (the MPC's hard hot-tank ceiling, contract v4)")
+    return float(spec.T_max_mpc)
 
 
 def pump2_duty_of(spec: RigSpec, cfg: Mapping[str, Any]) -> float:
@@ -109,6 +115,31 @@ class RigMPC:
         self.bands = Bands.from_config(spec, cfg)
         self.pump2 = pump2_duty_of(spec, cfg)
 
+    @staticmethod
+    def _big_m(dm, Bh, Bc, W, x0, lc, Ta1, Ta2, b, fallback: float = 200.0):
+        """Per-step big-M of the chiller gates, as tight as the model allows (a loose M was
+        the solve-time bottleneck: HiGHS spent seconds branching on the on/off binaries).
+
+        The rig model is monotone (A >= 0, heater only adds heat, the Peltier only cools the
+        cold tank), so the lowest reachable states are: top layer with the heater off, cold
+        tank with the Peltier at full power over the whole horizon. M = gate - that lower
+        bound (+1 K) makes each gate exactly inactive when the chiller is off. If the model is
+        not monotone, fall back to a constant M."""
+        H = W.shape[1]
+        ic = dm.A.shape[0] - 1
+        mono = ((dm.A >= -1e-12).all() and (Bh >= -1e-12).all() and (np.abs(Bc[:ic]) <= 1e-12).all()
+                and (Bc[ic] <= 1e-12).all() and lc.T_drive[0] >= 0)
+        if not mono:
+            return np.full(H + 1, fallback), np.full(H + 1, fallback)
+        lo = np.empty((ic + 1, H + 1))
+        lo[:, 0] = x0
+        for k in range(H):  # heater 0, Peltier 1: hot rows do not see the Peltier
+            lo[:, k + 1] = dm.A @ lo[:, k] + Bc[:, 0] + W[:, k]
+        kk = np.minimum(np.arange(H + 1), H - 1)
+        drive_lo = lc.T_drive[0] * lo[IX_TOP] + lc.T_drive[1] * Ta1[kk] + lc.T_drive[2] * Ta2[kk]
+        gate_d = max(b.gate_T_drive, b.release_T_drive, b.hold_T_drive)
+        return (np.maximum(gate_d - drive_lo, 0.0) + 1.0, np.maximum(b.gate_T_cold - lo[ic], 0.0) + 1.0)
+
     def _solve_one(self, p1: float, x0, th: RigTheta, t_now: float, Ta1: np.ndarray, Ta2: np.ndarray,
                    T_drive_meas: float, heater_ub: float, lift: float, chiller_on: bool = False):
         sp, b, H, dt = self.spec, self.bands, self.H, self.dt
@@ -125,7 +156,7 @@ class RigMPC:
         zb = cp.Variable(nb, boolean=True)
         h, c, z = hb @ E, cb @ E, zb @ E
         X = cp.Variable((sp.n_layers + 1, H + 1))
-        s_hot_lo, s_cold_hi, s_cold_lo = (cp.Variable(H, nonneg=True) for _ in range(3))
+        s_hot_lo, s_cold_hi, s_cold_lo, s_drive_lo = (cp.Variable(H, nonneg=True) for _ in range(4))
         Bh = dm.B[:, [U_PH]] * sp.P_heater
         Bc = dm.B[:, [U_PP]] * sp.P_peltier
         W = dm.B[:, [U_TA1]] @ Ta1[None, :] + dm.B[:, [U_TA2]] @ Ta2[None, :] + dm.c[:, None]
@@ -138,9 +169,9 @@ class RigMPC:
         ceil = np.maximum(b.hot_ceiling_plan, xf[IX_TOP, 1:] + 1e-6)
         relaxed = np.flatnonzero(ceil > b.hot_ceiling_plan)  # steps whose end is above the ceiling anyway
         row = lambda v: cp.reshape(v, (1, H), order="C")  # noqa: E731
-        M = 200.0
         drive = lambda k: lc.T_drive[0] * X[IX_TOP, k] + lc.T_drive[1] * Ta1[min(k, H - 1)] \
             + lc.T_drive[2] * Ta2[min(k, H - 1)]  # noqa: E731
+        M_drive, M_cold = self._big_m(dm, Bh, Bc, W, x0, lc, Ta1, Ta2, b)
         cons = [X[:, 0] == x0, X[:, 1:] == dm.A @ X[:, :-1] + Bh @ row(h) + Bc @ row(c) + W,
                 hb <= heater_ub, cb <= zb, cb <= 1.0]
         if relaxed.size:
@@ -157,14 +188,23 @@ class RigMPC:
             cons.append(zb == 0)
         for k in range(H):
             zk = z[k]
-            g_end = thr0 if k == 0 else b.gate_T_drive
+            g_end = (b.hold_plan_T_drive if chiller_on else b.gate_T_drive) if k == 0 else b.gate_T_drive
             if k > 0:
-                cons += [drive(k) >= b.gate_T_drive - M * (1 - zk), X[ic, k] >= b.gate_T_cold - M * (1 - zk)]
-            cons += [drive(k + 1) >= g_end - M * (1 - zk), X[ic, k + 1] >= b.gate_T_cold - M * (1 - zk)]
+                cons += [drive(k) >= b.gate_T_drive - M_drive[k] * (1 - zk),
+                         X[ic, k] >= b.gate_T_cold - M_cold[k] * (1 - zk)]
+            cons += [drive(k + 1) >= g_end - M_drive[k + 1] * (1 - zk),
+                     X[ic, k + 1] >= b.gate_T_cold - M_cold[k + 1] * (1 - zk)]
         Tt, Tc = X[IX_TOP, 1:], X[ic, 1:]
         bo = float(self.cfg.get("plan_backoff_K", 0.0))  # plan inside the band: the optimum rides its edge
         cons += [Tt <= ceil, Tt >= b.hot_lo + bo - s_hot_lo, Tc <= b.cold_hi - bo + s_cold_hi,
                  Tc >= b.cold_lo + bo - s_cold_lo]
+        # keep the Peltier available: the hot tank does not coast below the STM32 release
+        # (v4 PlantSim, 2026-11-16: with only T_in_min 40 as floor the plan let T_drive saw
+        # between 40 and 46 and the STM32 cut the Peltier for hours)
+        if math.isfinite(b.drive_floor) and lc.G > 0:
+            cons += [drive(k + 1) >= b.drive_floor - s_drive_lo[k] for k in range(H)]
+        else:
+            cons.append(s_drive_lo == 0)
         price = self.tariff.price(t_now + dt * np.arange(H))
         p_fixed = sp.P_pump_hot * p1 + sp.P_pump_cold * self.pump2
         watts = sp.P_heater * h + sp.P_peltier * c + p_fixed
@@ -172,10 +212,11 @@ class RigMPC:
         cost_ref = max(float(price.max()), 1e-9) * (sp.P_heater + sp.P_peltier) * dt / 3.6e6
         w_b = float(self.cfg["w_band"])
         move = cp.sum(cp.abs(cp.diff(hb))) + cp.sum(cp.abs(cp.diff(cb))) if nb > 1 else 0
-        obj = energy_cost / cost_ref + w_b * cp.sum(s_hot_lo + s_cold_hi + s_cold_lo) + 1e-3 * move
+        obj = energy_cost / cost_ref + w_b * cp.sum(s_hot_lo + s_cold_hi + s_cold_lo + s_drive_lo) + 1e-3 * move
         prob = cp.Problem(cp.Minimize(obj), cons)
         try:
-            prob.solve(solver=cp.HIGHS, time_limit=float(self.cfg.get("solver_time_limit_s", 20.0)))
+            prob.solve(solver=cp.HIGHS, time_limit=float(self.cfg.get("solver_time_limit_s", 20.0)),
+                       mip_rel_gap=float(self.cfg.get("solver_mip_rel_gap", 1e-4)))
         except cp.SolverError as e:
             return None, f"solver_error: {e}"
         if prob.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) or hb.value is None:
@@ -185,7 +226,7 @@ class RigMPC:
             "h": float(np.clip(hb.value[0], 0, 1)), "c": float(np.clip(cb.value[0], 0, 1)) if zb.value[0] > 0.5 else 0.0,
             "z0": bool(zb.value[0] > 0.5), "allowed0": allowed0, "T": np.asarray(X.value),
             "ceiling_relaxed": bool(relaxed.size),
-            "slack": {"hot_lo": float(s_hot_lo.value.max()),
+            "slack": {"hot_lo": float(s_hot_lo.value.max()), "drive_lo": float(s_drive_lo.value.max()),
                       "cold_hi": float(s_cold_hi.value.max()), "cold_lo": float(s_cold_lo.value.max())},
         }
         return res, str(prob.status)
@@ -208,9 +249,18 @@ class RigMPC:
         lift = float(Ta2[0] - x0[self.spec.ix_cold])
         t0 = time.perf_counter()
         best, statuses = None, []
-        for p1 in self.cfg["pump1_candidates"]:
-            r, st = self._solve_one(float(p1), x0, theta, t_now, Ta1, Ta2, T_drive_meas, heater_ub, lift,
-                                    chiller_on)
+        cands = [float(p) for p in self.cfg["pump1_candidates"]]
+        one = lambda p1: self._solve_one(p1, x0, theta, t_now, Ta1, Ta2, T_drive_meas, heater_ub, lift,  # noqa: E731
+                                         chiller_on)
+        # the candidates are independent MILPs: HiGHS releases the GIL, so threads run them
+        # side by side (solver_threads 1 = one after the other)
+        workers = max(1, min(int(self.cfg.get("solver_threads", 1)), len(cands)))
+        if workers > 1:
+            with ThreadPoolExecutor(workers) as ex:
+                results = list(ex.map(one, cands))
+        else:
+            results = [one(p1) for p1 in cands]
+        for p1, (r, st) in zip(cands, results):
             statuses.append(f"p1={p1}:{st}")
             if r is not None and (best is None or r["obj"] < best["obj"] - 1e-9):
                 best = r
