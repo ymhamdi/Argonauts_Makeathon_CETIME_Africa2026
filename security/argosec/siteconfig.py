@@ -18,7 +18,8 @@ contract/site.schema.json. Semantic rules ("type check", P = (A, L, tau)):
     on the type's variables
   * 5 s window `agg`: `mean` (numbers), `last`, `any` (bool: true if true at any
     sample), `formula` (estimated, computed by the ESP32 from the window values)
-  * `control`: setpoint keep-alive < STM32 timeout, decisions not faster than keep-alive
+  * `control`: setpoint keep-alive < STM32 timeout, decisions not faster than keep-alive,
+    keeper stale limit >= decision period and > STM32 timeout
   * shared sensors: `shared_sensor` points at a measured, non-shared variable of the
     same unit on ANOTHER machine of the same site and board; pipe meters never share
     and their flow/T_supply/T_return stay measured and required (settlement compares
@@ -740,6 +741,11 @@ def _check_control(dep) -> list[str]:
                       f"setpoint_timeout_s ({c['setpoint_timeout_s']}), or every node falls back to local")
     if c["decision_period_s"] < c["setpoint_keepalive_s"]:
         errors.append("control: decision_period_s must not be shorter than setpoint_keepalive_s")
+    if c["setpoint_request_stale_s"] < c["decision_period_s"]:
+        errors.append(f"control: setpoint_request_stale_s ({c['setpoint_request_stale_s']}) must not be shorter than "
+                      f"decision_period_s ({c['decision_period_s']}), or the plan goes stale between two decisions")
+    if c["setpoint_request_stale_s"] <= c["setpoint_timeout_s"]:
+        errors.append("control: setpoint_request_stale_s must be longer than setpoint_timeout_s")
     return errors
 
 

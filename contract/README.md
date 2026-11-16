@@ -88,9 +88,11 @@ which type (and variant) it is, which board signs it, and its parameter values:
   (`bool`: true if true at any sample), `formula` (estimated, computed by the ESP32 from
   the window's values: `Q_drive`, `COP_used`, `Q_cold`). Reference: `argosec/window.py`.
 * **`control`** (top level): `decision_period_s` 300, `setpoint_keepalive_s` 10 (the
-  controller republishes every actuator's current setpoint), `setpoint_timeout_s` 60
-  (the STM32 then runs its local schedule). With `duty_boot_safe` per actuator, this is
-  the setpoint contract of `docs/uart.md` §5.
+  setpoint keeper republishes every actuator's current setpoint), `setpoint_timeout_s` 60
+  (the STM32 then runs its local schedule), `setpoint_request_stale_s` 900 (the keeper
+  stops republishing a machine 15 min after its last `setpoint_request`, so a dead planner
+  leads to `local_fallback` on purpose). With `duty_boot_safe` per actuator, this is the
+  setpoint contract of `docs/uart.md` §5 and `docs/dashboard-api.md` §10.
 * **Per-instance sensors** (only `site.json` changes when the rig changes, no code):
   * `"variable_overrides": {"flow_rate": {"kind": "estimated", "optional": true, "formula": "flow_max * duty"}}`
     on `pump_2` (no flowmeter). Name and unit stay the type's.

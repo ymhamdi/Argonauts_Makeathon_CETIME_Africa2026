@@ -81,14 +81,15 @@
     },
     "control": {
       "type": "object",
-      "required": ["decision_period_s", "setpoint_keepalive_s", "setpoint_timeout_s"],
+      "required": ["decision_period_s", "setpoint_keepalive_s", "setpoint_timeout_s", "setpoint_request_stale_s"],
       "additionalProperties": false,
-      "description": "Setpoint path controller -> ESP32 -> STM32 (docs/uart.md section 5).",
+      "description": "Setpoint path planner -> setpoint keeper -> ESP32 -> STM32 (docs/uart.md section 5, docs/dashboard-api.md section 10).",
       "properties": {
         "description": { "type": "string" },
         "decision_period_s": { "type": "number", "exclusiveMinimum": 0, "description": "how often the controller decides new setpoints" },
         "setpoint_keepalive_s": { "type": "number", "exclusiveMinimum": 0, "description": "the controller republishes the current setpoint of every actuator this often" },
-        "setpoint_timeout_s": { "type": "number", "exclusiveMinimum": 0, "description": "STM32: no valid setpoint for this long -> mode local_fallback (local fixed schedule)" }
+        "setpoint_timeout_s": { "type": "number", "exclusiveMinimum": 0, "description": "STM32: no valid setpoint for this long -> mode local_fallback (local fixed schedule)" },
+        "setpoint_request_stale_s": { "type": "number", "exclusiveMinimum": 0, "description": "setpoint keeper: stop republishing a machine's setpoint this long after its last valid setpoint_request (and cap of a request's ttl_s), so the STM32 falls back to local_fallback instead of following a stale plan" }
       }
     },
     "var_ref": { "type": "string", "pattern": "^[a-z][a-z0-9_]*\\.[A-Za-z][A-Za-z0-9_]*$", "description": "<machine>.<variable>" },

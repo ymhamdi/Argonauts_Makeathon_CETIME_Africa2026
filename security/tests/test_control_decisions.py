@@ -136,7 +136,7 @@ def test_agg_rules(dep):
 # ----------------------------------------------------------------------------- setpoints / mode
 def test_control_timings_and_boot_safe_duties(dep):
     assert {k: v for k, v in dep["control"].items() if k != "description"} == \
-        {"decision_period_s": 300, "setpoint_keepalive_s": 10, "setpoint_timeout_s": 60}
+        {"decision_period_s": 300, "setpoint_keepalive_s": 10, "setpoint_timeout_s": 60, "setpoint_request_stale_s": 900}
     idx = machine_index(dep)
     boot = {m: i["params"]["duty_boot_safe"] for m, i in idx.items() if "duty_boot_safe" in i["params"]}
     assert {m: d for m, d in boot.items() if not m.startswith("twin_")} == \
@@ -152,6 +152,17 @@ def test_control_timings_must_make_sense(dep):
     assert "control: decision_period_s must not be shorter than setpoint_keepalive_s" in errs
     machine(dep, "pump_1")["params"]["duty_boot_safe"]["value"] = 1.3
     assert any(e.startswith("pump_1.params.duty_boot_safe") for e in validate_site(dep))
+
+
+def test_keeper_stale_limit_must_cover_a_decision_period(dep):
+    dep["control"]["setpoint_request_stale_s"] = 120          # < decision_period_s 300
+    errs = validate_site(dep)
+    assert any(e.startswith("control: setpoint_request_stale_s (120) must not be shorter than decision_period_s")
+               for e in errs)
+    dep["control"].update(setpoint_request_stale_s=60, decision_period_s=60)
+    assert "control: setpoint_request_stale_s must be longer than setpoint_timeout_s" in validate_site(dep)
+    del dep["control"]["setpoint_request_stale_s"]
+    assert any("setpoint_request_stale_s" in e for e in validate_site(dep))   # required
 
 
 def test_heartbeat_carries_only_the_control_mode():

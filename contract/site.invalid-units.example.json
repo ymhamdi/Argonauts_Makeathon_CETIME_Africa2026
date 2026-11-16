@@ -343,7 +343,7 @@
           "unit": "W",
           "kind": "measured",
           "agg": "mean",
-          "description": "Peltier electric power"
+          "description": "Peltier electric power: the real module's own consumption. It does NOT produce Q_cold (the Peltier's real cooling is a few W); never compare the two"
         },
         {
           "name": "duty",
@@ -378,7 +378,7 @@
           "kind": "estimated",
           "agg": "formula",
           "formula": "COP_used * Q_drive",
-          "description": "cold produced: computed by the ESP32 every 5 s window, not sensed"
+          "description": "emulated absorption chiller output (software COP law Q_cold = COP_used * Q_drive), computed by the ESP32 every 5 s window, not sensed and not the Peltier's real cooling"
         }
       ]
     },
@@ -441,10 +441,11 @@
     }
   },
   "control": {
-    "description": "Setpoints: the controller decides every 5 min and republishes the current setpoint of every actuator every 10 s (keep-alive). An STM32 without a valid setpoint for 60 s falls back to its local fixed schedule (mode local_fallback); before the first one it runs boot_safe (duty_boot_safe of each machine). docs/uart.md section 5.",
+    "description": "Setpoints: the planner (MPC or fixed schedule) publishes setpoint_request at any rate; the setpoint keeper validates it and republishes the current setpoint of every actuator every 10 s (keep-alive), for at most setpoint_request_stale_s after the last request, so a dead planner leads to local_fallback on purpose. An STM32 without a valid setpoint for 60 s falls back to its local fixed schedule (mode local_fallback); before the first one it runs boot_safe (duty_boot_safe of each machine). docs/uart.md section 5, docs/dashboard-api.md section 10.",
     "decision_period_s": 300,
     "setpoint_keepalive_s": 10,
-    "setpoint_timeout_s": 60
+    "setpoint_timeout_s": 60,
+    "setpoint_request_stale_s": 900
   },
   "sites": [
     {
