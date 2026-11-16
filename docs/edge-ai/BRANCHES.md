@@ -1,5 +1,7 @@
 # Branch survey and project map
 
+> **Historical:** the branch survey of 2026-11-16 (contract v3). Current state: `edge_ai/README.md` and `docs/edge-ai/CONTRACT_ALIGNMENT.md` (contract v4).
+
 Survey of every remote branch on 2026-11-16 (after `git fetch --all --prune`), written on
 `mhamdi/edge-ai-planner`. Branches were read with `git log` / `git show`, never checked out.
 Paths below are on the branch named in the heading; `file:line` refers to that branch's tip.

@@ -1,10 +1,23 @@
 # Handover: edge-AI planner (branch `mhamdi/edge-ai`)
 
-## 0. Update, 2026-11-16 evening (after Mayssam's review)
+## 0. Update, 2026-11-16 night: contract v4
+
+The planner runs on contract v4 (`mayssam/integration`, merged into this branch): 4 hot-tank
+layers, `control.T_max_mpc` 55 °C (no fallback), `T_drive` = `meter_in_2.T_supply`, the STM32
+Peltier gate 45/46 °C and pump_1 `{0, 0.6, 0.9}` as requirements. Mayssam's last review points:
+
+- **Tank coasting to ~44 °C: fixed** (`8c1ee92`). The plan aimed exactly at the STM32
+  thresholds and the real inlet landed just under them, so the Peltier stayed off for hours. The
+  plan now aims 0.5 K above them and keeps a soft T_drive floor at 46.8 °C.
+- **Solve times: 6.3–7.7 s → median 0.55 s** (1 % MIP gap, candidates in parallel, tight big-M).
+- **24 h v4 validation:** `edge_ai/results/2026-11-16_v4/` (MPC −21 % electricity, both tanks
+  100 % in band, Peltier never cut). Details: `docs/edge-ai/CONTRACT_ALIGNMENT.md`.
+
+## 0a. Update, 2026-11-16 evening (after Mayssam's first review)
 
 Sections 1–10 below are the handover written **before** the planner existed; they are kept as the record of the decisions. Since then the planner was built (`5636cbb`) and Mayssam's four review points were applied:
 
-1. **Hot ceiling is HARD at `T_max_mpc` = 55 °C** (was a soft 58 °C band). It is read from the contract; 55 °C is the fallback in `edge_ai/settings/planner.json` until contract v4 adds `T_max_mpc`.
+1. **Hot ceiling is HARD at `T_max_mpc` = 55 °C** (was a soft 58 °C band). It is read from the contract (`control.T_max_mpc` since v4; the temporary 55 °C fallback is gone).
 2. **One plant model:** the planner's linear model is evaluated from `security/tools/rig_model.py` (`Rig.step`, `Rig.loop`, `RigParams.from_index`, its constants). `settings/priors.json` and the hand-written equations are gone. Any number of hot-tank layers works (v4 has 4), provided rig_model and the contract agree.
 3. **Haffouz's synthetic prototype removed from the package** (it stays on `haffouz/edge-ai`). `rls.py` is reduced to the RLS core; `gru.py` stays, and its test now trains on rig_model data.
 4. **Notes moved** from `notes/` to `docs/edge-ai/`; the root README is updated.

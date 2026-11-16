@@ -24,6 +24,7 @@ import json
 import math
 import os
 import sys
+import threading
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from functools import cached_property
@@ -50,6 +51,7 @@ def load_json(path: Path | str) -> dict:
 
 
 _RM = None
+_RIG_LOCK = threading.RLock()  # _rig patches rig_model module globals: one evaluation at a time
 
 
 def rig_module():
@@ -272,8 +274,14 @@ def with_theta(th: RigTheta, **kw) -> RigTheta:
 @contextmanager
 def _rig(spec: RigSpec, th: RigTheta, Ta1: float, Ta2: float):
     """A rig_model.Rig with the estimated parameters and the given ambients (temporary
-    patch of rig_model's ``ambient`` and Peltier constants, restored on exit)."""
+    patch of rig_model's ``ambient`` and Peltier constants, restored on exit). Serialised by a
+    lock, so the MPC can solve its pump candidates in threads."""
     RM = rig_module()
+    with _RIG_LOCK:
+        yield from _rig_locked(RM, spec, th, Ta1, Ta2)
+
+
+def _rig_locked(RM, spec: RigSpec, th: RigTheta, Ta1: float, Ta2: float):
     params = replace(spec.rig_params, UA_hot=th.UA_hot, UA_leg=th.UA_leg, UA_drive=th.UA_drive,
                      UA_cold=max(th.UA_cold_eff - RM.K_BACK, 0.0))
     saved = (RM.ambient, RM.PELT_ETA0, RM.PELT_ETA_SLOPE)
