@@ -6,9 +6,9 @@ There is **one plant model**: `security/tools/rig_model.py`, the rig the simulat
 
 | Module | What |
 |---|---|
-| `edge_ai/rig.py` | `RigSpec.from_contract()`: machine roles, variable names and parameters from the contract, with no hand-copied machine ids. Any number of hot-tank layers (from the contract's tank variables). `RigTheta`: the parameters Stage 2 estimates, starting at rig_model's and the contract's values. `discrete_model()`: the linear model **evaluated from `rig_model.Rig.step`** around an operating point and composed over the decision period. It equals 300 one-second rig steps to 1e-6 K on the hot tank, and within 0.07 K on the cold tank (Peltier efficiency linearised at the current lift). `loop_coeffs()`: T_drive from `rig_model.Rig.loop` |
+| `edge_ai/rig.py` | `RigSpec.from_contract()`: machine roles, variable names and parameters from the contract, with no hand-copied machine ids. Any number of hot-tank layers (from the contract's tank variables). `RigTheta`: the parameters Stage 2 estimates, starting at rig_model's and the contract's values. `discrete_model()`: the linear model **evaluated from `rig_model.Rig.step`** around an operating point and composed over the decision period. It equals 300 one-second rig steps to 1e-6 K on the hot tank, and within 0.07 K on the cold tank (Peltier efficiency linearised at the current lift). `loop_coeffs()`: T_drive from `rig_model.Rig.loop` (the pipe inlet, contract v4) |
 | `edge_ai/estimator.py` | Stage 1: Kalman filter on [hot layers top → bottom, T_cold], with the model above. Stage 2: RLS with forgetting (Haffouz's `rls.RLS` core) on UA_hot, the pipe-leg UA, the drive-exchanger UA, cold-tank UA (+K_back) and the Peltier η. COP is **not** estimated (circular, see `docs/edge-ai/MISMATCH_PLAN.md`). Only window pairs with steady inputs update the RLS |
-| `edge_ai/rig_mpc.py` | MILP (HiGHS) in duties, one solve per pump_1 duty in `{0, 0.6, 0.9}`, the cheapest kept (contract v4: a duty that moves water stays ≥ 0.55 so pipe_12 is inside the YF-S201 range, `flow_range_min` 1.0 L/min; checked at start-up). 5-min steps, 3 h horizon, every step its own decision (no move-blocking: with blocks the receding horizon kept postponing the reheat, see `results/2026-11-16_rejected_block3/`) |
+| `edge_ai/rig_mpc.py` | MILP (HiGHS) in duties, one solve per pump_1 duty in `{0, 0.6, 0.9}`, the cheapest kept (contract v4: a duty that moves water stays ≥ 0.55 so pipe_12 is inside the YF-S201 range, `flow_range_min` 1.0 L/min; checked at start-up). 5-min steps, 3 h horizon, every step its own decision (no move-blocking: with blocks the receding horizon kept postponing the reheat, see `results/2026-11-16_rejected_block3/`). The candidates are solved in parallel, stopping at a 1 % MIP gap: median 0.55 s per decision over 24 h |
 | `edge_ai/gru.py` | Stage 3 forecaster interface, persistence baseline, optional GRU (PyTorch, lazy import). The planner runs on persistence; it refuses `gru` until a trained checkpoint exists |
 | `edge_ai/planner_core.py` | Transport-free planner: `ingest(window, t)`, `decide(t)`, JSON checkpoint |
 | `edge_ai/planner.py` | The NATS service (user `planner`, TLS) |
@@ -18,17 +18,20 @@ There is **one plant model**: `security/tools/rig_model.py`, the rig the simulat
 
 ## Objective (decided at G1)
 
-Keep both tanks in their bands at minimum electricity cost:
-- **Contract v4 (integration):** 4 hot-tank layers from the contract; `T_drive` = the pipe inlet `meter_in_2.T_supply` (shared sensor); `P_peltier` read whatever its kind (estimated by default). Peltier gate = the STM32 hysteresis on that `T_drive`: step 0 allows a running Peltier down to `T_drive_min` (45 °C) and starts a stopped one from 46 °C; predicted steps plan at ≥ 46 °C.
-- **Hot-tank ceiling, HARD:** T_top ≤ `T_max_mpc` = 55 °C on every predicted step. The plan keeps 0.5 K of headroom for model error (≤ 54.5 °C). `T_max_mpc` is read from the contract (`control.T_max_mpc`, v4); the 55 °C fallback in `planner.json` only covers a contract without it. If the tank is already above the ceiling, the heater is held at 0 until it is back under.
-- **Hot floor, soft:** T_top ≥ `T_in_min` (40 °C).
+Keep both tanks in their bands at minimum electricity cost. Contract v4: 4 hot-tank layers; `T_drive` = the pipe inlet `meter_in_2.T_supply` (shared sensor); `P_peltier` read whatever its kind.
+
+- **Hot-tank ceiling, HARD:** T_top ≤ `T_max_mpc` = 55 °C (`control.T_max_mpc`, no fallback) on every predicted step; the plan keeps 0.5 K of headroom (≤ 54.5 °C). Already above it: heater 0 until back under.
+- **Peltier gate, REQUIREMENT:** the STM32 cuts the Peltier while T_drive < 45 °C and releases it at 46 °C. Step 0 checks the measured T_drive against exactly these (45 if the Peltier runs, 46 to start it).
+- **Planning margin (tuning):** the plan aims 0.5 K above the gate (end of step 0 with the Peltier running ≥ 45.5 °C, predicted steps ≥ 46.5 °C), and a soft floor keeps T_drive ≥ 46.8 °C so the hot tank never coasts below the release. Without them (aiming exactly at 45.0 / 46.0) the real inlet landed just under the thresholds and the Peltier stayed off for hours (6 h v4 PlantSim: cold tank in band 11 %).
+- **pump_1, REQUIREMENT:** `{0, 0.6, 0.9}` (pipe_12 inside the YF-S201 range).
+- **Hot floor, soft:** T_top ≥ `T_in_min` (40 °C), below the drive floor in practice.
 - **Cold band, soft:** T_cold from `T_min + 1` (6 °C) to `T_cold_nominal` (12 °C).
 
 The soft limits use slack with a heavy penalty, so the MILP is never infeasible; the plan aims 0.3 K inside them.
 
 Safety rules:
 - **Heater:** `cutoff_tripped` true or unknown ⇒ heater 0.
-- **Chiller:** on only when T_drive is high enough (the STM32's release threshold, T_drive_min + 1, on the measured step 0; +2 K on predicted steps) and T_cold ≥ T_min + 1.
+- **Chiller:** on only when the measured T_drive passes the STM32 gate (45 running / 46 to start) and T_cold ≥ T_min + 1; planned on later only with T_drive ≥ 46.5 °C.
 - **No solution:** nothing is sent, and the keeper and STM32 fall back as designed.
 
 `chiller_1.Q_cold` (emulated: COP_used × Q_drive, signed by node 2's ESP32) is logged as a KPI only; it cools nothing.
@@ -77,13 +80,26 @@ Run the commands from the repo root as shown.
 
 ## Results
 
-`results/2026-11-16/` ("PlantSim in-process", 24 h) holds `summary.md`, `summary.json` (with the stack commit hash and the exact command) and per-run CSV series at 60 s. On the live stack, Mayssam ran the planner when reviewing this branch on 2026-11-16 (before the changes listed in `docs/edge-ai/HANDOVER.md` §0): MPC solved in 3.8 s, the keeper accepted all 4 setpoints, the boards switched to remote with the planner's duties, and the twin mirrored them.
+`results/2026-11-16_v4/` ("PlantSim in-process", contract v4, 24 h, seed 7) holds `summary.md`, `summary.json` (stack commit, exact command) and per-run CSV series at 60 s:
+
+| | Fixed plan | MPC | MPC, priors ×1.3 |
+|---|---|---|---|
+| Electricity | 5645 Wh | **4463 Wh (−21 %)** | 4464 Wh |
+| Cost, placeholder tariff / flat tariff | 1.129 / 5.645 | 0.883 / 4.463 | 0.884 / 4.464 |
+| Time in band hot / cold | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % |
+| T_top | 53.3 to 54.0 °C | 46.7 to 54.3 °C | 46.7 to 54.3 °C |
+| Peltier cut by the STM32 | 0 | 0 | 0 |
+| Solve time per decision | – | median 0.55 s, max 0.87 s | median 0.56 s, max 0.83 s |
+| Emulated Q_cold (KPI, not optimised) | 3212 Wh | 2491 Wh | 2492 Wh |
+
+The saving is the same with the flat tariff (−21 %), so it does not come from the placeholder tariff's shape: the MPC runs the hot tank cooler (less loss to the room and the drive exchanger) while keeping both bands. The emulated Q_cold is lower for the same reason (it follows Q_drive); it is a KPI, not an objective. With priors 30 % off, Stage 2 converges and the result is the same.
+
+On the live stack, Mayssam ran the planner when reviewing this branch on 2026-11-16: MPC solved in 3.8 s, the keeper accepted all 4 setpoints, the boards switched to remote with the planner's duties, and the twin mirrored them. **No result here comes from the live NATS stack.**
 
 ## Open questions
 
 - **Youssef:** the official STEG tariff. Every cost here uses the placeholder; compare with the flat-tariff column.
 - **Mayssam:**
-  - contract v4 (4 hot-tank layers, `T_max_mpc`): the planner reads both from the contract and rig_model; the tests need their layer names updated;
   - whether pump_2 matters thermally on the physical rig;
   - a demand profile, if objective (b) is ever wanted.
 - **Haffouz:**

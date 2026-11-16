@@ -1,5 +1,7 @@
 # Mismatch plan: edge_ai planner vs the live stack
 
+> **Historical:** the plan written before the planner existed (contract v3). Current state: `edge_ai/README.md` and `docs/edge-ai/CONTRACT_ALIGNMENT.md` (contract v4).
+
 Status: **proposal for G1**. Nothing below is implemented yet.
 
 Sources:

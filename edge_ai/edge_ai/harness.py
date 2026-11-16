@@ -24,6 +24,7 @@ import calendar
 import csv
 import json
 import math
+import os
 import random
 import subprocess
 import sys
@@ -41,7 +42,9 @@ from .tariff import Tariff
 
 TRACK = "PlantSim in-process"
 WINDOW_S = 5
-STACK_REF = "origin/main"  # the stack (mayssam/multi-node, merged in PR #2)
+# the stack the simulator files are compared with: contract v4 lives on mayssam/integration
+# (main still has v3 until the integration PR); override with ARGONAUTS_STACK_REF
+STACK_REF = os.environ.get("ARGONAUTS_STACK_REF", "origin/mayssam/integration")
 SIM_FILES = ("security/tools/sim_nodes.py", "security/tools/rig_model.py")
 
 
