@@ -1,7 +1,7 @@
 {
-  "version": 3,
+  "version": 4,
   "deployment": "argonauts-makeathon",
-  "description": "ARGONAUTS 3-node Makeathon rig: 2 real nodes sharing a hot-water pipe + 1 digital-twin node. Water stays below 60 degC.",
+  "description": "ARGONAUTS 3-node Makeathon rig (contract v4, from the hardware review): 2 real nodes sharing a hot-water pipe + 1 digital-twin node. Water stays below 60 degC: MPC bound 55, STM32 clamp 59, KSD301 thermostat 60.",
   "carriers": [
     "heat",
     "cold",
@@ -36,7 +36,12 @@
         "T_max": {
           "unit": "degC",
           "required": true,
-          "description": "thermal cutoff temperature"
+          "description": "KSD301 thermostat cutoff: in series with the heater power, opens at this temperature by itself (hard interlock, no software)"
+        },
+        "T_clamp": {
+          "unit": "degC",
+          "required": true,
+          "description": "STM32 software clamp: heater duty forced to 0 when the hot tank top reaches T_clamp (released 2 K lower). Below the KSD301 cutoff T_max; above control.T_max_mpc"
         },
         "duty_boot_safe": {
           "unit": "ratio",
@@ -51,6 +56,11 @@
           "T_out_nominal",
           "<=",
           "T_max"
+        ],
+        [
+          "T_clamp",
+          "<",
+          "T_max"
         ]
       ],
       "variables": [
@@ -59,7 +69,7 @@
           "unit": "W",
           "kind": "measured",
           "agg": "mean",
-          "description": "electric power drawn"
+          "description": "electric power drawn, measured by an INA226 on the heater supply"
         },
         {
           "name": "duty",
@@ -77,7 +87,7 @@
           "unit": "bool",
           "kind": "status",
           "agg": "any",
-          "description": "KSD301 60 degC thermostat open (heater power cut by the thermostat itself). GPIO on the line after the thermostat, debounced: logging/alerts only, never the interlock"
+          "description": "KSD301 thermostat open (heater power cut by the thermostat itself, at T_max). GPIO on the line after the thermostat, debounced: logging/alerts only, never the interlock"
         }
       ]
     },
@@ -99,7 +109,7 @@
       },
       "variants": {
         "hot_stratified": {
-          "description": "Hot tank: stratifies, 3 layers sensed (top = usable heat, bottom = cold inflow).",
+          "description": "Hot tank: stratifies, 4 layers sensed (top = usable heat, bottom = cold inflow).",
           "inputs": [
             {
               "carrier": "heat",
@@ -147,26 +157,33 @@
               "unit": "degC",
               "kind": "measured",
               "agg": "mean",
-              "description": "top layer (usable heat)"
+              "description": "top layer (usable heat, drawn by pipe_12)"
             },
             {
-              "name": "T_mid",
+              "name": "T_upper",
               "unit": "degC",
               "kind": "measured",
               "agg": "mean",
-              "description": "middle layer (gradient shape)"
+              "description": "upper-middle layer"
+            },
+            {
+              "name": "T_lower",
+              "unit": "degC",
+              "kind": "measured",
+              "agg": "mean",
+              "description": "lower-middle layer"
             },
             {
               "name": "T_bot",
               "unit": "degC",
               "kind": "measured",
               "agg": "mean",
-              "description": "bottom layer (cold inflow)"
+              "description": "bottom layer (return water inflow)"
             }
           ]
         },
         "cold_mixed": {
-          "description": "Cold tank: small and stirred by the Peltier loop, no gradient: one temperature.",
+          "description": "Cold tank: a small insulated container on the cold loop, stirred by the Peltier loop, no gradient: one temperature.",
           "inputs": [
             {
               "carrier": "cold",
@@ -261,6 +278,14 @@
             1
           ],
           "description": "PWM duty commanded by the STM32"
+        },
+        {
+          "name": "vib_rms",
+          "unit": "m/s2",
+          "kind": "measured",
+          "agg": "mean",
+          "optional": true,
+          "description": "vibration RMS of the pump body (ADXL345, fitted on pump_1 only). Logged only: no control, alert, settlement or check depends on it"
         }
       ]
     },
@@ -292,7 +317,7 @@
         "T_drive_min": {
           "unit": "degC",
           "required": true,
-          "description": "below this drive temperature the chiller cannot run"
+          "description": "below this drive temperature the chiller cannot run: the STM32 forces the Peltier duty to 0 while T_drive < T_drive_min (released at T_drive_min + 1)"
         },
         "T_cold_nominal": {
           "unit": "degC",
@@ -336,14 +361,15 @@
           "unit": "degC",
           "kind": "measured",
           "agg": "mean",
-          "description": "drive (hot-side) temperature: input side of Q_cold = COP * Q_drive"
+          "description": "drive (hot-side) temperature: input side of Q_cold = COP * Q_drive. On the rig it is the pipe inlet sensor (shared_sensor meter_in_2.T_supply, same board)"
         },
         {
           "name": "P_peltier",
           "unit": "W",
-          "kind": "measured",
+          "kind": "estimated",
           "agg": "mean",
-          "description": "Peltier electric power: the real module's own consumption. It does NOT produce Q_cold (the Peltier's real cooling is a few W); never compare the two"
+          "formula": "P_nominal * duty",
+          "description": "Peltier electric power: the module's own consumption. Default estimated by the STM32 (P_nominal * duty); an instance with a power sensor sets variable_overrides {\"P_peltier\": {\"kind\": \"measured\"}}. It does NOT produce Q_cold (the Peltier's real cooling is a few W); never compare the two"
         },
         {
           "name": "duty",
@@ -398,6 +424,12 @@
           "required": true,
           "exclusive_min": 0,
           "description": "fluid density"
+        },
+        "flow_range_min": {
+          "unit": "L/min",
+          "required": false,
+          "exclusive_min": 0,
+          "description": "lowest flow the flowmeter can measure (YF-S201: 1.0 L/min). A reading below it (0 included: the sensor cannot tell 0 from 0.9) is flagged below_range; a settlement period with any below_range reading is unmetered"
         }
       },
       "variables": [
@@ -438,14 +470,39 @@
           "description": "room temperature at the node"
         }
       ]
+    },
+    "teg": {
+      "description": "Thermoelectric generator on the hot tank (site1). Logged only: not in any energy balance, control, settlement or check.",
+      "inputs": [
+        {
+          "carrier": "heat"
+        }
+      ],
+      "outputs": [
+        {
+          "carrier": "elec"
+        }
+      ],
+      "params": {},
+      "variables": [
+        {
+          "name": "V_teg",
+          "unit": "V",
+          "kind": "measured",
+          "agg": "mean",
+          "optional": true,
+          "description": "TEG open-circuit voltage"
+        }
+      ]
     }
   },
   "control": {
-    "description": "Setpoints: the planner (MPC or fixed schedule) publishes setpoint_request at any rate; the setpoint keeper validates it and republishes the current setpoint of every actuator every 10 s (keep-alive), for at most setpoint_request_stale_s after the last request, so a dead planner leads to local_fallback on purpose. An STM32 without a valid setpoint for 60 s falls back to its local fixed schedule (mode local_fallback); before the first one it runs boot_safe (duty_boot_safe of each machine). docs/uart.md section 5, docs/dashboard-api.md section 10.",
+    "description": "Setpoints: the planner (MPC or fixed schedule) publishes setpoint_request at any rate; the setpoint keeper validates it and republishes the current setpoint of every actuator every 10 s (keep-alive), for at most setpoint_request_stale_s after the last request, so a dead planner leads to local_fallback on purpose. An STM32 without a valid setpoint for 60 s falls back to its local fixed schedule (mode local_fallback); before the first one it runs boot_safe (duty_boot_safe of each machine). docs/uart.md section 5, docs/dashboard-api.md section 10. T_max_mpc (degC): hard upper bound on the hot tank top layer for the MPC; it must stay below every heater's STM32 clamp T_clamp, itself below the KSD301 cutoff T_max (config check).",
     "decision_period_s": 300,
     "setpoint_keepalive_s": 10,
     "setpoint_timeout_s": 60,
-    "setpoint_request_stale_s": 900
+    "setpoint_request_stale_s": 900,
+    "T_max_mpc": 55
   },
   "sites": [
     {
@@ -474,6 +531,11 @@
               "unit": "degC",
               "source": "datasheet"
             },
+            "T_clamp": {
+              "value": 59,
+              "unit": "degC",
+              "source": "design"
+            },
             "duty_boot_safe": {
               "value": 0,
               "unit": "ratio",
@@ -490,7 +552,8 @@
             "volume_m3": {
               "value": 0.002,
               "unit": "m3",
-              "source": "datasheet"
+              "source": "datasheet",
+              "to_measure": true
             },
             "UA_loss": {
               "value": 0.5,
@@ -553,12 +616,24 @@
               "value": 1.0,
               "unit": "kg/L",
               "source": "constant"
+            },
+            "flow_range_min": {
+              "value": 1.0,
+              "unit": "L/min",
+              "source": "datasheet",
+              "note": "YF-S201"
             }
           }
         },
         {
           "id": "ambient_1",
           "type": "ambient",
+          "device": "esp32-01",
+          "params": {}
+        },
+        {
+          "id": "teg_1",
+          "type": "teg",
           "device": "esp32-01",
           "params": {}
         }
@@ -590,6 +665,9 @@
           "id": "chiller_1",
           "type": "chiller",
           "device": "esp32-02",
+          "shared_sensor": {
+            "T_drive": "meter_in_2.T_supply"
+          },
           "params": {
             "COP_nominal": {
               "value": 0.7,
@@ -632,7 +710,9 @@
             "volume_m3": {
               "value": 0.001,
               "unit": "m3",
-              "source": "datasheet"
+              "source": "design",
+              "to_measure": true,
+              "note": "small insulated container on the cold loop: volume to measure on the rig"
             },
             "UA_loss": {
               "value": 0.3,
@@ -695,6 +775,12 @@
               "value": 1.0,
               "unit": "kg/L",
               "source": "constant"
+            },
+            "flow_range_min": {
+              "value": 1.0,
+              "unit": "L/min",
+              "source": "datasheet",
+              "note": "YF-S201"
             }
           }
         },
@@ -755,6 +841,11 @@
               "unit": "degC",
               "source": "datasheet"
             },
+            "T_clamp": {
+              "value": 59,
+              "unit": "degC",
+              "source": "design"
+            },
             "duty_boot_safe": {
               "value": 0,
               "unit": "ratio",
@@ -772,7 +863,8 @@
             "volume_m3": {
               "value": 0.002,
               "unit": "m3",
-              "source": "datasheet"
+              "source": "datasheet",
+              "to_measure": true
             },
             "UA_loss": {
               "value": 0.5,
@@ -801,6 +893,9 @@
           "type": "chiller",
           "twin_of": "chiller_1",
           "device": "esp32-03",
+          "shared_sensor": {
+            "T_drive": "meter_in_3.T_supply"
+          },
           "params": {
             "COP_nominal": {
               "value": 0.7,
@@ -844,7 +939,9 @@
             "volume_m3": {
               "value": 0.001,
               "unit": "m3",
-              "source": "datasheet"
+              "source": "design",
+              "to_measure": true,
+              "note": "small insulated container on the cold loop: volume to measure on the rig"
             },
             "UA_loss": {
               "value": 0.3,
@@ -878,6 +975,12 @@
               "value": 1.0,
               "unit": "kg/L",
               "source": "constant"
+            },
+            "flow_range_min": {
+              "value": 1.0,
+              "unit": "L/min",
+              "source": "datasheet",
+              "note": "YF-S201"
             }
           }
         },

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Config check: validate the deployment file (site.json v3: machine types with units, sites, pipes, twin), hash it,
+"""Config check: validate the deployment file (site.json v4: machine types with units, sites, pipes, twin), hash it,
 anchor the hash on Hedera, write a Config node.
 
     python -m argogw.config_check                                   # SITE_JSON from infra/.env

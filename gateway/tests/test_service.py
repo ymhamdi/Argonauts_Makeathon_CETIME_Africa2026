@@ -17,7 +17,7 @@ def feed(gw, devices, start, seconds=60, step=5, twin=True):
     """Telemetry + heartbeat for heater_1 (site1), chiller_1 (site2) and the twin of heater_1 (site3)."""
     out = []
     machines = [("esp32-01", "heater_1", {"P_heater": 300.0, "duty": 0.9, "cutoff_tripped": False}),
-                ("esp32-02", "chiller_1", {"T_drive": 50.0, "P_peltier": 60.0, "duty": 1.0, "Q_cold": 42.0})]
+                ("esp32-02", "chiller_1", {"P_peltier": 60.0, "duty": 1.0, "Q_cold": 42.0})]
     if twin:
         machines.append(("esp32-03", "twin_heater_1", {"P_heater": 298.0, "duty": 0.9, "cutoff_tripped": False}))
     for i in range(0, seconds, step):

@@ -34,7 +34,7 @@ def test_three_sites_and_binding(dep):
     assert [s["source"] for s in dep["sites"]] == ["measured", "measured", "simulated"]
     assert device_site(dep) == {"esp32-01": "site1", "esp32-02": "site2", "esp32-03": "site3"}
     assert device_machines(dep) == {
-        "esp32-01": ["ambient_1", "heater_1", "meter_out_1", "pump_1", "tank_hot_1"],
+        "esp32-01": ["ambient_1", "heater_1", "meter_out_1", "pump_1", "tank_hot_1", "teg_1"],
         "esp32-02": ["ambient_2", "chiller_1", "meter_in_2", "pump_2", "tank_cold_1"],
         "esp32-03": ["ambient_3", "meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tank_cold_1",
                      "twin_tank_hot_1"],
@@ -171,7 +171,7 @@ def test_machine_index(dep):
                                     "power_vars": ["P_heater"], "twin_of": None}
     assert idx["twin_heater_1"]["source"] == "simulated" and idx["twin_heater_1"]["twin_of"] == "heater_1"
     assert idx["chiller_1"]["power_vars"] == ["P_peltier", "Q_cold", "Q_drive"]
-    assert idx["meter_in_2"]["params"] == {"c_p": 4186, "rho": 1.0}
+    assert idx["meter_in_2"]["params"] == {"c_p": 4186, "rho": 1.0, "flow_range_min": 1.0}   # YF-S201
     # meter.<x> in the chiller's formulas = the pipe meter on its site port
     assert (idx["chiller_1"]["meter"], idx["twin_chiller_1"]["meter"], idx["heater_1"]["meter"]) == \
         ("meter_in_2", "meter_in_3", None)
@@ -180,9 +180,10 @@ def test_machine_index(dep):
 # ----------------------------------------------------------------------------- types / units
 EXPECTED_VARS = {
     "heater_1": {"P_heater": "W", "duty": "ratio", "cutoff_tripped": "bool"},
-    "tank_hot_1": {"T_top": "degC", "T_mid": "degC", "T_bot": "degC"},
-    "pump_1": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio"},
-    "pump_2": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio"},
+    "tank_hot_1": {"T_top": "degC", "T_upper": "degC", "T_lower": "degC", "T_bot": "degC"},   # v4: 4 layers
+    "pump_1": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio", "vib_rms": "m/s2"},
+    "pump_2": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio", "vib_rms": "m/s2"},
+    "teg_1": {"V_teg": "V"},
     "chiller_1": {"T_drive": "degC", "P_peltier": "W", "duty": "ratio", "Q_drive": "W", "COP_used": "ratio",
                   "Q_cold": "W"},
     "tank_cold_1": {"T_cold": "degC"},
@@ -199,14 +200,21 @@ def test_variables_and_units_come_from_the_machine_type(dep):
     for twin, real in twins(dep).items():
         assert idx[twin]["variables"] == idx[real]["variables"]
     kinds = {n: s["kind"] for n, s in idx["chiller_1"]["var_specs"].items()}
-    assert kinds == {"T_drive": "measured", "P_peltier": "measured", "duty": "measured", "Q_drive": "estimated",
+    assert kinds == {"T_drive": "measured", "P_peltier": "estimated", "duty": "measured", "Q_drive": "estimated",
                      "COP_used": "estimated", "Q_cold": "estimated"}
     assert idx["heater_1"]["var_specs"]["duty"]["range"] == [0, 1]
+    assert idx["heater_1"]["var_specs"]["P_heater"]["kind"] == "measured"               # INA226
+    assert idx["pump_1"]["var_specs"]["vib_rms"]["optional"] and idx["teg_1"]["var_specs"]["V_teg"]["optional"]
+    # T_drive is the pipe inlet probe: signed once, by meter_in_2 (same board)
+    assert idx["chiller_1"]["shared"] == {"T_drive": "meter_in_2.T_supply"}
+    assert idx["twin_chiller_1"]["shared"] == {"T_drive": "meter_in_3.T_supply"}
 
 
 def test_parameters_carry_unit_and_provenance(dep):
     tank = machine(dep, "tank_hot_1")["params"]
-    assert tank["volume_m3"] == {"value": 0.002, "unit": "m3", "source": "datasheet"}
+    assert tank["volume_m3"] == {"value": 0.002, "unit": "m3", "source": "datasheet", "to_measure": True}
+    cold = machine(dep, "tank_cold_1")["params"]["volume_m3"]
+    assert (cold["value"], cold["source"], cold["to_measure"]) == (0.001, "design", True)
     assert tank["UA_loss"] == {"value": 0.5, "unit": "W/K", "estimated_by": "rls"}
     ch = machine(dep, "chiller_1")["params"]
     assert ch["COP_nominal"] == {"value": 0.7, "unit": "ratio", "estimated_by": "rls"}
@@ -397,3 +405,33 @@ def test_check_values_refuses_a_shared_variable(dep):
     assert check_values(pump, {"flow_rate": 1.2}) == \
         "flow_rate is read from the shared sensor meter_out_1.flow: send it once, there"
     assert check_values(pump, {"flow_rate": None, "P_pump": None, "duty": 0.6}) is None
+
+
+# ----------------------------------------------------------------------------- v4: temperature limits, P_peltier
+def test_mpc_bound_below_clamp_below_ksd301(dep):
+    """control.T_max_mpc (55) < heater T_clamp (STM32, 59) < heater T_max (KSD301, 60)."""
+    assert dep["control"]["T_max_mpc"] == 55
+    assert (machine(dep, "heater_1")["params"]["T_clamp"]["value"], machine(dep, "heater_1")["params"]["T_max"]["value"]) \
+        == (59, 60)
+    dep["control"]["T_max_mpc"] = 59
+    machine(dep, "twin_heater_1")["params"]["T_clamp"]["value"] = 60
+    errs = validate_site(dep)
+    assert "control: T_max_mpc (59 degC) must be below heater_1.T_clamp (59 degC): the MPC bound sits under the " \
+           "STM32 clamp, itself under the KSD301 cutoff" in errs
+    assert "twin_heater_1: T_clamp (60) must be < T_max (60)" in errs
+    del dep["control"]["T_max_mpc"]
+    assert any(e.startswith("schema: control") and "T_max_mpc" in e for e in validate_site(dep))
+
+
+def test_p_peltier_switches_to_measured_per_instance(dep):
+    machine(dep, "chiller_1")["variable_overrides"] = {"P_peltier": {"kind": "measured"}}
+    assert validate_site(dep) == []
+    assert machine_index(dep)["chiller_1"]["var_specs"]["P_peltier"]["kind"] == "measured"
+    assert machine_index(dep)["twin_chiller_1"]["var_specs"]["P_peltier"]["kind"] == "estimated"
+
+
+def test_new_units_and_to_measure_are_schema_checked(dep):
+    machine(dep, "tank_hot_1")["params"]["volume_m3"]["to_measure"] = "yes"
+    dep["machine_types"]["teg"]["variables"][0]["unit"] = "mV"
+    errs = validate_site(dep)
+    assert any("volume_m3/to_measure" in e for e in errs) and any("teg/variables/0/unit" in e for e in errs)

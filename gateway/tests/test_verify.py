@@ -28,7 +28,7 @@ def anchored_db(settings, devices):
         for i in range(0, 60, 5):
             t = start + i
             for kid, m, v in (("esp32-01", "heater_1", {"P_heater": 300.0 + i / 10, "duty": 0.9}),
-                              ("esp32-02", "chiller_1", {"T_drive": 50.0, "P_peltier": 60.0}),
+                              ("esp32-02", "chiller_1", {"P_peltier": 60.0, "duty": 1.0}),
                               ("esp32-03", "twin_heater_1", {"P_heater": 300.0, "duty": 0.9})):
                 gw.on_message(tsubj(m), devices.env(kid, m, t, v), now=t)
         gw.tick(start + 66)
