@@ -47,9 +47,9 @@ esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h)
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = 0;
         if (!strncmp(line, "kid=", 4)) {
-            snprintf(g_kid, sizeof(g_kid), "%s", line + 4);
+            snprintf(g_kid, sizeof(g_kid), "%.*s", (int)sizeof(g_kid) - 1, line + 4);
         } else if (!strncmp(line, "source=", 7)) {
-            snprintf(g_source, sizeof(g_source), "%s", line + 7);
+            snprintf(g_source, sizeof(g_source), "%.*s", (int)sizeof(g_source) - 1, line + 7);
         } else if (!strncmp(line, "seed=", 5) && strlen(line + 5) == 64) {
             for (int i = 0; i < 32; i++)
                 g_seed[i] = (unsigned char)(hexval(line[5 + 2 * i]) << 4 | hexval(line[6 + 2 * i]));
