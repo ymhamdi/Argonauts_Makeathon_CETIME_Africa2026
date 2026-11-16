@@ -62,7 +62,7 @@
       "envelope": "{\"v\":1,\"kid\":\"esp32-02\",\"body\":\"{\\\"device\\\":\\\"esp32-02\\\",\\\"machine\\\":\\\"chiller_1\\\",\\\"seq\\\":7,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{\\\"mode\\\":\\\"remote\\\"}}\",\"sig\":\"wtXUJcOtNJLHpULFRcbB7t4/nC+A3g5oOI0CaCbDlI2emDuBGBUl06A0MvmSpLCVRWinMmiBoibeVHzX0sL/BQ==\"}"
     },
     {
-      "name": "chiller_negative_and_null",
+      "name": "chiller_null",
       "seed_hex": "b63f6d637262a7172cb77d1f9bd8013391fc23ee9ac3f7300b19771babf98067",
       "pubkey_b64": "FaXpiBDqN5vQyipzqrkBWhvUV07q77NGOge8Y4SCzLY=",
       "kid": "esp32-02",
@@ -70,14 +70,44 @@
       "seq": 8,
       "ts": 1763028000123,
       "source": "measured",
-      "values_json": "{\"T_drive\":-1.5,\"P_peltier\":null,\"duty\":0.0,\"Q_cold\":null}",
+      "values_json": "{\"P_peltier\":null,\"duty\":0.0,\"Q_cold\":null}",
       "python_make_body": true,
-      "body": "{\"device\":\"esp32-02\",\"machine\":\"chiller_1\",\"seq\":8,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"T_drive\":-1.5,\"P_peltier\":null,\"duty\":0.0,\"Q_cold\":null}}",
-      "sig_b64": "q4r+aT/e2LqWF10jbDj5RyE0C8aq+KTAo2umJP67zAfNlfl7p2MmAnj1rzXsgLtvKZWl8mKQuPWBTcmBWAbVBw==",
-      "envelope": "{\"v\":1,\"kid\":\"esp32-02\",\"body\":\"{\\\"device\\\":\\\"esp32-02\\\",\\\"machine\\\":\\\"chiller_1\\\",\\\"seq\\\":8,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{\\\"T_drive\\\":-1.5,\\\"P_peltier\\\":null,\\\"duty\\\":0.0,\\\"Q_cold\\\":null}}\",\"sig\":\"q4r+aT/e2LqWF10jbDj5RyE0C8aq+KTAo2umJP67zAfNlfl7p2MmAnj1rzXsgLtvKZWl8mKQuPWBTcmBWAbVBw==\"}"
+      "body": "{\"device\":\"esp32-02\",\"machine\":\"chiller_1\",\"seq\":8,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"P_peltier\":null,\"duty\":0.0,\"Q_cold\":null}}",
+      "sig_b64": "X69l+mAmYBKUEJXoz87s/mYudEm+kFoEkTTJfhWGv1z3PBBoPRq0oSWz6U4DHvir0MGivaPI4hnBSrCL08qkBA==",
+      "envelope": "{\"v\":1,\"kid\":\"esp32-02\",\"body\":\"{\\\"device\\\":\\\"esp32-02\\\",\\\"machine\\\":\\\"chiller_1\\\",\\\"seq\\\":8,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{\\\"P_peltier\\\":null,\\\"duty\\\":0.0,\\\"Q_cold\\\":null}}\",\"sig\":\"X69l+mAmYBKUEJXoz87s/mYudEm+kFoEkTTJfhWGv1z3PBBoPRq0oSWz6U4DHvir0MGivaPI4hnBSrCL08qkBA==\"}"
     },
     {
-      "name": "hot_tank_three_layers",
+      "name": "teg_negative_optional",
+      "seed_hex": "257957f8ffe0fdcb101c240b018feab9bd289ce363ca6ed0b71c26729a1f3917",
+      "pubkey_b64": "jM5vPgesGaw1C08lwkzo8QbG0YPmpjxmPT37ANAJFnU=",
+      "kid": "esp32-01",
+      "machine": "teg_1",
+      "seq": 12,
+      "ts": 1763028000123,
+      "source": "measured",
+      "values_json": "{\"V_teg\":-0.125}",
+      "python_make_body": true,
+      "body": "{\"device\":\"esp32-01\",\"machine\":\"teg_1\",\"seq\":12,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"V_teg\":-0.125}}",
+      "sig_b64": "pXBzvKiWrZMcuxjbjExLcBTsxdVV/g06osG6BzYN7jkktvjHl+y/hf7nMdgaqvqZmhmcLi6RuSsvssjfNc7PAw==",
+      "envelope": "{\"v\":1,\"kid\":\"esp32-01\",\"body\":\"{\\\"device\\\":\\\"esp32-01\\\",\\\"machine\\\":\\\"teg_1\\\",\\\"seq\\\":12,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{\\\"V_teg\\\":-0.125}}\",\"sig\":\"pXBzvKiWrZMcuxjbjExLcBTsxdVV/g06osG6BzYN7jkktvjHl+y/hf7nMdgaqvqZmhmcLi6RuSsvssjfNc7PAw==\"}"
+    },
+    {
+      "name": "pump_vibration_optional",
+      "seed_hex": "257957f8ffe0fdcb101c240b018feab9bd289ce363ca6ed0b71c26729a1f3917",
+      "pubkey_b64": "jM5vPgesGaw1C08lwkzo8QbG0YPmpjxmPT37ANAJFnU=",
+      "kid": "esp32-01",
+      "machine": "pump_1",
+      "seq": 13,
+      "ts": 1763028000123,
+      "source": "measured",
+      "values_json": "{\"P_pump\":3.6,\"duty\":0.6,\"vib_rms\":1.35}",
+      "python_make_body": true,
+      "body": "{\"device\":\"esp32-01\",\"machine\":\"pump_1\",\"seq\":13,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"P_pump\":3.6,\"duty\":0.6,\"vib_rms\":1.35}}",
+      "sig_b64": "0kJBwoVyFPg1UknQuEkSgC707h+Nfq4GauGxkQdUHMbhlHA5Ud1I277D8aMnZAUGDXB6A42UfZfPrc6t/ql/Aw==",
+      "envelope": "{\"v\":1,\"kid\":\"esp32-01\",\"body\":\"{\\\"device\\\":\\\"esp32-01\\\",\\\"machine\\\":\\\"pump_1\\\",\\\"seq\\\":13,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{\\\"P_pump\\\":3.6,\\\"duty\\\":0.6,\\\"vib_rms\\\":1.35}}\",\"sig\":\"0kJBwoVyFPg1UknQuEkSgC707h+Nfq4GauGxkQdUHMbhlHA5Ud1I277D8aMnZAUGDXB6A42UfZfPrc6t/ql/Aw==\"}"
+    },
+    {
+      "name": "hot_tank_four_layers",
       "seed_hex": "257957f8ffe0fdcb101c240b018feab9bd289ce363ca6ed0b71c26729a1f3917",
       "pubkey_b64": "jM5vPgesGaw1C08lwkzo8QbG0YPmpjxmPT37ANAJFnU=",
       "kid": "esp32-01",
@@ -85,11 +115,11 @@
       "seq": 10,
       "ts": 1763028000123,
       "source": "measured",
-      "values_json": "{\"T_top\":54.1,\"T_mid\":51.0,\"T_bot\":47.9}",
+      "values_json": "{\"T_top\":54.1,\"T_upper\":52.0,\"T_lower\":50.1,\"T_bot\":47.9}",
       "python_make_body": true,
-      "body": "{\"device\":\"esp32-01\",\"machine\":\"tank_hot_1\",\"seq\":10,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"T_top\":54.1,\"T_mid\":51.0,\"T_bot\":47.9}}",
-      "sig_b64": "EJ5IoOVICTcrydHy3AwgcZVr7YwxNwXzZs8E6opt6P7613/d/eCaW1P3U1icnJV9hmqjbrc5p/KInnYBPQGHDw==",
-      "envelope": "{\"v\":1,\"kid\":\"esp32-01\",\"body\":\"{\\\"device\\\":\\\"esp32-01\\\",\\\"machine\\\":\\\"tank_hot_1\\\",\\\"seq\\\":10,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{\\\"T_top\\\":54.1,\\\"T_mid\\\":51.0,\\\"T_bot\\\":47.9}}\",\"sig\":\"EJ5IoOVICTcrydHy3AwgcZVr7YwxNwXzZs8E6opt6P7613/d/eCaW1P3U1icnJV9hmqjbrc5p/KInnYBPQGHDw==\"}"
+      "body": "{\"device\":\"esp32-01\",\"machine\":\"tank_hot_1\",\"seq\":10,\"ts\":1763028000123,\"source\":\"measured\",\"values\":{\"T_top\":54.1,\"T_upper\":52.0,\"T_lower\":50.1,\"T_bot\":47.9}}",
+      "sig_b64": "X89MNSng7uH0ALso4vNqycUIy7pSsB+xwFhySfsnebmXydMtppf5x8eLAK25YcO2nlL6iCbSzuygFLdTkoYPAg==",
+      "envelope": "{\"v\":1,\"kid\":\"esp32-01\",\"body\":\"{\\\"device\\\":\\\"esp32-01\\\",\\\"machine\\\":\\\"tank_hot_1\\\",\\\"seq\\\":10,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"measured\\\",\\\"values\\\":{\\\"T_top\\\":54.1,\\\"T_upper\\\":52.0,\\\"T_lower\\\":50.1,\\\"T_bot\\\":47.9}}\",\"sig\":\"X89MNSng7uH0ALso4vNqycUIy7pSsB+xwFhySfsnebmXydMtppf5x8eLAK25YcO2nlL6iCbSzuygFLdTkoYPAg==\"}"
     },
     {
       "name": "ambient",
@@ -115,11 +145,11 @@
       "seq": 3,
       "ts": 1763028000123,
       "source": "simulated",
-      "values_json": "{\"T_top\":55.1,\"T_mid\":52.3,\"T_bot\":48.0}",
+      "values_json": "{\"T_top\":55.1,\"T_upper\":53.0,\"T_lower\":50.6,\"T_bot\":48.0}",
       "python_make_body": true,
-      "body": "{\"device\":\"esp32-03\",\"machine\":\"twin_tank_hot_1\",\"seq\":3,\"ts\":1763028000123,\"source\":\"simulated\",\"values\":{\"T_top\":55.1,\"T_mid\":52.3,\"T_bot\":48.0}}",
-      "sig_b64": "MOWqaVTlJ6pEBV4iqTznKvTZZ76NMGQRQ1VuVskhQhAiBZwbGizur/dH1axpzLOpbWkRs1KX5yLGrYS18zuEBA==",
-      "envelope": "{\"v\":1,\"kid\":\"esp32-03\",\"body\":\"{\\\"device\\\":\\\"esp32-03\\\",\\\"machine\\\":\\\"twin_tank_hot_1\\\",\\\"seq\\\":3,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"simulated\\\",\\\"values\\\":{\\\"T_top\\\":55.1,\\\"T_mid\\\":52.3,\\\"T_bot\\\":48.0}}\",\"sig\":\"MOWqaVTlJ6pEBV4iqTznKvTZZ76NMGQRQ1VuVskhQhAiBZwbGizur/dH1axpzLOpbWkRs1KX5yLGrYS18zuEBA==\"}"
+      "body": "{\"device\":\"esp32-03\",\"machine\":\"twin_tank_hot_1\",\"seq\":3,\"ts\":1763028000123,\"source\":\"simulated\",\"values\":{\"T_top\":55.1,\"T_upper\":53.0,\"T_lower\":50.6,\"T_bot\":48.0}}",
+      "sig_b64": "7EjKD0CJVxYivC4T+szOJiZDFjv++Lw4agqUEr8NZiXZpfvw03bhf51URMEfqze/5tmUDXDQ/2BgFD/BlkhbAA==",
+      "envelope": "{\"v\":1,\"kid\":\"esp32-03\",\"body\":\"{\\\"device\\\":\\\"esp32-03\\\",\\\"machine\\\":\\\"twin_tank_hot_1\\\",\\\"seq\\\":3,\\\"ts\\\":1763028000123,\\\"source\\\":\\\"simulated\\\",\\\"values\\\":{\\\"T_top\\\":55.1,\\\"T_upper\\\":53.0,\\\"T_lower\\\":50.6,\\\"T_bot\\\":48.0}}\",\"sig\":\"7EjKD0CJVxYivC4T+szOJiZDFjv++Lw4agqUEr8NZiXZpfvw03bhf51URMEfqze/5tmUDXDQ/2BgFD/BlkhbAA==\"}"
     },
     {
       "name": "c_float_formatting",

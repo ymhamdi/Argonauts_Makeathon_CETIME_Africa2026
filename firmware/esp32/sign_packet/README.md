@@ -88,8 +88,9 @@ no `Q_cold`):
 float q_drive = flow / 60.0f * RHO * C_P * (t_sup - t_ret);   // W  (RHO 1.0 kg/L, C_P 4186)
 float q_cold  = COP_NOMINAL * q_drive;                         // W  (COP_NOMINAL from site.json, 0.7)
 snprintf(values, sizeof values,
-         "{\"T_drive\":%.2f,\"P_peltier\":%.1f,\"duty\":%.4f,\"Q_drive\":%.1f,\"COP_used\":%.3f,\"Q_cold\":%.1f}",
-         t_drive, p_peltier, duty, q_drive, COP_NOMINAL, q_cold);   // print null, not nan, if an input is missing
+         "{\"P_peltier\":%.1f,\"duty\":%.4f,\"Q_drive\":%.1f,\"COP_used\":%.3f,\"Q_cold\":%.1f}",
+         p_peltier, duty, q_drive, COP_NOMINAL, q_cold);   // print null, not nan, if an input is missing
+// no T_drive: it is the pipe inlet probe, signed once as meter_in_2.T_supply (contract v4 shared_sensor)
 ```
 
 `COP_used` is signed with every window, so a later COP refinement (RLS) changes new
