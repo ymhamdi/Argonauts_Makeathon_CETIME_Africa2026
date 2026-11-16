@@ -1,0 +1,10 @@
+# Device private keys (Ed25519) - NEVER commit
+keys/
+*.key
+*.nvs.csv
+# Tamper-demo working copies
+*.db
+*.db-*
+__pycache__/
+*.egg-info/
+.pytest_cache/

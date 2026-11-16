@@ -1,0 +1,939 @@
+{
+  "version": 3,
+  "deployment": "argonauts-makeathon",
+  "description": "INVALID on purpose: pipe_13 (virtual, heat) ends at site3.in_cold, which is declared as a cold port. The type-check must refuse the carrier mismatch.",
+  "carriers": [
+    "heat",
+    "cold",
+    "elec"
+  ],
+  "machine_types": {
+    "heater": {
+      "description": "Electric heater (stands in for the CHP heat output). Pure input -> output: no internal state.",
+      "inputs": [
+        {
+          "carrier": "elec"
+        }
+      ],
+      "outputs": [
+        {
+          "carrier": "heat",
+          "T_out": "T_out_nominal"
+        }
+      ],
+      "params": {
+        "P_nominal": {
+          "unit": "W",
+          "required": true,
+          "exclusive_min": 0,
+          "description": "rated electric power"
+        },
+        "T_out_nominal": {
+          "unit": "degC",
+          "required": true,
+          "description": "design outlet temperature"
+        },
+        "T_max": {
+          "unit": "degC",
+          "required": true,
+          "description": "thermal cutoff temperature"
+        },
+        "duty_boot_safe": {
+          "unit": "ratio",
+          "required": true,
+          "min": 0,
+          "max": 1,
+          "description": "STM32 duty in mode boot_safe (after power-on, before the first setpoint): 0, no heat until the controller is seen"
+        }
+      },
+      "rules": [
+        [
+          "T_out_nominal",
+          "<=",
+          "T_max"
+        ]
+      ],
+      "variables": [
+        {
+          "name": "P_heater",
+          "unit": "W",
+          "kind": "measured",
+          "agg": "mean",
+          "description": "electric power drawn"
+        },
+        {
+          "name": "duty",
+          "unit": "ratio",
+          "kind": "measured",
+          "agg": "last",
+          "range": [
+            0,
+            1
+          ],
+          "description": "PWM duty commanded by the STM32 (forced to 0 while cutoff_tripped)"
+        },
+        {
+          "name": "cutoff_tripped",
+          "unit": "bool",
+          "kind": "status",
+          "agg": "any",
+          "description": "KSD301 60 degC thermostat open (heater power cut by the thermostat itself). GPIO on the line after the thermostat, debounced: logging/alerts only, never the interlock"
+        }
+      ]
+    },
+    "tank": {
+      "description": "Water storage tank. Variant decides what it stores and how many layers are sensed.",
+      "params": {
+        "volume_m3": {
+          "unit": "m3",
+          "required": true,
+          "exclusive_min": 0,
+          "description": "water volume"
+        },
+        "UA_loss": {
+          "unit": "W/K",
+          "required": true,
+          "exclusive_min": 0,
+          "description": "heat-loss coefficient to ambient (RLS-refined)"
+        }
+      },
+      "variants": {
+        "hot_stratified": {
+          "description": "Hot tank: stratifies, 3 layers sensed (top = usable heat, bottom = cold inflow).",
+          "inputs": [
+            {
+              "carrier": "heat",
+              "T_in_min": "T_in_min"
+            }
+          ],
+          "outputs": [
+            {
+              "carrier": "heat",
+              "T_out": "T_out_nominal"
+            }
+          ],
+          "params": {
+            "T_in_min": {
+              "unit": "degC",
+              "required": true,
+              "description": "minimum useful inlet temperature"
+            },
+            "T_out_nominal": {
+              "unit": "degC",
+              "required": true,
+              "description": "design supply temperature (top layer)"
+            },
+            "T_max": {
+              "unit": "degC",
+              "required": true,
+              "description": "maximum water temperature"
+            }
+          },
+          "rules": [
+            [
+              "T_in_min",
+              "<",
+              "T_max"
+            ],
+            [
+              "T_out_nominal",
+              "<=",
+              "T_max"
+            ]
+          ],
+          "variables": [
+            {
+              "name": "T_top",
+              "unit": "degC",
+              "kind": "measured",
+              "agg": "mean",
+              "description": "top layer (usable heat)"
+            },
+            {
+              "name": "T_mid",
+              "unit": "degC",
+              "kind": "measured",
+              "agg": "mean",
+              "description": "middle layer (gradient shape)"
+            },
+            {
+              "name": "T_bot",
+              "unit": "degC",
+              "kind": "measured",
+              "agg": "mean",
+              "description": "bottom layer (cold inflow)"
+            }
+          ]
+        },
+        "cold_mixed": {
+          "description": "Cold tank: small and stirred by the Peltier loop, no gradient: one temperature.",
+          "inputs": [
+            {
+              "carrier": "cold",
+              "T_in_max": "T_in_max"
+            }
+          ],
+          "outputs": [],
+          "params": {
+            "T_in_max": {
+              "unit": "degC",
+              "required": true,
+              "description": "warmest accepted cold inflow"
+            },
+            "T_min": {
+              "unit": "degC",
+              "required": true,
+              "description": "minimum water temperature (no freezing)"
+            }
+          },
+          "rules": [
+            [
+              "T_min",
+              "<",
+              "T_in_max"
+            ]
+          ],
+          "variables": [
+            {
+              "name": "T_cold",
+              "unit": "degC",
+              "kind": "measured",
+              "agg": "mean",
+              "description": "tank water temperature (well mixed)"
+            }
+          ]
+        }
+      }
+    },
+    "pump": {
+      "description": "Circulation pump.",
+      "inputs": [
+        {
+          "carrier": "elec"
+        }
+      ],
+      "outputs": [],
+      "params": {
+        "flow_max": {
+          "unit": "L/min",
+          "required": true,
+          "exclusive_min": 0,
+          "description": "rated flow"
+        },
+        "P_nominal": {
+          "unit": "W",
+          "required": true,
+          "exclusive_min": 0,
+          "description": "rated electric power"
+        },
+        "duty_boot_safe": {
+          "unit": "ratio",
+          "required": true,
+          "min": 0,
+          "max": 1,
+          "description": "STM32 duty in mode boot_safe (after power-on, before the first setpoint): 0.3, keeps water moving past the sensors"
+        }
+      },
+      "variables": [
+        {
+          "name": "flow_rate",
+          "unit": "L/min",
+          "kind": "measured",
+          "agg": "mean",
+          "description": "flow it moves (function)"
+        },
+        {
+          "name": "P_pump",
+          "unit": "W",
+          "kind": "estimated",
+          "agg": "mean",
+          "optional": true,
+          "formula": "P_nominal * duty",
+          "description": "electric power (health: more W for the same flow = wear/blockage). No power sensor on the pumps yet: estimated or null; later an INA219/INA226 on the driver line"
+        },
+        {
+          "name": "duty",
+          "unit": "ratio",
+          "kind": "measured",
+          "agg": "last",
+          "range": [
+            0,
+            1
+          ],
+          "description": "PWM duty commanded by the STM32"
+        }
+      ]
+    },
+    "chiller": {
+      "description": "Heat-driven chiller. On the rig a Peltier module stands in for the absorption chiller.",
+      "emulates": "absorption_chiller",
+      "inputs": [
+        {
+          "carrier": "heat",
+          "T_in_min": "T_drive_min"
+        },
+        {
+          "carrier": "elec"
+        }
+      ],
+      "outputs": [
+        {
+          "carrier": "cold",
+          "T_out": "T_cold_nominal"
+        }
+      ],
+      "params": {
+        "COP_nominal": {
+          "unit": "ratio",
+          "required": true,
+          "exclusive_min": 0,
+          "description": "Q_cold / Q_drive (cold produced per heat received; RLS-refined, drift = degradation)"
+        },
+        "T_drive_min": {
+          "unit": "degC",
+          "required": true,
+          "description": "below this drive temperature the chiller cannot run"
+        },
+        "T_cold_nominal": {
+          "unit": "degC",
+          "required": true,
+          "description": "design cold outlet temperature"
+        },
+        "P_nominal": {
+          "unit": "W",
+          "required": true,
+          "exclusive_min": 0,
+          "description": "rated Peltier electric power"
+        },
+        "T_max": {
+          "unit": "degC",
+          "required": true,
+          "description": "maximum hot-side temperature"
+        },
+        "duty_boot_safe": {
+          "unit": "ratio",
+          "required": true,
+          "min": 0,
+          "max": 1,
+          "description": "STM32 duty in mode boot_safe (after power-on, before the first setpoint): 0, Peltier off"
+        }
+      },
+      "rules": [
+        [
+          "T_cold_nominal",
+          "<",
+          "T_drive_min"
+        ],
+        [
+          "T_drive_min",
+          "<=",
+          "T_max"
+        ]
+      ],
+      "variables": [
+        {
+          "name": "T_drive",
+          "unit": "degC",
+          "kind": "measured",
+          "agg": "mean",
+          "description": "drive (hot-side) temperature: input side of Q_cold = COP * Q_drive"
+        },
+        {
+          "name": "P_peltier",
+          "unit": "W",
+          "kind": "measured",
+          "agg": "mean",
+          "description": "Peltier electric power: the real module's own consumption. It does NOT produce Q_cold (the Peltier's real cooling is a few W); never compare the two"
+        },
+        {
+          "name": "duty",
+          "unit": "ratio",
+          "kind": "measured",
+          "agg": "last",
+          "range": [
+            0,
+            1
+          ],
+          "description": "PWM duty commanded by the STM32"
+        },
+        {
+          "name": "Q_drive",
+          "unit": "W",
+          "kind": "estimated",
+          "agg": "formula",
+          "formula": "meter.flow / 60 * meter.rho * meter.c_p * (meter.T_supply - meter.T_return)",
+          "description": "heat received from the pipe, m_dot * c_p * (T_supply - T_return) of the pipe meter on the chiller's port (meter_in_2), from the same window values that meter signs"
+        },
+        {
+          "name": "COP_used",
+          "unit": "ratio",
+          "kind": "estimated",
+          "agg": "formula",
+          "formula": "COP_nominal",
+          "description": "the COP the ESP32 used for Q_cold in this window (signed with it: a later RLS refinement changes new packets only, never past ones)"
+        },
+        {
+          "name": "Q_cold",
+          "unit": "W",
+          "kind": "estimated",
+          "agg": "formula",
+          "formula": "COP_used * Q_drive",
+          "description": "emulated absorption chiller output (software COP law Q_cold = COP_used * Q_drive), computed by the ESP32 every 5 s window, not sensed and not the Peltier's real cooling"
+        }
+      ]
+    },
+    "pipe_meter": {
+      "description": "Heat meter at one end of an inter-site pipe: Q = flow/60 * rho * c_p * (T_supply - T_return).",
+      "inputs": [],
+      "outputs": [],
+      "params": {
+        "c_p": {
+          "unit": "J/(kg*K)",
+          "required": true,
+          "exclusive_min": 0,
+          "description": "specific heat of the fluid"
+        },
+        "rho": {
+          "unit": "kg/L",
+          "required": true,
+          "exclusive_min": 0,
+          "description": "fluid density"
+        }
+      },
+      "variables": [
+        {
+          "name": "flow",
+          "unit": "L/min",
+          "kind": "measured",
+          "agg": "mean",
+          "description": "flow through the pipe"
+        },
+        {
+          "name": "T_supply",
+          "unit": "degC",
+          "kind": "measured",
+          "agg": "mean",
+          "description": "hot leg temperature"
+        },
+        {
+          "name": "T_return",
+          "unit": "degC",
+          "kind": "measured",
+          "agg": "mean",
+          "description": "return leg temperature"
+        }
+      ]
+    },
+    "ambient": {
+      "description": "Ambient sensor of a site (one per site): input of every heat-loss model.",
+      "inputs": [],
+      "outputs": [],
+      "params": {},
+      "variables": [
+        {
+          "name": "T_amb",
+          "unit": "degC",
+          "kind": "measured",
+          "agg": "mean",
+          "description": "room temperature at the node"
+        }
+      ]
+    }
+  },
+  "control": {
+    "description": "Setpoints: the planner (MPC or fixed schedule) publishes setpoint_request at any rate; the setpoint keeper validates it and republishes the current setpoint of every actuator every 10 s (keep-alive), for at most setpoint_request_stale_s after the last request, so a dead planner leads to local_fallback on purpose. An STM32 without a valid setpoint for 60 s falls back to its local fixed schedule (mode local_fallback); before the first one it runs boot_safe (duty_boot_safe of each machine). docs/uart.md section 5, docs/dashboard-api.md section 10.",
+    "decision_period_s": 300,
+    "setpoint_keepalive_s": 10,
+    "setpoint_timeout_s": 60,
+    "setpoint_request_stale_s": 900
+  },
+  "sites": [
+    {
+      "id": "site1",
+      "name": "Node 1 - heat source",
+      "source": "measured",
+      "hardware": "STM32 + ESP32",
+      "machines": [
+        {
+          "id": "heater_1",
+          "type": "heater",
+          "device": "esp32-01",
+          "params": {
+            "P_nominal": {
+              "value": 300,
+              "unit": "W",
+              "source": "datasheet"
+            },
+            "T_out_nominal": {
+              "value": 55,
+              "unit": "degC",
+              "source": "design"
+            },
+            "T_max": {
+              "value": 60,
+              "unit": "degC",
+              "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0,
+              "unit": "ratio",
+              "source": "design"
+            }
+          }
+        },
+        {
+          "id": "tank_hot_1",
+          "type": "tank",
+          "variant": "hot_stratified",
+          "device": "esp32-01",
+          "params": {
+            "volume_m3": {
+              "value": 0.002,
+              "unit": "m3",
+              "source": "datasheet"
+            },
+            "UA_loss": {
+              "value": 0.5,
+              "unit": "W/K",
+              "estimated_by": "rls"
+            },
+            "T_in_min": {
+              "value": 40,
+              "unit": "degC",
+              "source": "design"
+            },
+            "T_out_nominal": {
+              "value": 55,
+              "unit": "degC",
+              "source": "design"
+            },
+            "T_max": {
+              "value": 60,
+              "unit": "degC",
+              "source": "datasheet"
+            }
+          }
+        },
+        {
+          "id": "pump_1",
+          "type": "pump",
+          "device": "esp32-01",
+          "shared_sensor": {
+            "flow_rate": "meter_out_1.flow"
+          },
+          "params": {
+            "flow_max": {
+              "value": 2.0,
+              "unit": "L/min",
+              "source": "datasheet"
+            },
+            "P_nominal": {
+              "value": 6,
+              "unit": "W",
+              "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0.3,
+              "unit": "ratio",
+              "source": "design"
+            }
+          }
+        },
+        {
+          "id": "meter_out_1",
+          "type": "pipe_meter",
+          "device": "esp32-01",
+          "params": {
+            "c_p": {
+              "value": 4186,
+              "unit": "J/(kg*K)",
+              "source": "constant"
+            },
+            "rho": {
+              "value": 1.0,
+              "unit": "kg/L",
+              "source": "constant"
+            }
+          }
+        },
+        {
+          "id": "ambient_1",
+          "type": "ambient",
+          "device": "esp32-01",
+          "params": {}
+        }
+      ],
+      "links": [
+        {
+          "from": "heater_1",
+          "to": "tank_hot_1",
+          "carrier": "heat"
+        }
+      ],
+      "ports": [
+        {
+          "id": "out",
+          "direction": "out",
+          "carrier": "heat",
+          "machine": "tank_hot_1",
+          "meter": "meter_out_1"
+        }
+      ]
+    },
+    {
+      "id": "site2",
+      "name": "Node 2 - cold production",
+      "source": "measured",
+      "hardware": "STM32 + ESP32",
+      "machines": [
+        {
+          "id": "chiller_1",
+          "type": "chiller",
+          "device": "esp32-02",
+          "params": {
+            "COP_nominal": {
+              "value": 0.7,
+              "unit": "ratio",
+              "estimated_by": "rls"
+            },
+            "T_drive_min": {
+              "value": 45,
+              "unit": "degC",
+              "source": "datasheet"
+            },
+            "T_cold_nominal": {
+              "value": 12,
+              "unit": "degC",
+              "source": "design"
+            },
+            "P_nominal": {
+              "value": 60,
+              "unit": "W",
+              "source": "datasheet"
+            },
+            "T_max": {
+              "value": 60,
+              "unit": "degC",
+              "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0,
+              "unit": "ratio",
+              "source": "design"
+            }
+          }
+        },
+        {
+          "id": "tank_cold_1",
+          "type": "tank",
+          "variant": "cold_mixed",
+          "device": "esp32-02",
+          "params": {
+            "volume_m3": {
+              "value": 0.001,
+              "unit": "m3",
+              "source": "datasheet"
+            },
+            "UA_loss": {
+              "value": 0.3,
+              "unit": "W/K",
+              "estimated_by": "rls"
+            },
+            "T_in_max": {
+              "value": 18,
+              "unit": "degC",
+              "source": "design"
+            },
+            "T_min": {
+              "value": 5,
+              "unit": "degC",
+              "source": "datasheet"
+            }
+          }
+        },
+        {
+          "id": "pump_2",
+          "type": "pump",
+          "device": "esp32-02",
+          "variable_overrides": {
+            "flow_rate": {
+              "kind": "estimated",
+              "optional": true,
+              "formula": "flow_max * duty",
+              "note": "no flowmeter on pump_2 for now: null until one is fitted"
+            }
+          },
+          "params": {
+            "flow_max": {
+              "value": 2.0,
+              "unit": "L/min",
+              "source": "datasheet"
+            },
+            "P_nominal": {
+              "value": 6,
+              "unit": "W",
+              "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0.3,
+              "unit": "ratio",
+              "source": "design"
+            }
+          }
+        },
+        {
+          "id": "meter_in_2",
+          "type": "pipe_meter",
+          "device": "esp32-02",
+          "params": {
+            "c_p": {
+              "value": 4186,
+              "unit": "J/(kg*K)",
+              "source": "constant"
+            },
+            "rho": {
+              "value": 1.0,
+              "unit": "kg/L",
+              "source": "constant"
+            }
+          }
+        },
+        {
+          "id": "ambient_2",
+          "type": "ambient",
+          "device": "esp32-02",
+          "params": {}
+        }
+      ],
+      "links": [
+        {
+          "from": "chiller_1",
+          "to": "tank_cold_1",
+          "carrier": "cold"
+        }
+      ],
+      "ports": [
+        {
+          "id": "in",
+          "direction": "in",
+          "carrier": "heat",
+          "machine": "chiller_1",
+          "meter": "meter_in_2"
+        }
+      ]
+    },
+    {
+      "id": "site3",
+      "name": "Node 3 - digital twin",
+      "source": "simulated",
+      "hardware": "ESP32-S3 + screen, wireless only, no physical pipe",
+      "divergence_thresholds": {
+        "degC": 2.0,
+        "W": 25.0,
+        "L/min": 0.3,
+        "ratio": 0.1
+      },
+      "machines": [
+        {
+          "id": "twin_heater_1",
+          "type": "heater",
+          "twin_of": "heater_1",
+          "device": "esp32-03",
+          "params": {
+            "P_nominal": {
+              "value": 300,
+              "unit": "W",
+              "source": "datasheet"
+            },
+            "T_out_nominal": {
+              "value": 55,
+              "unit": "degC",
+              "source": "design"
+            },
+            "T_max": {
+              "value": 60,
+              "unit": "degC",
+              "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0,
+              "unit": "ratio",
+              "source": "design"
+            }
+          }
+        },
+        {
+          "id": "twin_tank_hot_1",
+          "type": "tank",
+          "variant": "hot_stratified",
+          "twin_of": "tank_hot_1",
+          "device": "esp32-03",
+          "params": {
+            "volume_m3": {
+              "value": 0.002,
+              "unit": "m3",
+              "source": "datasheet"
+            },
+            "UA_loss": {
+              "value": 0.5,
+              "unit": "W/K",
+              "estimated_by": "rls"
+            },
+            "T_in_min": {
+              "value": 40,
+              "unit": "degC",
+              "source": "design"
+            },
+            "T_out_nominal": {
+              "value": 55,
+              "unit": "degC",
+              "source": "design"
+            },
+            "T_max": {
+              "value": 60,
+              "unit": "degC",
+              "source": "datasheet"
+            }
+          }
+        },
+        {
+          "id": "twin_chiller_1",
+          "type": "chiller",
+          "twin_of": "chiller_1",
+          "device": "esp32-03",
+          "params": {
+            "COP_nominal": {
+              "value": 0.7,
+              "unit": "ratio",
+              "estimated_by": "rls"
+            },
+            "T_drive_min": {
+              "value": 45,
+              "unit": "degC",
+              "source": "datasheet"
+            },
+            "T_cold_nominal": {
+              "value": 12,
+              "unit": "degC",
+              "source": "design"
+            },
+            "P_nominal": {
+              "value": 60,
+              "unit": "W",
+              "source": "datasheet"
+            },
+            "T_max": {
+              "value": 60,
+              "unit": "degC",
+              "source": "datasheet"
+            },
+            "duty_boot_safe": {
+              "value": 0,
+              "unit": "ratio",
+              "source": "design"
+            }
+          }
+        },
+        {
+          "id": "twin_tank_cold_1",
+          "type": "tank",
+          "variant": "cold_mixed",
+          "twin_of": "tank_cold_1",
+          "device": "esp32-03",
+          "params": {
+            "volume_m3": {
+              "value": 0.001,
+              "unit": "m3",
+              "source": "datasheet"
+            },
+            "UA_loss": {
+              "value": 0.3,
+              "unit": "W/K",
+              "estimated_by": "rls"
+            },
+            "T_in_max": {
+              "value": 18,
+              "unit": "degC",
+              "source": "design"
+            },
+            "T_min": {
+              "value": 5,
+              "unit": "degC",
+              "source": "datasheet"
+            }
+          }
+        },
+        {
+          "id": "meter_in_3",
+          "type": "pipe_meter",
+          "twin_of": "meter_in_2",
+          "device": "esp32-03",
+          "params": {
+            "c_p": {
+              "value": 4186,
+              "unit": "J/(kg*K)",
+              "source": "constant"
+            },
+            "rho": {
+              "value": 1.0,
+              "unit": "kg/L",
+              "source": "constant"
+            }
+          }
+        },
+        {
+          "id": "ambient_3",
+          "type": "ambient",
+          "device": "esp32-03",
+          "params": {}
+        }
+      ],
+      "links": [
+        {
+          "from": "twin_heater_1",
+          "to": "twin_tank_hot_1",
+          "carrier": "heat"
+        },
+        {
+          "from": "twin_chiller_1",
+          "to": "twin_tank_cold_1",
+          "carrier": "cold"
+        }
+      ],
+      "ports": [
+        {
+          "id": "in",
+          "direction": "in",
+          "carrier": "heat",
+          "machine": "twin_chiller_1",
+          "meter": "meter_in_3"
+        },
+        {
+          "id": "in_cold",
+          "direction": "in",
+          "carrier": "cold",
+          "machine": "twin_tank_cold_1",
+          "meter": "meter_in_3"
+        }
+      ]
+    }
+  ],
+  "pipes": [
+    {
+      "id": "pipe_12",
+      "from": "site1.out",
+      "to": "site2.in",
+      "carrier": "heat",
+      "kind": "physical",
+      "expected_loss_pct": 5.0
+    },
+    {
+      "id": "pipe_13",
+      "from": "site1.out",
+      "to": "site3.in_cold",
+      "carrier": "heat",
+      "kind": "virtual",
+      "expected_loss_pct": 5.0
+    }
+  ]
+}

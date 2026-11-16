@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "argonauts-gateway"
+version = "0.2.0"
+description = "ARGONAUTS trust gateway: verify signed telemetry, 15-min records, Merkle batches, Hedera + Neo4j"
+requires-python = ">=3.10"
+dependencies = [
+  "argonauts-security",
+  "nats-py>=2.7",
+  "neo4j>=5.20",
+  "hiero-sdk-python>=0.1.7",
+  "httpx>=0.27",
+]
+
+[project.scripts]
+argonauts-gateway = "argogw.main:main"
+
+[tool.setuptools]
+packages = ["argogw"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"

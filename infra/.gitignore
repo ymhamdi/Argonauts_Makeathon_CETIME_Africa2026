@@ -1,0 +1,13 @@
+# Secrets: NATS user passwords, Hedera operator key, Neo4j password
+.env
+.env.*
+!.env.example
+# Generated dev CA / server / client certificates and private keys
+certs/
+*.key
+*.pem
+*.srl
+# Generated NATS auth file (contains passwords)
+nats/auth.conf
+__pycache__/
+.pytest_cache/
