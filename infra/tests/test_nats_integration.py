@@ -6,6 +6,7 @@
 Checks TLS, MQTT->NATS subject mapping and the least-privilege permissions.
 """
 import asyncio
+import json
 import os
 import socket
 import ssl
@@ -129,7 +130,7 @@ def test_wrong_mqtt_password_refused(server, env):
 def test_dashboard_is_read_only(server, env):
     async def run():
         errors = []
-        ctl = await nconnect(env, "controller")
+        ctl = await nconnect(env, "planner")             # may read setpoints
         got, _ = await collect(ctl, "argonauts.site1.*.setpoint")
         dash = await nconnect(env, "dashboard", errors)
         await dash.publish("argonauts.site1.heater_1.setpoint", b"evil")
@@ -179,3 +180,41 @@ def test_twin_device_cannot_publish_for_real_sites(server, env):
         return [m for g in got for m in g]
     got = asyncio.run(run())
     assert [(m.subject, m.data) for m in got] == [("argonauts.site3.twin_heater_1.telemetry", b"twin")]
+
+
+def test_planner_may_only_request_and_the_keeper_feeds_the_board(server, env):
+    """planner -> setpoint_request -> keeper (controller user) -> setpoint -> esp32-01 (MQTT);
+    the planner cannot publish a setpoint itself, the reply says accepted / why not."""
+    sys.path.insert(0, str(ROOT / "gateway"))
+    from argogw.keeper import SetpointKeeper, run as keeper_run
+    from argosec.siteconfig import load_site
+    received = []
+    c, rc = mqtt_client(env, "esp32-01")
+    assert rc == 0
+    c.on_message = lambda cl, ud, msg: received.append((msg.topic, msg.payload))
+    c.subscribe("argonauts/site1/heater_1/setpoint", qos=0)
+    time.sleep(0.5)
+
+    async def run():
+        dep = load_site(ROOT / "contract" / "site.example.json")
+        stop = asyncio.Event()
+        task = asyncio.create_task(keeper_run(SetpointKeeper(dep), env, ["site1", "site2", "site3"], stop))
+        await asyncio.sleep(1.0)
+        errors = []
+        pl = await nconnect(env, "planner", errors)
+        await pl.publish("argonauts.site1.heater_1.setpoint", b'{"value":1.0}')     # denied
+        ok = await pl.request("argonauts.site1.heater_1.setpoint_request", b'{"value":0.7,"plan_id":"it"}', timeout=3)
+        bad = await pl.request("argonauts.site1.heater_1.setpoint_request", b'{"value":7}', timeout=3)
+        await pl.flush()
+        await asyncio.sleep(1.0)
+        await pl.close()
+        stop.set()
+        await task
+        return json.loads(ok.data), json.loads(bad.data), errors
+    ok, bad, errors = asyncio.run(run())
+    c.loop_stop(); c.disconnect()
+    assert ok["ok"] is True and ok["value"] == 0.7
+    assert bad == {"ok": False, "reason": "out_of_range", "detail": "value 7 outside 0..1"}
+    assert any("permissions violation" in str(e).lower() for e in errors)
+    msgs = [json.loads(p) for _, p in received]
+    assert msgs and all(m["value"] == 0.7 and m["plan_id"] == "it" for m in msgs)   # never the planner's 1.0

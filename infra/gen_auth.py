@@ -4,7 +4,11 @@
 * one NATS user per ESP32 kid (MQTT connections only), allowed to publish ONLY the
   telemetry/heartbeat of the machines site.json assigns to it (all in its own site)
   and to subscribe ONLY to their setpoints
-* gateway / controller / dashboard users (dashboard is read-only)
+* gateway / controller / planner / dashboard users (dashboard is read-only):
+  - controller = the setpoint keeper (python -m argogw.keeper): reads setpoint_request,
+    publishes setpoint (+ replies to the planner's requests)
+  - planner = Haffouz's MPC / fixed schedule: may publish ONLY setpoint_request, for the
+    actuators of the measured sites, and read what it needs to decide
 * empty NATS_PASS_* entries in infra/.env are filled with random passwords; auth.conf
   only contains bcrypt hashes. Passwords are never printed.
 
@@ -29,7 +33,7 @@ from argosec.siteconfig import device_machines, load_site, validate_site  # noqa
 ENV_FILE = HERE / ".env"
 ENV_EXAMPLE = HERE / ".env.example"
 AUTH_FILE = HERE / "nats" / "auth.conf"
-SERVICE_USERS = ("gateway", "controller", "dashboard")
+SERVICE_USERS = ("gateway", "controller", "planner", "dashboard")
 
 
 def env_key(user: str) -> str:
@@ -45,6 +49,9 @@ def permissions(dep: dict) -> dict[str, dict]:
     source = {s["id"]: s["source"] for s in dep["sites"]}
     settle = {s: ("settlement" if source[s] == "measured" else "settlement_sim") for s in sites}
     machine_site = device_site_of_machine(dep)
+    measured = [s for s in sites if source[s] == "measured"]
+    actuators = [(machine_site[m["id"]], m["id"]) for s in dep["sites"] if s["id"] in measured
+                 for m in s["machines"] if "duty" in _type_variables(dep, m)]
     users: dict[str, dict] = {
         "gateway": {
             "types": ["STANDARD"],
@@ -52,11 +59,18 @@ def permissions(dep: dict) -> dict[str, dict]:
                     for x in ("*.record", "*.status", "proof.status", "security.reject", settle[s], "alert")],
             "sub": [f"argonauts.{s}.*.{k}" for s in sites for k in ("telemetry", "heartbeat")],
         },
-        "controller": {
+        "controller": {          # the setpoint keeper
             "types": ["STANDARD"],
             "pub": [f"argonauts.{s}.*.setpoint" for s in sites],
+            "sub": [f"argonauts.{s}.*.setpoint_request" for s in sites],
+            "allow_responses": True,   # answers the planner's requests (accepted / reason)
+        },
+        "planner": {             # MPC / fixed schedule: asks, the keeper keeps the boards fed
+            "types": ["STANDARD"],
+            "pub": [f"argonauts.{s}.{m}.setpoint_request" for s, m in actuators],
             "sub": [f"argonauts.{s}.{x}" for s in sites
-                    for x in ("*.telemetry", "*.record", "*.status", "proof.status", settle[s], "alert")],
+                    for x in ("*.telemetry", "*.heartbeat", "*.record", "*.status", "*.setpoint", "proof.status",
+                              settle[s], "alert")] + ["_INBOX.>"],
         },
         "dashboard": {
             "types": ["STANDARD", "WEBSOCKET"],
@@ -71,6 +85,12 @@ def permissions(dep: dict) -> dict[str, dict]:
             "sub": [f"argonauts.{machine_site[m]}.{m}.setpoint" for m in machines],
         }
     return users
+
+
+def _type_variables(dep: dict, machine: dict) -> set[str]:
+    t = dep["machine_types"][machine["type"]]
+    variables = t.get("variables") or t.get("variants", {}).get(machine.get("variant"), {}).get("variables", [])
+    return {v["name"] for v in variables}
 
 
 def device_site_of_machine(dep: dict) -> dict[str, str]:
@@ -94,6 +114,7 @@ def render(perms: dict[str, dict], hashes: dict[str, str]) -> str:
             "      permissions: {",
             f"        {pub}",
             f"        subscribe: {{ allow: {_q(p['sub'])} }}",
+            *(["        allow_responses: true"] if p.get("allow_responses") else []),
             "      }",
             "    }",
         ]

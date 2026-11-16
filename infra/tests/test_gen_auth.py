@@ -14,7 +14,7 @@ SITE3 = ("ambient_3", "meter_in_3", "twin_chiller_1", "twin_heater_1", "twin_tan
 
 def test_least_privilege_per_device():
     p = gen_auth.permissions(load_site(CONTRACT_DIR / "site.example.json"))
-    assert set(p) == {"gateway", "controller", "dashboard", "esp32-01", "esp32-02", "esp32-03"}
+    assert set(p) == {"gateway", "controller", "planner", "dashboard", "esp32-01", "esp32-02", "esp32-03"}
     e1, e3 = p["esp32-01"], p["esp32-03"]
     assert e1["types"] == e3["types"] == ["MQTT"]
     assert sorted(e1["pub"]) == sorted(f"argonauts.site1.{m}.{k}" for m in SITE1 for k in ("telemetry", "heartbeat"))
@@ -39,6 +39,24 @@ def test_service_users():
     assert p["controller"]["pub"] == [f"argonauts.site{i}.*.setpoint" for i in (1, 2, 3)]
 
 
+def test_keeper_and_planner():
+    """controller = setpoint keeper: reads requests, writes setpoints, answers requests.
+    planner (Haffouz): may publish ONLY setpoint_request, for the real actuators."""
+    p = gen_auth.permissions(load_site(CONTRACT_DIR / "site.example.json"))
+    c, pl = p["controller"], p["planner"]
+    assert c["sub"] == [f"argonauts.site{i}.*.setpoint_request" for i in (1, 2, 3)] and c["allow_responses"]
+    assert pl["pub"] == ["argonauts.site1.heater_1.setpoint_request", "argonauts.site1.pump_1.setpoint_request",
+                         "argonauts.site2.chiller_1.setpoint_request", "argonauts.site2.pump_2.setpoint_request"]
+    assert not any(s.endswith(".setpoint") for s in pl["pub"])
+    assert "argonauts.site1.*.setpoint" in pl["sub"] and "argonauts.site1.*.telemetry" in pl["sub"]
+    assert "_INBOX.>" in pl["sub"]                     # replies to nats request()
+    for user, perms in p.items():                      # nobody else may ask
+        if user != "planner":
+            assert not any(s.endswith("setpoint_request") for s in perms["pub"]), user
+    conf = gen_auth.render(p, {u: "$2b$11$x" for u in p})
+    assert conf.count("allow_responses: true") == 1
+
+
 def test_end_to_end_writes_hashes_not_passwords(tmp_path, capsys):
     env = tmp_path / ".env"
     out = tmp_path / "auth.conf"
@@ -47,12 +65,12 @@ def test_end_to_end_writes_hashes_not_passwords(tmp_path, capsys):
     values = parse_env(env.read_text())
     assert values["NATS_PASS_GATEWAY"] == "keepme-123"
     pw = [values[k] for k in values if k.startswith("NATS_PASS_")]
-    assert len(pw) == 6 and all(pw)
+    assert len(pw) == 7 and all(pw)
     conf = out.read_text()
     printed = capsys.readouterr().out
     for secret in pw:
         assert secret not in conf and secret not in printed
-    assert conf.count("$2b$") == 6
+    assert conf.count("$2b$") == 7
     assert 'publish: { deny: [">"] }' in conf  # dashboard
 
 

@@ -305,7 +305,7 @@ class Node:
             return
         if not isinstance(d, dict) or d.get("machine", machine) != machine or d.get("var", "duty") != "duty":
             return
-        self.plant.setpoint(machine, d.get("value"), time.time(), d.get("ttl_s"))
+        self.plant.setpoint(machine, d.get("value"), getattr(self, "clock", time.time)(), d.get("ttl_s"))
         self.setpoints_rx += 1
 
     def _wait_connected(self, timeout: float = 15.0) -> None:
