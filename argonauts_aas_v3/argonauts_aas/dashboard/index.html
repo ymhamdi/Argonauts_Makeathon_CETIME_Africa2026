@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>ARGONAUTS · supervision des machines</title>
+    <link rel="stylesheet" href="fonts.css" />
+    <link rel="stylesheet" href="vendor/uPlot.min.css" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="config.js"></script>
+    <script>
+      // theme before first paint: ?theme=dark or config.js
+      (function () {
+        var t = new URLSearchParams(location.search).get("theme") || (window.ARGO_DASH || {}).theme;
+        document.documentElement.dataset.theme = t === "dark" ? "dark" : "light";
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="top">
+      <h1>ARGONAUTS · supervision des machines</h1>
+      <div class="status">
+        <a href="editor.html" class="conn" style="text-decoration:underline">Éditeur</a>
+        <span id="clock" class="clock num">--:--:-- UTC</span>
+        <span id="conn" class="conn">connexion…</span>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="panel plant-panel" aria-label="Sites et machines">
+        <h2 class="label">Sites, machines et liens</h2>
+        <svg id="plant" viewBox="0 0 900 600" preserveAspectRatio="xMidYMid meet" role="img"
+             aria-label="Machines regroupées par site, reliées par des liens de chaleur, de froid ou d'électricité">
+          <defs>
+            <marker id="arr-up" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arr arr-up" /></marker>
+            <marker id="arr-cut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arr arr-cut" /></marker>
+          </defs>
+        </svg>
+        <ul class="legend" aria-label="Légende">
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" class="mk-hw" /></svg>machine du rig</li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" class="mk-sim" /></svg>jumeau numérique (nœud simulé)</li>
+          <li><svg viewBox="0 0 28 20" aria-hidden="true"><line x1="2" y1="10" x2="26" y2="10" class="ln-up" /></svg>lien actif</li>
+          <li><svg viewBox="0 0 28 20" aria-hidden="true"><line x1="2" y1="10" x2="26" y2="10" class="ln-up virtual" /></svg>lien virtuel</li>
+          <li id="lg-cut" hidden><svg viewBox="0 0 28 20" aria-hidden="true"><line x1="2" y1="10" x2="26" y2="10" class="ln-cut" /></svg>lien coupé ou refusé</li>
+          <li id="lg-caution" hidden><i class="sw sw-caution"></i>hors plage attendue</li>
+          <li id="lg-warning" hidden><i class="sw sw-warning"></i>hors ligne ou surcharge</li>
+        </ul>
+      </section>
+
+      <section class="panel events" aria-label="Événements">
+        <h2 class="label">Événements</h2>
+        <p id="summary" class="summary"></p>
+        <ul id="timeline" class="timeline"></ul>
+      </section>
+
+      <section class="panel focus" aria-label="Machine suivie">
+        <div class="who">
+          <span id="who-label" class="who-label">Suivi</span>
+          <span class="who-row"><span id="focus-id" class="focus-id">–</span><span id="focus-state" class="focus-state"></span></span>
+          <span id="focus-reason" class="focus-reason"></span>
+          <span id="focus-meta" class="model"></span>
+        </div>
+        <figure class="plot">
+          <figcaption>Température (°C) <span id="temp-note" class="thr"></span></figcaption>
+          <div id="plot-temp" class="plot-area"></div>
+        </figure>
+        <figure class="plot">
+          <figcaption>Puissance (W) <span id="power-note" class="thr"></span></figcaption>
+          <div id="plot-power" class="plot-area"></div>
+        </figure>
+      </section>
+    </main>
+
+    <footer id="honesty" class="honesty"></footer>
+
+    <script src="vendor/uPlot.iife.min.js"></script>
+    <script src="store.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

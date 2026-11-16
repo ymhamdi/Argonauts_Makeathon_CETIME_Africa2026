@@ -1,0 +1,247 @@
+{
+  "version": 1,
+  "project": "argonauts-trigeneration",
+  "note": "Valeurs du RIG (temperatures mises a l'echelle car thermostat 60 degC). A remplacer par les valeurs usine pour un site reel.",
+  "sites": [
+    {
+      "id": "site1",
+      "name": "Node 1 - source de chaleur",
+      "simulated": false
+    },
+    {
+      "id": "site2",
+      "name": "Node 2 - froid",
+      "simulated": false
+    },
+    {
+      "id": "site3",
+      "name": "Node 3 - jumeau numerique",
+      "simulated": true
+    }
+  ],
+  "machines": [
+    {
+      "id": "heater_1",
+      "site": "site1",
+      "type": "electric_heater",
+      "carrier_in": "elec",
+      "carrier_out": "heat",
+      "params": {
+        "P_nom_W": {
+          "value": 100.0,
+          "unit": "W"
+        },
+        "eta": {
+          "value": 0.98,
+          "unit": "-"
+        },
+        "T_out_C": {
+          "value": 55.0,
+          "unit": "degC"
+        }
+      }
+    },
+    {
+      "id": "tank_hot_1",
+      "site": "site1",
+      "type": "thermal_tank",
+      "carrier_in": "heat",
+      "carrier_out": "heat",
+      "params": {
+        "volume_L": {
+          "value": 5.0,
+          "unit": "L"
+        },
+        "UA_W_per_K": {
+          "value": 0.8,
+          "unit": "W/K"
+        },
+        "layers": {
+          "value": 4,
+          "unit": "-"
+        },
+        "SOC_min": {
+          "value": 0.1,
+          "unit": "-"
+        },
+        "SOC_max": {
+          "value": 0.95,
+          "unit": "-"
+        },
+        "T_in_min_C": {
+          "value": 30.0,
+          "unit": "degC"
+        },
+        "T_out_C": {
+          "value": 55.0,
+          "unit": "degC"
+        }
+      }
+    },
+    {
+      "id": "pump_1",
+      "site": "site1",
+      "type": "pump",
+      "carrier_in": null,
+      "carrier_out": null,
+      "params": {
+        "flow_max_L_per_min": {
+          "value": 1.5,
+          "unit": "L/min"
+        }
+      }
+    },
+    {
+      "id": "teg_1",
+      "site": "site1",
+      "type": "teg",
+      "carrier_in": "heat",
+      "carrier_out": "elec",
+      "params": {
+        "eta": {
+          "value": 0.02,
+          "unit": "-"
+        },
+        "P_nom_W": {
+          "value": 0.5,
+          "unit": "W"
+        },
+        "T_in_min_C": {
+          "value": 40.0,
+          "unit": "degC"
+        }
+      }
+    },
+    {
+      "id": "chiller_2",
+      "site": "site2",
+      "type": "chiller_peltier",
+      "carrier_in": "heat",
+      "carrier_out": "cold",
+      "params": {
+        "COP": {
+          "value": 0.7,
+          "unit": "-"
+        },
+        "T_in_min_C": {
+          "value": 45.0,
+          "unit": "degC"
+        },
+        "T_out_C": {
+          "value": 10.0,
+          "unit": "degC"
+        },
+        "P_nom_W": {
+          "value": 60.0,
+          "unit": "W"
+        }
+      }
+    },
+    {
+      "id": "tank_cold_2",
+      "site": "site2",
+      "type": "thermal_tank",
+      "carrier_in": "cold",
+      "carrier_out": "cold",
+      "params": {
+        "volume_L": {
+          "value": 5.0,
+          "unit": "L"
+        },
+        "UA_W_per_K": {
+          "value": 0.6,
+          "unit": "W/K"
+        },
+        "layers": {
+          "value": 4,
+          "unit": "-"
+        },
+        "SOC_min": {
+          "value": 0.05,
+          "unit": "-"
+        },
+        "SOC_max": {
+          "value": 0.95,
+          "unit": "-"
+        },
+        "T_in_max_C": {
+          "value": 15.0,
+          "unit": "degC"
+        },
+        "T_out_C": {
+          "value": 10.0,
+          "unit": "degC"
+        }
+      }
+    },
+    {
+      "id": "pump_2",
+      "site": "site2",
+      "type": "pump",
+      "carrier_in": null,
+      "carrier_out": null,
+      "params": {
+        "flow_max_L_per_min": {
+          "value": 1.5,
+          "unit": "L/min"
+        }
+      }
+    },
+    {
+      "id": "chiller_twin_3",
+      "site": "site3",
+      "type": "chiller_virtual",
+      "carrier_in": "heat",
+      "carrier_out": "cold",
+      "params": {
+        "COP": {
+          "value": 0.7,
+          "unit": "-"
+        },
+        "T_in_min_C": {
+          "value": 45.0,
+          "unit": "degC"
+        },
+        "T_out_C": {
+          "value": 10.0,
+          "unit": "degC"
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "id": "h1_to_tank1",
+      "from": "heater_1",
+      "to": "tank_hot_1",
+      "carrier": "heat",
+      "kind": "internal"
+    },
+    {
+      "id": "tank1_to_teg",
+      "from": "tank_hot_1",
+      "to": "teg_1",
+      "carrier": "heat",
+      "kind": "internal"
+    },
+    {
+      "id": "pipe_12",
+      "from": "tank_hot_1",
+      "to": "chiller_2",
+      "carrier": "heat",
+      "kind": "pipe",
+      "loss_tolerance_pct": 5.0
+    },
+    {
+      "id": "chiller_to_tank2",
+      "from": "chiller_2",
+      "to": "tank_cold_2",
+      "carrier": "cold",
+      "kind": "internal"
+    }
+  ],
+  "provenance": {
+    "hedera_topic": "0.0.TODO",
+    "latest_root": null
+  }
+}
