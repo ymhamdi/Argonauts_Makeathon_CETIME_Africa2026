@@ -54,7 +54,7 @@ def _store():
 
 
 def _sm(store, owner, name):
-    return store.get_identifiable(aas_builder.sm_id(owner, name))
+    return store.get_item(aas_builder.sm_id(owner, name))
 
 
 def test_aas_types_instances_and_derived_from(tmp_path):
@@ -64,7 +64,7 @@ def test_aas_types_instances_and_derived_from(tmp_path):
     assert {s.id_short for s in shells if s.asset_information.asset_kind == model.AssetKind.INSTANCE} == V4_INSTANCES
     assert {s.id_short for s in shells if s.asset_information.asset_kind == model.AssetKind.TYPE} == {
         "Type_heater", "Type_tank", "Type_pump", "Type_chiller", "Type_pipe_meter", "Type_ambient", "Type_teg"}
-    inst = store.get_identifiable(aas_builder.aas_id("instance", "twin_chiller_1"))
+    inst = store.get_item(aas_builder.aas_id("instance", "twin_chiller_1"))
     assert inst.derived_from.key[0].value == aas_builder.aas_id("type", "chiller")
     aas_builder.export_json(store, str(tmp_path / "a.json"))
     with open(tmp_path / "a.json", encoding="utf-8") as f:

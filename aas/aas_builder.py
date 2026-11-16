@@ -189,8 +189,8 @@ def _provenance(m: c3.Machine, chash: str) -> model.Submodel:
     ])
 
 
-def build(dep: dict) -> model.DictObjectStore:
-    store = model.DictObjectStore()
+def build(dep: dict) -> model.DictIdentifiableStore:
+    store = model.DictIdentifiableStore()
     chash = c3.contract_hash(dep)
     pipes = c3.pipes(dep)
     types = {}
@@ -231,20 +231,20 @@ def _sorted(obj):
     return obj
 
 
-def to_json(store: model.DictObjectStore) -> dict:
+def to_json(store: model.DictIdentifiableStore) -> dict:
     buf = io.StringIO()
     write_aas_json_file(buf, store)
     return _sorted(json.loads(buf.getvalue()))
 
 
-def export_json(store: model.DictObjectStore, path: str) -> None:
+def export_json(store: model.DictIdentifiableStore, path: str) -> None:
     """Deterministic file: the same contract always gives the same bytes."""
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(to_json(store), f, indent=1, ensure_ascii=False)
         f.write("\n")
 
 
-def summary(store: model.DictObjectStore) -> dict:
+def summary(store: model.DictIdentifiableStore) -> dict:
     shells = [o for o in store if isinstance(o, model.AssetAdministrationShell)]
     return {
         "type_shells": sum(1 for s in shells if s.asset_information.asset_kind == model.AssetKind.TYPE),
