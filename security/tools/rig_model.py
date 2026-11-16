@@ -2,11 +2,12 @@
 
 Energy-balanced: every watt the heater puts in is stored in the hot tank, lost to the
 room through UA_loss, or sent down pipe_12 (what meter_out_1 measures), at every 1 s
-step. Parameters come from site.json (P_nominal, volume_m3, UA_loss, flow_max, T_max,
-T_drive_min, T_min, c_p, rho); the few the contract does not describe are below.
+step. Parameters come from site.json v4 (P_nominal, volume_m3, UA_loss, flow_max, T_max,
+T_clamp, T_drive_min, T_min, c_p, rho); the few the contract does not describe are below.
 
-    site1  heater -> hot tank (3 layers: return water enters at the bottom, the heater
-           plume rises to the top, the pipe draws from the top) -> pump_1 -> meter_out_1
+    site1  heater -> hot tank (4 layers, bottom -> top: T_bot, T_lower, T_upper, T_top;
+           return water enters at the bottom, the heater plume rises to the top, the pipe
+           draws from the top) -> pump_1 -> meter_out_1
     pipe   supply leg -> site2 -> return leg, each losing UA_LEG * (T - T_amb) (about 5 %
            of the heat sent in total: site.json expected_loss_pct)
     site2  meter_in_2 -> drive heat exchanger (stands in for the absorption chiller's
@@ -20,8 +21,11 @@ T_drive_min, T_min, c_p, rho); the few the contract does not describe are below.
 STM32 (per node, docs/uart.md section 5.2): boot_safe (duty_boot_safe of each actuator)
 until the first setpoint, remote while setpoints keep coming, local_fallback (the fixed
 schedule FALLBACK) after setpoint_timeout_s without one. Interlocks win in every mode:
-heater 0 near T_max and while the KSD301 is open, Peltier 0 below T_drive_min or at
-T_min. The KSD301 itself opens at 60 degC and closes at 50 degC (no software).
+heater 0 from T_clamp (59 degC, released 2 K lower) and while the KSD301 is open, Peltier
+0 while T_drive < T_drive_min (released at +1 K) or at T_min. T_drive is the pipe inlet
+sensor meter_in_2.T_supply (site.json shared_sensor). The KSD301 itself opens at the
+heater's T_max (60 degC) and closes at 50 degC (no software). The MPC keeps the top
+below control.T_max_mpc (55 degC), so neither limit is reached in normal operation.
 """
 from __future__ import annotations
 
@@ -32,19 +36,22 @@ from typing import Any, Mapping
 # not in site.json: properties of the rig the contract does not need
 UA_LEG = 0.19          # W/K, each insulated leg of pipe_12 (supply, return)
 UA_DRIVE = 6.5         # W/K, node 2 drive heat exchanger to the room
-K_MIX = 2.0            # W/K, conduction/buoyant mixing between hot-tank layers
-HEATER_TO_TOP = 0.7    # share of the heater power reaching the top layer (rest: middle)
+K_MIX = 2.0            # W/K, conduction/buoyant mixing between two adjacent hot-tank layers
+HEATER_TO_TOP = 0.7    # share of the heater power reaching the top layer (rest: the upper layer)
+N_LAYERS = 4           # hot tank layers, bottom -> top (site.json v4: T_bot, T_lower, T_upper, T_top)
 PELT_ETA0, PELT_ETA_SLOPE = 0.7, 0.02   # Peltier COP at zero lift, per K of lift
 K_BACK = 0.2           # W/K, heat leaking back through the Peltier
-KSD301_OPEN, KSD301_CLOSE = 60.0, 50.0  # degC, thermostat on the hot tank (top)
-SOFT_MARGIN = 1.0      # STM32 cuts the heater at T_max - 1 degC (releases 2 K lower)
+KSD301_CLOSE = 50.0    # degC, the thermostat closes again (it opens at the heater's T_max)
+CLAMP_RELEASE_K = 2.0  # STM32: heater released CLAMP_RELEASE_K below T_clamp
+DRIVE_RELEASE_K = 1.0  # STM32: Peltier released at T_drive_min + DRIVE_RELEASE_K
 AMB_AMPL, AMB_PERIOD = 0.6, 7200.0      # T_amb drifts +-0.6 K over 2 h
 AMBIENT_BASE = {"site1": 24.0, "site2": 23.0, "site3": 23.5}
 AMBIENT_PHASE = {"site1": 0.0, "site2": 1800.0, "site3": 3600.0}
 
 # the STM32's local fixed schedule in local_fallback (stand-in for Haffouz's firmware):
-# conservative, keeps the hot tank well below the cutoff (about 50 degC)
-FALLBACK = {"heater": 0.6, "pump": 0.5, "chiller": 0.25}
+# conservative, keeps the hot tank well below the cutoff; pumps at 0.6 so pipe_12 flows
+# 1.2 L/min, inside the YF-S201 range (>= 1.0 L/min: settlements stay metered)
+FALLBACK = {"heater": 0.6, "pump": 0.6, "chiller": 0.25}
 # the plan the demo planner (scripts/demo_planner.py) and --setpoints builtin send:
 # hot tank near 54 degC, about 200 W down pipe_12, cold tank near 12 degC
 DEMO_PLAN = {"heater_1": 0.72, "pump_1": 0.6, "chiller_1": 0.2, "pump_2": 0.6}
@@ -62,7 +69,8 @@ def _p(index: Mapping[str, Any], machine: str, name: str) -> float:
 @dataclass(frozen=True)
 class RigParams:
     P_heater: float = 300.0      # W
-    T_max_hot: float = 60.0      # degC (heater + tank T_max)
+    T_cutoff: float = 60.0       # degC, KSD301 (heater T_max)
+    T_clamp: float = 59.0        # degC, STM32 software clamp (heater T_clamp)
     C_hot: float = 2 * 4186.0    # J/K
     UA_hot: float = 0.5          # W/K
     flow_max_1: float = 2.0      # L/min
@@ -85,7 +93,7 @@ class RigParams:
         machine ids; it has no pumps, so it keeps the real ones' values."""
         p = lambda m, n: _p(index, m, n)  # noqa: E731
         rho, c_p = p(meter, "rho"), p(meter, "c_p")
-        return cls(P_heater=p(heater, "P_nominal"), T_max_hot=min(p(heater, "T_max"), p(tank_hot, "T_max")),
+        return cls(P_heater=p(heater, "P_nominal"), T_cutoff=p(heater, "T_max"), T_clamp=p(heater, "T_clamp"),
                    C_hot=p(tank_hot, "volume_m3") * 1000 * rho * c_p, UA_hot=p(tank_hot, "UA_loss"),
                    flow_max_1=p(pump_1, "flow_max"), flow_max_2=p(pump_2, "flow_max"), P_pump=p(pump_1, "P_nominal"),
                    P_peltier=p(chiller, "P_nominal"), T_drive_min=p(chiller, "T_drive_min"),
@@ -98,9 +106,10 @@ class RigParams:
 
 
 class Rig:
-    """State: hot tank layers (bottom, middle, top), cold tank, KSD301 contact."""
+    """State: hot tank layers (bottom, lower, upper, top), cold tank, KSD301 contact."""
 
-    def __init__(self, params: RigParams, T_hot=(51.5, 52.0, 54.0), T_cold=12.0):
+    def __init__(self, params: RigParams, T_hot=(51.4, 51.8, 52.4, 53.8), T_cold=12.0):
+        assert len(T_hot) == N_LAYERS
         self.p = params
         self.T = list(T_hot)
         self.T_cold = T_cold
@@ -127,8 +136,9 @@ class Rig:
         Returns the true physical values over the step (energy terms in W)."""
         p = self.p
         Ta1, Ta2 = ambient(site_hot, t), ambient(site_cold, t)
-        Tb, Tm, Tt = self.T
-        if Tt >= KSD301_OPEN:
+        T = self.T                                    # bottom -> top
+        Tt = T[-1]
+        if Tt >= p.T_cutoff:
             self.ksd301_open = True
         elif Tt <= KSD301_CLOSE:
             self.ksd301_open = False
@@ -136,15 +146,22 @@ class Rig:
         flow = p.flow_max_1 * duty["pump_1"]
         lp = self.loop(flow, Tt, Ta1, Ta2)
         G = lp["G"]
-        ua = p.UA_hot / 3
-        C = p.C_hot / 3
-        loss = ua * (Tb - Ta1) + ua * (Tm - Ta1) + ua * (Tt - Ta1)
-        dTb = (G * (lp["T_r1"] - Tb) + K_MIX * (Tm - Tb) - ua * (Tb - Ta1)) / C
-        dTm = (G * (Tb - Tm) + K_MIX * (Tt - Tm) - K_MIX * (Tm - Tb) - ua * (Tm - Ta1)
-               + (1 - HEATER_TO_TOP) * P_heat) / C
-        dTt = (G * (Tm - Tt) - K_MIX * (Tt - Tm) - ua * (Tt - Ta1) + HEATER_TO_TOP * P_heat) / C
-        stored = (dTb + dTm + dTt) * C
-        self.T = [Tb + dTb * dt, Tm + dTm * dt, Tt + dTt * dt]
+        n = len(T)
+        ua, C = p.UA_hot / n, p.C_hot / n
+        heat_in = [0.0] * n
+        heat_in[-1], heat_in[-2] = HEATER_TO_TOP * P_heat, (1 - HEATER_TO_TOP) * P_heat
+        dT = []
+        for i in range(n):
+            below = lp["T_r1"] if i == 0 else T[i - 1]      # the flow rises: return water enters at the bottom
+            q = G * (below - T[i]) - ua * (T[i] - Ta1) + heat_in[i]
+            if i > 0:
+                q += K_MIX * (T[i - 1] - T[i])
+            if i < n - 1:
+                q += K_MIX * (T[i + 1] - T[i])
+            dT.append(q / C)
+        loss = sum(ua * (x - Ta1) for x in T)
+        stored = sum(dT) * C
+        self.T = [x + d * dt for x, d in zip(T, dT)]
 
         P_pelt = p.P_peltier * duty["chiller"]
         lift = Ta2 - self.T_cold
@@ -155,7 +172,8 @@ class Rig:
             "T_amb1": Ta1, "T_amb2": Ta2, "P_heater": P_heat, "flow": flow, "P_peltier": P_pelt,
             "Q_sent": G * (lp["T_s1"] - lp["T_r1"]), "Q_recv": G * (lp["T_s2"] - lp["T_r2"]),
             "tank_loss": loss, "tank_stored": stored, "Q_pelt_cooling": Q_pelt, "cold_leak": leak,
-            "T_drive": (lp["T_s2"] + lp["T_r2"]) / 2, **lp,
+            "T_drive": lp["T_s2"] if G > 0 else Ta2,   # = meter_in_2.T_supply (site.json shared_sensor)
+            **lp,
         }
         return self.last
 
@@ -209,23 +227,26 @@ class Stm32:
             return self.setpoints[machine]
         return float(a["boot"])
 
-    def applied(self, machine: str, T_top: float | None = None, T_max: float = 60.0, ksd301_open: bool = False,
+    def applied(self, machine: str, T_top: float | None = None, T_clamp: float = 59.0, ksd301_open: bool = False,
                 T_drive: float | None = None, T_drive_min: float = 45.0, T_cold: float | None = None,
                 T_min: float = 5.0) -> float:
-        """The duty after the interlocks (they win in every mode)."""
+        """The duty after the interlocks (they win in every mode). Heater: 0 from T_clamp
+        (heater param, below the KSD301 cutoff T_max), released CLAMP_RELEASE_K lower, and
+        while the KSD301 is open. Peltier: 0 while T_drive < T_drive_min (T_drive =
+        meter_in_2.T_supply) or at T_min, released at T_drive_min + DRIVE_RELEASE_K."""
         d = self.commanded(machine)
         kind = self.actuators[machine]["type"]
         if kind == "heater" and T_top is not None:
-            if T_top >= T_max - SOFT_MARGIN:
+            if T_top >= T_clamp:
                 self.heater_inhibit = True
-            elif T_top <= T_max - SOFT_MARGIN - 2:
+            elif T_top <= T_clamp - CLAMP_RELEASE_K:
                 self.heater_inhibit = False
             if self.heater_inhibit or ksd301_open:
                 return 0.0
         if kind == "chiller" and T_drive is not None:
             if T_drive < T_drive_min or (T_cold is not None and T_cold <= T_min):
                 self.chiller_inhibit = True
-            elif T_drive >= T_drive_min + 1 and (T_cold is None or T_cold >= T_min + 1):
+            elif T_drive >= T_drive_min + DRIVE_RELEASE_K and (T_cold is None or T_cold >= T_min + 1):
                 self.chiller_inhibit = False
             if self.chiller_inhibit:
                 return 0.0
