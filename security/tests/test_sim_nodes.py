@@ -1,6 +1,9 @@
-"""The dev-mode simulator: physics consistent with site.json, settlement and twin."""
+"""The dev-mode simulator: physics consistent with site.json, energy balance, STM32
+modes, settlement and twin."""
+import json
 import random
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -10,19 +13,27 @@ import sim_nodes  # noqa: E402
 from argosec.envelope import make_body  # noqa: E402
 from argosec.settlement import build_settlement  # noqa: E402
 from argosec.siteconfig import CONTRACT_DIR, check_values, iter_machines, load_site, machine_index, pipes  # noqa: E402
+from rig_model import DEMO_PLAN, FALLBACK  # noqa: E402
 
 DEP = load_site(CONTRACT_DIR / "site.example.json")
+IDX = machine_index(DEP)
 START = 1763028000
+
+
+def sim(plan=DEMO_PLAN, seed=0, t0=START - 5, **kw):
+    return sim_nodes.PlantSim(rng=random.Random(seed), t0=t0, plan=plan, **kw)
+
+
+def windows(s, n, t0=START, step=5):
+    return [s.window(t0 + step * i) for i in range(n)]
 
 
 def test_every_declared_variable_is_simulated_with_its_unit():
     """All variables of every machine's type, in the type's order, and the gateway's
     contract check (names, bool vs number, duty in [0, 1]) accepts them."""
-    idx = machine_index(DEP)
-    for t in range(START, START + 600, 37):
-        vals = sim_nodes.plant_values(t, random.Random(t))
-        assert set(vals) == set(idx)
-        for mid, info in idx.items():
+    for vals in windows(sim(), 120):
+        assert set(vals) == set(IDX)
+        for mid, info in IDX.items():
             sent = [n for n, s in info["var_specs"].items()
                     if not s.get("shared") and (mid, n) != ("pump_2", "flow_rate")]   # no flowmeter
             # ESP32-computed values are in every window (chiller Q_drive, COP_used, Q_cold)
@@ -36,46 +47,167 @@ def test_every_declared_variable_is_simulated_with_its_unit():
 def test_q_cold_is_computed_from_the_signed_meter_in_2_window():
     """Node 2's ESP32: Q_drive = m_dot * c_p * dT from the values meter_in_2 signs in the
     same window, Q_cold = COP_used * Q_drive, COP_used = COP_nominal: recomputable."""
+    vals = sim(seed=3).window(START)
     for name, meter in (("chiller_1", "meter_in_2"), ("twin_chiller_1", "meter_in_3")):
-        vals = sim_nodes.plant_values(START, random.Random(3))
         v, mv = vals[name], vals[meter]
         q_drive = mv["flow"] / 60 * 1.0 * 4186 * (mv["T_supply"] - mv["T_return"])
         assert v["Q_drive"] == pytest.approx(q_drive, abs=1e-3)
-        assert v["COP_used"] == machine_index(DEP)["chiller_1"]["params"]["COP_nominal"]
+        assert v["COP_used"] == IDX["chiller_1"]["params"]["COP_nominal"]
         assert v["Q_cold"] == pytest.approx(v["COP_used"] * v["Q_drive"], abs=1e-3)
 
 
-def test_packets_are_5_s_windows_of_1_hz_samples(monkeypatch):
+def test_packets_are_5_s_windows_of_1_hz_samples():
     """mean for temperatures/powers/flows, last for duty, any for cutoff_tripped."""
-    calls = []
-    real = sim_nodes.plant_sample
+    s = sim()
+    real, times = s._frame, []
 
-    def sample(t, rng, *a):
-        calls.append(t)
-        s = real(t, rng, *a)
-        s["heater_1"]["cutoff_tripped"] = t == START - 2           # tripped at one sample only
-        s["heater_1"]["duty"] = 0.1 * (t - START + 5)
-        return s
-    monkeypatch.setattr(sim_nodes, "plant_sample", sample)
-    v = sim_nodes.plant_values(START, random.Random(0))["heater_1"]
-    assert calls == [START - 4, START - 3, START - 2, START - 1, START]
-    assert v["cutoff_tripped"] is True and v["duty"] == 0.5
-
-
-def test_real_nodes_report_their_control_mode():
-    assert sim_nodes.parser({}).parse_args([]).mode == "remote"
-    assert sim_nodes.parser({}).parse_args(["--mode", "local_fallback"]).mode == "local_fallback"
+    def frame(t, *a):
+        times.append(t)
+        f = real(t, *a)
+        f["heater_1"]["cutoff_tripped"] = t == START - 2           # tripped at one sample only
+        f["heater_1"]["duty"] = round(0.1 * (t - START + 5), 1)
+        f["tank_hot_1"]["T_top"] = float(t - START)                # -4 .. 0
+        return f
+    s._frame = frame
+    v = s.window(START)
+    assert times == [START - 4, START - 3, START - 2, START - 1, START]
+    assert v["heater_1"]["cutoff_tripped"] is True and v["heater_1"]["duty"] == 0.5
+    assert v["tank_hot_1"]["T_top"] == -2.0
 
 
+# ----------------------------------------------------------------------------- physics
+def _published_balance(ws, step=5):
+    """Site 1 energy balance from what the boards SIGN (window values), in J:
+    heat in (heater) vs stored in the hot tank + lost through UA_loss + sent (meter_out_1)."""
+    tank, meter = IDX["tank_hot_1"]["params"], IDX["meter_out_1"]["params"]
+    C = tank["volume_m3"] * 1000 * meter["rho"] * meter["c_p"]
+    layers = lambda w: w["tank_hot_1"]["T_top"] + w["tank_hot_1"]["T_mid"] + w["tank_hot_1"]["T_bot"]  # noqa: E731
+    heat_in = sum(w["heater_1"]["P_heater"] for w in ws) * step
+    lost = sum(tank["UA_loss"] / 3 * (layers(w) - 3 * w["ambient_1"]["T_amb"]) for w in ws) * step
+    q = lambda m: [w[m]["flow"] / 60 * meter["rho"] * meter["c_p"] * (w[m]["T_supply"] - w[m]["T_return"])  # noqa: E731
+                   for w in ws]
+    stored = C / 3 * (layers(ws[-1]) - layers(ws[0]))
+    return heat_in, stored, lost, sum(q("meter_out_1")) * step, sum(q("meter_in_2")) * step
+
+
+def test_energy_balance_over_a_simulated_hour():
+    """Heat in = heat stored + heat lost + heat sent, from the signed values, within 5 %,
+    through plan changes (heater 0.72 -> 0.95 -> 0.45 -> 0.72): the tank charges and
+    discharges. Fails if the balance drifts by more than 5 %."""
+    s = sim(seed=11)
+    ws = []
+    for i, heater in enumerate((0.72, 0.95, 0.45, 0.72)):
+        s.plan = {**DEMO_PLAN, "heater_1": heater}
+        ws += windows(s, 180, START + 900 * i)                        # 4 x 15 min
+    heat_in, stored, lost, sent, received = _published_balance(ws)
+    assert heat_in > 0.15 * 3.6e6                                     # ~0.2 kWh in the hour
+    drift = abs(heat_in - (stored + lost + sent)) / heat_in
+    assert drift < 0.05, f"energy balance drifts {drift:.1%}"
+    assert 0.03 < (sent - received) / sent < 0.08                     # pipe_12 loses ~5 % (expected_loss_pct)
+    e = s.energy                                                      # the model itself: exact
+    assert e["P_heater"] == pytest.approx(e["tank_stored"] + e["tank_loss"] + e["Q_sent"], rel=1e-9)
+    assert e["Q_sent"] > e["Q_recv"] == pytest.approx(e["Q_drive"])
+    # Q_drive through pipe_12 stays below what the heater puts in minus the tank losses
+    assert e["Q_drive"] < e["P_heater"] - e["tank_loss"]
+    assert s.max_T_hot < 60.0
+
+
+def test_steady_state_numbers_are_those_of_the_rig():
+    """~2-3 K across pipe_12 at 1.2 L/min = 170-250 W with the 300 W heater, cold tank
+    near T_cold_nominal, Q_cold the emulation law, the Peltier's own power next to it."""
+    for w in windows(sim(seed=2), 60):
+        m, ch = w["meter_out_1"], w["chiller_1"]
+        assert 1.1 < m["flow"] < 1.3 and 2.0 < m["T_supply"] - m["T_return"] < 3.0
+        assert 170 < ch["Q_drive"] < 250 < w["heater_1"]["P_heater"] + 40
+        assert ch["Q_drive"] < w["heater_1"]["P_heater"] - 10            # minus tank + pipe losses
+        assert ch["Q_cold"] == pytest.approx(0.7 * ch["Q_drive"], abs=1e-3)
+        assert ch["P_peltier"] == pytest.approx(60 * ch["duty"], abs=1.5)
+        assert 50 < w["tank_hot_1"]["T_top"] < 56 and w["tank_hot_1"]["T_bot"] < w["tank_hot_1"]["T_top"]
+        assert 9 < w["tank_cold_1"]["T_cold"] < 14 and 45 < ch["T_drive"] < 60
+
+
+def test_heater_full_on_never_reaches_the_cutoff():
+    """Plan asks for 100 % heater for 2 h: the STM32 cuts it 1 K below T_max, the KSD301
+    (60 degC) never opens, the tank heats at a rate its 2 L allow (< P / C)."""
+    s = sim(plan={**DEMO_PLAN, "heater_1": 1.0}, seed=4)
+    ws = windows(s, 1440)
+    tops = [w["tank_hot_1"]["T_top"] for w in ws]
+    assert max(tops) < 60.0 and s.max_T_hot < 60.0
+    assert not any(w["heater_1"]["cutoff_tripped"] for w in ws)
+    assert any(w["heater_1"]["duty"] == 0.0 for w in ws)              # interlock used
+    C = 2 * 4186
+    assert max(b - a for a, b in zip(tops, tops[1:])) < 300 / C * 5 + 0.2
+
+
+def test_tanks_and_ambient_change_at_realistic_rates():
+    s = sim(seed=5)                                                     # warm, then heater off
+    s.plan = {**DEMO_PLAN, "heater_1": 0.0}
+    ws = windows(s, 720)
+    hot = [w["tank_hot_1"]["T_top"] for w in ws]
+    amb = [w["ambient_1"]["T_amb"] for w in ws]
+    assert hot[0] - hot[-1] > 10 and max(a - b for a, b in zip(hot, hot[1:])) < 0.5     # cools, no jumps
+    assert max(amb) - min(amb) < 1.5                                                      # T_amb drifts slowly
+    # Peltier stops below T_drive_min (the emulated chiller cannot run without drive heat)
+    assert ws[-1]["chiller_1"]["T_drive"] < 45 and ws[-1]["chiller_1"]["duty"] == 0.0
+    s = sim(seed=6)                                                     # Peltier at full power for 1 h
+    s.plan = {**DEMO_PLAN, "chiller_1": 1.0}
+    cold = [w["tank_cold_1"]["T_cold"] for w in windows(s, 720)]
+    assert 1 < cold[0] - cold[-1] < 20 and min(cold) >= 4.5                              # 1 L: slow, no freezing
+    assert max(a - b for a, b in zip(cold, cold[1:])) < 0.2
+
+
+# ----------------------------------------------------------------------------- STM32 modes
+def test_stm32_modes_boot_safe_remote_local_fallback():
+    s = sim(plan=None)
+    w = s.window(START)
+    assert s.modes() == {"esp32-01": "boot_safe", "esp32-02": "boot_safe", "esp32-03": "boot_safe"}
+    assert (w["heater_1"]["duty"], w["pump_1"]["duty"], w["chiller_1"]["duty"], w["pump_2"]["duty"]) == (0, 0.3, 0, 0.3)
+    assert s.setpoint("heater_1", 0.8, START) == (0, 0.8)
+    assert s.setpoint("pump_1", 1.7, START) == (1, 1.0)                # clipped
+    assert s.setpoint("tank_hot_1", 0.5, START) == (3, None)           # not an actuator
+    w = s.window(START + 5)
+    assert s.modes()["esp32-01"] == "remote" and s.modes()["esp32-02"] == "boot_safe"
+    assert (w["heater_1"]["duty"], w["pump_1"]["duty"]) == (0.8, 1.0)
+    s.window(START + 59)
+    assert s.modes()["esp32-01"] == "remote"
+    w = s.window(START + 65)                                           # 60 s without a setpoint
+    assert s.modes()["esp32-01"] == "local_fallback"
+    assert (w["heater_1"]["duty"], w["pump_1"]["duty"]) == (FALLBACK["heater"], FALLBACK["pump"])
+    s.setpoint("heater_1", 0.7, START + 66)
+    w = s.window(START + 70)
+    assert s.modes()["esp32-01"] == "remote" and w["heater_1"]["duty"] == 0.7
+    assert w["pump_1"]["duty"] == 1.0                                  # last setpoint of each actuator
+
+
+def test_cutoff_forces_heater_duty_0_in_every_mode():
+    s = sim()
+    s.window(START)
+    s.rig.ksd301_open = True
+    s.rig.T[2] = 59.95                                                 # thermostat just opened
+    w = s.window(START + 5)
+    assert w["heater_1"]["cutoff_tripped"] is True and w["heater_1"]["duty"] == 0.0
+    assert w["heater_1"]["P_heater"] < 5
+
+
+def test_builtin_plan_is_mirrored_to_the_twin_and_twin_follows():
+    s = sim(seed=8)
+    for w in windows(s, 120):
+        assert w["twin_heater_1"]["duty"] == w["heater_1"]["duty"] == DEMO_PLAN["heater_1"]
+        assert abs(w["twin_tank_hot_1"]["T_top"] - w["tank_hot_1"]["T_top"]) < 1.0
+        assert abs(w["twin_chiller_1"]["Q_drive"] - w["chiller_1"]["Q_drive"]) < 20
+        assert abs(w["meter_in_3"]["flow"] - w["meter_in_2"]["flow"]) < 0.1
+
+
+# ----------------------------------------------------------------------------- settlement
 def _settle(pipe_idx, overclaim=0.0, seed=2):
-    rng = random.Random(seed)
+    s = sim(seed=seed, overclaim_pct=overclaim)
     p = pipes(DEP)[pipe_idx]
     kid_of = {m["id"]: m["device"] for _, m in iter_machines(DEP)}
-    src_of = {m["id"]: s["source"] for s, m in iter_machines(DEP)}
+    src_of = {m["id"]: s_["source"] for s_, m in iter_machines(DEP)}
     sent, recv = [], []
     for i in range(12):
         t = START + 5 * i
-        v = sim_nodes.plant_values(t, rng, overclaim)
+        v = s.window(t)
         for meter, rows in ((p.from_meter, sent), (p.to_meter, recv)):
             body = make_body(kid_of[meter], meter, i + 1, t * 1000, v[meter], src_of[meter])
             rows.append({"seq": i + 1, "ts": t * 1000, "body": body})
@@ -93,6 +225,12 @@ def test_overclaim_breaks_the_settlement():
     assert s["status"] == "mismatch" and s["loss_pct"] > 20
 
 
+# ----------------------------------------------------------------------------- runner
+def test_setpoint_options():
+    assert sim_nodes.parser({}).parse_args([]).setpoints == "builtin"
+    assert sim_nodes.parser({}).parse_args(["--setpoints", "nats"]).setpoints == "nats"
+
+
 def test_refuses_without_dev_mode(monkeypatch, capsys):
     monkeypatch.delenv("ARGONAUTS_DEV", raising=False)
     monkeypatch.setattr(sim_nodes, "load_env", lambda: {"ARGONAUTS_DEV": "0"})
@@ -100,59 +238,74 @@ def test_refuses_without_dev_mode(monkeypatch, capsys):
     assert "dev mode only" in capsys.readouterr().err
 
 
-def test_run_honours_count_and_stop(monkeypatch):
+class FakeNode:
+    kid, site, cut, mode = "esp32-02", "site2", False, "remote"
+
+    def __init__(self, sent):
+        self.sent = sent
+
+    def publish(self, values, now_ms):
+        self.sent.append(values["meter_out_1"]["flow"])
+
+    def set_cut(self, cut):
+        self.cut = cut
+
+    def close(self):
+        pass
+
+
+def _bare_sim(sent, count):
+    s = sim_nodes.Simulator.__new__(sim_nodes.Simulator)
+    s.nodes, s.interval, s.count, s.ticks = [FakeNode(sent)], 0.0, count, 0
+    s.overclaim_pct = s.twin_offset = 0.0
+    s.plant = sim(t0=None)
+    return s
+
+
+def test_run_honours_count_and_stop():
     """Regression: Simulator.run() used to ignore --count when called directly (ran forever)."""
-    import threading
     sent = []
-
-    class FakeNode:
-        kid = "esp32-01"
-
-        def publish(self, values, now_ms):
-            sent.append(now_ms)
-
-        def close(self):
-            pass
-    sim = sim_nodes.Simulator.__new__(sim_nodes.Simulator)
-    sim.nodes, sim.interval, sim.count, sim.ticks = [FakeNode()], 0.0, 3, 0
-    sim.overclaim_pct = sim.twin_offset = 0.0
-    sim.rng = random.Random(0)
-    sim.run()
-    assert sim.ticks == 3 and len(sent) == 3
+    s = _bare_sim(sent, 3)
+    s.run()
+    assert s.ticks == 3 and len(sent) == 3
     stop = threading.Event()
     stop.set()
-    sim.ticks = 0
-    sim.run(stop, 0)
-    assert sim.ticks == 0
+    s.ticks = 0
+    s.run(stop, 0)
+    assert s.ticks == 0
 
 
-def test_control_file_changes_the_running_simulation_and_stops_cleanly(tmp_path):
+def test_control_file_changes_the_running_simulation_cuts_and_stops(tmp_path):
     """scripts/demo.py drives the running simulator through --control (no restart)."""
-    import json
     sent = []
-
-    class FakeNode:
-        kid = "esp32-02"
-
-        def publish(self, values, now_ms):
-            sent.append(values["meter_out_1"]["flow"])
-
-        def close(self):
-            pass
     ctl = tmp_path / "ctl.json"
-    sim = sim_nodes.Simulator.__new__(sim_nodes.Simulator)
-    sim.nodes, sim.interval, sim.count, sim.ticks = [FakeNode()], 0.0, 2, 0
-    sim.overclaim_pct = sim.twin_offset = 0.0
-    sim.rng, sim.control, sim.sites = random.Random(0), ctl, ["site2"]
+    s = _bare_sim(sent, 2)
+    s.control, s.sites = ctl, ["site2"]
     ctl.write_text(json.dumps({"overclaim": 30, "twin_offset": 4}))
-    sim.run()
-    assert (sim.overclaim_pct, sim.twin_offset) == (30.0, 4.0) and min(sent) > 1.4   # 1.2 L/min * 1.3
+    s.run()
+    assert (s.overclaim_pct, s.twin_offset) == (30.0, 4.0) and min(sent) > 1.4   # 1.2 L/min * 1.3
+    ctl.write_text(json.dumps({"cut": ["site2"]}))
+    assert s.apply_control() is False and s.nodes[0].cut is True
+    ctl.write_text(json.dumps({"cut": []}))
+    assert s.apply_control() is False and s.nodes[0].cut is False
     ctl.write_text(json.dumps({"stop": ["site2"]}))
-    sim.ticks = 0
-    sim.run(count=5)
-    assert sim.ticks == 0                                    # stopped before publishing anything
+    s.ticks = 0
+    s.run(count=5)
+    assert s.ticks == 0                                      # stopped before publishing anything
     ctl.write_text("not json")                               # a half-written file is ignored
-    assert sim.apply_control() is False
+    assert s.apply_control() is False
+
+
+def test_setpoint_message_reaches_the_stm32():
+    """What the ESP32 does with argonauts/<site>/<machine>/setpoint (keeper format)."""
+    node = sim_nodes.Node.__new__(sim_nodes.Node)
+    node.plant, node.setpoints_rx = sim(plan=None), 0
+    msg = {"v": 1, "machine": "chiller_1", "var": "duty", "value": 0.4, "ttl_s": 60, "setpoint_id": 3}
+    node.on_setpoint("argonauts/site2/chiller_1/setpoint", json.dumps(msg).encode())
+    node.on_setpoint("argonauts/site2/chiller_1/setpoint", b"garbage")
+    node.on_setpoint("argonauts/site2/pump_2/setpoint", json.dumps(msg).encode())   # machine mismatch
+    assert node.setpoints_rx == 1 and node.plant.stm["esp32-02"].setpoints == {"chiller_1": 0.4}
+    assert node.plant.modes()["esp32-02"] == "remote"
 
 
 def test_clean_shutdown_continues_the_sequence(tmp_path):

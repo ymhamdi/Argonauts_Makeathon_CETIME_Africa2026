@@ -197,7 +197,7 @@ def test_every_simulated_machine_passes_the_value_check(ing, devices):
     import sim_nodes
     from argosec.siteconfig import machine_index
     idx = machine_index(SITE)
-    vals = sim_nodes.plant_values(T0, random.Random(1))
+    vals = sim_nodes.PlantSim(rng=random.Random(1), t0=T0 - 5, plan=sim_nodes.DEMO_PLAN).window(T0)
     for m, info in idx.items():
         ing.handle(tsubj(m), devices.env(info["device"], m, T0, vals[m]), int(T0 * 1000))
     assert ing.store.db.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == len(idx) == 16

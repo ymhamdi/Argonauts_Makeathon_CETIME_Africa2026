@@ -96,9 +96,10 @@ def test_simulated_twin_stays_within_thresholds_unless_offset():
     import sim_nodes
 
     def raised(offset):
-        tm, rng, out = TwinMonitor(DEP), random.Random(3), []
+        tm, out = TwinMonitor(DEP), []
+        sim = sim_nodes.PlantSim(rng=random.Random(3), t0=T0 - 5, plan=sim_nodes.DEMO_PLAN, twin_offset=offset)
         for i in range(60):
-            v = sim_nodes.plant_values(T0 + 5 * i, rng, twin_offset=offset)
+            v = sim.window(T0 + 5 * i)
             ts = int((T0 + 5 * i) * 1000)
             for m in v:
                 out += tm.observe(m, v[m], ts, ts)
