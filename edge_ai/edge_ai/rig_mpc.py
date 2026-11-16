@@ -68,6 +68,18 @@ def t_max_mpc_of(spec: RigSpec, cfg: Mapping[str, Any]) -> float:
     return float(cfg["T_max_mpc_fallback"])
 
 
+def pump1_candidates_of(cfg: Mapping[str, Any]) -> list[float]:
+    """pump_1 duties the MPC may choose: 0 (no flow, no heat in the pipe) or at least the
+    flowmeter's metered minimum. Below it the pipe meter reads under range and the period
+    is "unmetered" (no settlement), so such a candidate is a configuration error."""
+    lo = float(cfg["pump1_min_metered_duty"])
+    cands = [float(p) for p in cfg["pump1_candidates"]]
+    bad = [p for p in cands if 0.0 < p < lo]
+    if bad:
+        raise ValueError(f"pump1_candidates {bad} are below pump1_min_metered_duty {lo} (unmetered pipe)")
+    return cands
+
+
 def pump2_duty_of(spec: RigSpec, cfg: Mapping[str, Any]) -> float:
     """pump_2's fixed duty: a number, or "rig_model.DEMO_PLAN" (the simulator's demo plan)."""
     v = cfg["pump2_duty"]
@@ -100,6 +112,7 @@ class RigMPC:
         self.block = max(1, int(cfg.get("block_steps", 1)))
         self.bands = Bands.from_config(spec, cfg)
         self.pump2 = pump2_duty_of(spec, cfg)
+        self.pump1 = pump1_candidates_of(cfg)
 
     def _solve_one(self, p1: float, x0, th: RigTheta, t_now: float, Ta1: np.ndarray, Ta2: np.ndarray,
                    T_drive_meas: float, heater_ub: float, lift: float):
@@ -198,13 +211,13 @@ class RigMPC:
         lift = float(Ta2[0] - x0[self.spec.ix_cold])
         t0 = time.perf_counter()
         best, statuses = None, []
-        for p1 in self.cfg["pump1_candidates"]:
+        for p1 in self.pump1:
             r, st = self._solve_one(float(p1), x0, theta, t_now, Ta1, Ta2, T_drive_meas, heater_ub, lift)
             statuses.append(f"p1={p1}:{st}")
             if r is not None and (best is None or r["obj"] < best["obj"] - 1e-9):
                 best = r
         dt_s = time.perf_counter() - t0
-        n = len(self.cfg["pump1_candidates"])
+        n = len(self.pump1)
         if best is None:
             return Plan(False, "no_feasible_solution", {}, dt_s, n, notes=notes + statuses, rules=rules)
         rules["chiller_gated_step0"] = not best["allowed0"]

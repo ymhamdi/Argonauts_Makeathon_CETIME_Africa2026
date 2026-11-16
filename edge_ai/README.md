@@ -61,9 +61,16 @@ python scripts/demo.py sim
 .venv/Scripts/python.exe -m edge_ai.planner --dry-run      # first: decide and log only
 .venv/Scripts/python.exe -m edge_ai.planner                # then: send setpoint requests
 
+# Stage 3 GRU on the GPU (optional; RTX 50xx = compute capability 12.0 needs a CUDA >= 12.8 build of torch).
+# Use ONLY the PyTorch index: with --extra-index-url pypi.org, uv prefers PyPI and installs the CPU-only build.
+uv pip install --python .venv/Scripts/python.exe --reinstall-package torch "torch==2.14.1+cu130" --index-url https://download.pytorch.org/whl/cu130
+.venv/Scripts/python.exe -m edge_ai.train_gru --days 24 --epochs 40 --device cuda --out edge_ai/data/gru.pt
+
 # tests
 cd edge_ai && ../.venv/Scripts/python.exe -m pytest -q
 ```
+
+`train_gru` trains on **simulator data** (rig_model under thermostats), not on rig telemetry. `--device cuda` stops with an error if no GPU is usable; it never falls back to the CPU silently (`--device auto` does). Checkpoints are saved with CPU tensors, so a GPU-trained model loads anywhere. The planner still runs Stage 3 on persistence until the GRU is wired in and trained on recorded telemetry.
 
 Run the commands from the repo root as shown.
 

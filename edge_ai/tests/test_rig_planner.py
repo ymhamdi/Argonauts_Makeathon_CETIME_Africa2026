@@ -119,7 +119,7 @@ def test_stage2_identifies_rig_parameters_from_plantsim(spec):
     for k in range(int(1.5 * 3600 / 5)):
         if k % 120 == 0:  # change duties every 10 min to excite the regressions
             j = k // 120
-            for m, v in {"heater_1": (0.8, 0.4, 0.65)[j % 3], "pump_1": (0.6, 0.3, 0.9)[j % 3],
+            for m, v in {"heater_1": (0.8, 0.4, 0.65)[j % 3], "pump_1": (0.6, 0.5, 0.9)[j % 3],
                          "chiller_1": (0.2, 0.6, 0.0, 0.4)[j % 4], "pump_2": 0.6}.items():
                 keeper.request(m, v, 900, t)
         keeper.tick(t, plant)
@@ -160,7 +160,7 @@ def test_hot_ceiling_is_hard_T_max_mpc(spec):
     b = Bands.from_config(spec, cfg)
     assert spec.T_max_mpc is None and b.hot_hi == 55.0 and b.hot_ceiling_plan == 55.0 - cfg["ceiling_margin_K"]
     # cheap night price, warm tank, cold tank asking for heat: the plan may not go past the ceiling
-    mpc = _mpc(spec, horizon_s=3600 * 3, pump1_candidates=[0.3, 0.6])
+    mpc = _mpc(spec, horizon_s=3600 * 3, pump1_candidates=[0.5, 0.6])
     plan = mpc.solve(np.array([54.0, 53.5, 52.0, 12.5]), RigTheta.from_spec(spec), T0 + 2 * 3600, 24.0, 23.0,
                      50.0, False)
     assert plan.ok and plan.T_pred[0, 1:].max() <= b.hot_ceiling_plan + 1e-6, plan.T_pred[0].max()
@@ -172,6 +172,16 @@ def test_above_the_ceiling_heater_off(spec):
     plan = _mpc(spec, horizon_s=3600, pump1_candidates=[0.0]).solve(
         np.array([56.5, 55.0, 53.0, 11.0]), RigTheta.from_spec(spec), T0, 24.0, 23.0, 50.0, False)
     assert plan.ok and plan.duties["heater_1"] == 0.0 and plan.rules["above_ceiling_heater_off"]
+
+
+def test_pump1_never_below_the_metered_minimum(spec):
+    """YF-S201: pump_1 is 0 or >= 0.5 (else the pipe period is unmetered); bad configs are refused."""
+    mpc = _mpc(spec, horizon_s=3600)
+    assert all(p == 0.0 or p >= 0.5 for p in mpc.pump1)
+    plan = mpc.solve(np.array([52.0, 51.0, 50.0, 12.5]), RigTheta.from_spec(spec), T0, 24.0, 23.0, 48.0, False)
+    assert plan.ok and (plan.duties["pump_1"] == 0.0 or plan.duties["pump_1"] >= 0.5)
+    with pytest.raises(ValueError):
+        _mpc(spec, pump1_candidates=[0.0, 0.3, 0.6])
 
 
 def test_mpc_bad_state_sends_nothing(spec):
@@ -242,7 +252,7 @@ def test_mpc_starts_reheating_now_not_next_block(spec):
     degC). From that stuck state the MPC must start heating at step 0."""
     mpc = _mpc(spec)
     x0 = np.array([40.3, 40.0, 39.6, 16.6])
-    lc = loop_coeffs(spec, RigTheta.from_spec(spec), spec.flow_max_hot * 0.3)
+    lc = loop_coeffs(spec, RigTheta.from_spec(spec), spec.flow_max_hot * 0.5)
     plan = mpc.solve(x0, RigTheta.from_spec(spec), T0 + 16 * 3600, 24.0, 23.0,
                      affine(lc.T_drive, 40.3, 24.0, 23.0), False)
     assert plan.ok and plan.duties["heater_1"] > 0.45, plan.duties

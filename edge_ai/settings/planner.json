@@ -6,10 +6,12 @@
   "_block_steps_comment": "1 = every 5-min step is its own decision (no move-blocking). With blocks of 3 the 24 h PlantSim run of 2026-11-16 failed: the plan always scheduled the reheat for the next block, the receding horizon postponed it every 5 min, and the cold tank drifted to 22.5 degC (in band 56 %); see edge_ai/results/2026-11-16_rejected_block3/summary.md",
   "pump1_candidates": [
     0.0,
-    0.3,
+    0.5,
     0.6,
     0.9
   ],
+  "pump1_min_metered_duty": 0.5,
+  "_pump1_comment": "pump_1 is 0 (no heat in the pipe) or >= 0.5: the YF-S201 flowmeter reads from 1.0 L/min (= 0.5 x flow_max 2 L/min); below it the pipe_12 period is unmetered and not settled (Mayssam, 2026-11-16). The planner refuses candidates between 0 and 0.5.",
   "pump2_duty": "rig_model.DEMO_PLAN",
   "_pump2_duty_comment": "Fixed, not optimised (G1 decision 3): the simulator's demo-plan duty for pump_2, read from rig_model.DEMO_PLAN. pump_2 has no thermal effect in rig_model (Rig.step never reads it).",
   "T_max_mpc_fallback": 55.0,

@@ -1,40 +1,13 @@
 """Stage 3 forecaster. Training data come from the stack's rig model
-(security/tools/rig_model.py) under a thermostat schedule; the GRU test needs torch and
-is skipped without it."""
+(security/tools/rig_model.py) under a thermostat schedule (edge_ai.train_gru.rig_series).
+The GRU tests need torch and are skipped without it; the CUDA test also needs a GPU."""
 
 import numpy as np
 import pytest
 
 from edge_ai.gru import PersistenceForecaster, rmse_vs_persistence
-from edge_ai.rig import RigSpec, rig_module
-
-STEP = 900.0
-
-
-def _series(days: float, seed: int, dt: float = 10.0, every: float = 60.0):
-    """rig_model.Rig under on/off thermostats (heater on T_top, Peltier on T_cold): states
-    [hot layers top -> bottom, T_cold] every ``every`` s, averaged to STEP."""
-    RM, spec = rig_module(), RigSpec.from_contract()
-    rng = np.random.default_rng(seed)
-    rig = RM.Rig(spec.rig_params)
-    t0 = float(rng.uniform(0, 86400))
-    heat, cool = True, False
-    rows, ts = [], []
-    n, rec = int(days * 86400 / dt), int(every / dt)
-    for k in range(n):
-        t = t0 + k * dt
-        top, cold = rig.T[-1], rig.T_cold
-        heat = top < 45.0 or (heat and top < 54.0)
-        cool = cold > 12.0 or (cool and cold > 9.0)
-        rig.step(t, dt, {"heater": 0.9 if heat else 0.0, "pump_1": 0.6, "chiller": 1.0 if cool else 0.0,
-                         "pump_2": 0.6})
-        if k % rec == rec - 1:
-            rows.append([*reversed(rig.T), rig.T_cold])
-            ts.append(t + dt)
-    X, t = np.asarray(rows), np.asarray(ts)
-    m = int(STEP / every)
-    nn = len(t) // m
-    return X[: nn * m].reshape(nn, m, -1).mean(1), t[m - 1 :: m][:nn]
+from edge_ai.train_gru import STEP_S as STEP
+from edge_ai.train_gru import rig_series as _series
 
 
 def test_persistence_interface():
@@ -63,5 +36,29 @@ def test_gru_beats_persistence_and_roundtrips(tmp_path):
     assert out.shape == (8, X.shape[1]) and g.last_hidden.shape == (32,)
     path = tmp_path / "gru.pt"
     g.save(str(path))
-    g2 = GRUForecaster.load(str(path))
-    assert np.allclose(g2.predict(Xte[:16], tte[15]), out, atol=1e-6)
+    g2 = GRUForecaster.load(str(path), device="cpu")  # a GPU-trained checkpoint loads on the CPU
+    # same weights; cuDNN's GRU and the CPU kernel differ by ~3e-4 K in float32
+    assert np.allclose(g2.predict(Xte[:16], tte[15]), out, atol=1e-3)
+
+
+def test_gru_trains_on_cuda():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device")
+    from edge_ai.gru import GRUForecaster
+
+    X, t = _series(days=4, seed=1)
+    g = GRUForecaster(n_state=X.shape[1], step_s=STEP, horizon=4, lookback=8, hidden=16, device="cuda")
+    hist = g.fit([(X, t)], epochs=3)
+    assert hist["device"].startswith("cuda") and next(g.net.parameters()).is_cuda
+    assert g.predict(X[:8], t[7]).shape == (4, X.shape[1])
+
+
+def test_cuda_request_never_falls_back(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from edge_ai.gru import resolve_device
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert resolve_device("auto").type == "cpu"
+    with pytest.raises(RuntimeError):
+        resolve_device("cuda")

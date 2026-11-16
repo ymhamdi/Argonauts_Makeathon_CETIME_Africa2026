@@ -188,7 +188,10 @@ class RigSpec:
             "T_return_out": var(meter_out, "degC", has="return"),
             "flow_in": var(meter_in, "L/min"), "T_supply_in": var(meter_in, "degC", has="supply"),
             "T_return_in": var(meter_in, "degC", has="return"),
-            "T_drive": var(chiller, "degC", "measured"), "P_pelt": var(chiller, "W", "measured"),
+            "T_drive": (var(chiller, "degC", "measured") if any(
+                s["unit"] == "degC" and s["kind"] == "measured" for s in real[chiller]["var_specs"].values())
+                else var(meter_in, "degC", has="supply")),  # v4: T_drive = meter_in_2.T_supply (shared sensor)
+            "P_pelt": var(chiller, "W", "measured"),
             "Q_drive": var(chiller, "W", "estimated", has="drive"), "Q_cold": var(chiller, "W", "estimated", has="cold"),
             "COP_used": var(chiller, "ratio", "estimated"),
             "T_amb_hot": var(amb_hot, "degC"), "T_amb_cold": var(amb_cold, "degC"),
@@ -342,15 +345,23 @@ class LoopCoeffs:
 
 
 def loop_coeffs(spec: RigSpec, th: RigTheta, flow_lpm: float) -> LoopCoeffs:
-    with _rig(spec, th, 24.0, 23.0) as rig:
-        def drive(Tt, a1, a2):
-            d = rig.loop(max(flow_lpm, 0.0), Tt, a1, a2)
-            return 0.5 * (d["T_s2"] + d["T_r2"]), d["G"]
+    """T_drive exactly as rig_model reports it (the "T_drive" of Rig.step, evaluated with a
+    zero-length step so the state does not move), affine in T_top and the ambients."""
+    n = spec.n_layers
+    p1 = max(flow_lpm, 0.0) / spec.flow_max_hot if spec.flow_max_hot > 0 else 0.0
+    duty = {"heater": 0.0, "pump_1": p1, "chiller": 0.0, "pump_2": 0.0}
 
-        base, G = drive(50.0, 24.0, 23.0)
-        ct = drive(51.0, 24.0, 23.0)[0] - base
-        c1 = drive(50.0, 25.0, 23.0)[0] - base
-        c2 = drive(50.0, 24.0, 24.0)[0] - base
+    def drive(Tt, a1, a2):
+        with _rig(spec, th, a1, a2) as rig:
+            rig.T = [50.0] * (n - 1) + [float(Tt)]  # rig_model order bottom -> top; the pipe draws from the top
+            rig.T_cold, rig.ksd301_open = 12.0, False
+            out = rig.step(0.0, 0.0, duty, site_hot=spec.site_hot, site_cold=spec.site_cold)
+        return float(out["T_drive"]), float(out["G"])
+
+    base, G = drive(50.0, 24.0, 23.0)
+    ct = drive(51.0, 24.0, 23.0)[0] - base
+    c1 = drive(50.0, 25.0, 23.0)[0] - base
+    c2 = drive(50.0, 24.0, 24.0)[0] - base
     return LoopCoeffs(G, (ct, c1, c2), base - (ct * 50.0 + c1 * 24.0 + c2 * 23.0))
 
 
