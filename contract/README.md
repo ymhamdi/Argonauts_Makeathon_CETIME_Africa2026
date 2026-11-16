@@ -127,7 +127,8 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
 |---|---|---|---|
 | `argonauts.<site>.<machine>.telemetry` | ESP32 (MQTT, QoS 1) | signed envelope | every 5 s |
 | `argonauts.<site>.<machine>.heartbeat` | ESP32 (MQTT, QoS 0/1) | signed envelope, `values: {"mode": …}` (real nodes) or `{}` (twin) | every 5 s; machine **offline after 15 s** without one |
-| `argonauts.<site>.<machine>.setpoint` | controller | owned by control team | decisions every 5 min, current setpoint **republished every 10 s** (keep-alive); an ESP32 may only subscribe to its own machines' setpoints |
+| `argonauts.<site>.<machine>.setpoint_request` | planner (MPC / fixed schedule) | `{"value": 0.72, "ttl_s": 900, "ts": …, "plan_id": …}` (`docs/dashboard-api.md` §10) | any rate (decisions every 5 min); only the 4 real actuators |
+| `argonauts.<site>.<machine>.setpoint` | setpoint keeper (`controller` user) | `{"v":1,"machine","var":"duty","value","ttl_s":60,"setpoint_id",…}` (§10 of the dashboard doc) | on a change + **republished every 10 s** (keep-alive) until 15 min after the last request; mirrored to `twin_of` machines; an ESP32 may only subscribe to its own machines' setpoints |
 | `argonauts.<site>.<machine>.record` | gateway | record (§6) | measured sites only; one per machine per closed period |
 | `argonauts.<site>.<machine>.status` | gateway | online/offline (§7) | on change and every 30 s |
 | `argonauts.<site>.proof.status` | gateway | proof status (§8) | `kind: batch` or `kind: settlement` |
@@ -142,7 +143,8 @@ MQTT  argonauts/<site>/<machine>/telemetry   ==   NATS  argonauts.<site>.<machin
 |---|---|---|---|
 | `esp32-01`, `esp32-02`, `esp32-03` | MQTT only | its own machines' `.telemetry`, `.heartbeat` (its own site only, no wildcards) | its own machines' `.setpoint` |
 | `gateway` | NATS | per site: `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (measured) / `settlement_sim` (simulated) | per site: `*.telemetry`, `*.heartbeat` |
-| `controller` | NATS | per site: `*.setpoint` | per site: `*.telemetry`, `*.record`, `*.status`, `proof.status`, settlements, `alert` |
+| `controller` (setpoint keeper) | NATS | per site: `*.setpoint` (+ replies to requests) | per site: `*.setpoint_request` |
+| `planner` (Haffouz) | NATS | **only** `setpoint_request` of `heater_1`, `pump_1`, `chiller_1`, `pump_2` | per site: `*.telemetry`, `*.heartbeat`, `*.record`, `*.status`, `*.setpoint`, `proof.status`, settlements, `alert`; `_INBOX.>` (replies) |
 | `dashboard` | NATS / WebSocket | **nothing** | `argonauts.>` |
 
 ## 4. Signed envelope (`envelope.schema.json`)

@@ -1,7 +1,8 @@
 # infra/ — NATS (+MQTT, JetStream), Neo4j, TLS, users
 
 ```
-ESP32 --MQTT/TLS :8883--> NATS server (MQTT on, JetStream on) <--NATS/TLS :4222-- gateway, controller, dashboard
+ESP32 --MQTT/TLS :8883--> NATS server (MQTT on, JetStream on) <--NATS/TLS :4222-- gateway, keeper (controller),
+                                                                                   planner, dashboard
                                                              <--WebSocket/TLS :8443-- browser dashboard
 gateway --bolt--> Neo4j (127.0.0.1:7687)      gateway --gRPC/TLS--> Hedera testnet
 ```
@@ -33,7 +34,8 @@ refuses to generate permissions from an invalid site file.
 | `esp32-02` | MQTT only | `argonauts.site2.{chiller_1,tank_cold_1,pump_2,meter_in_2}.{telemetry,heartbeat}` | `argonauts.site2.{…}.setpoint` |
 | `esp32-03` (twin) | MQTT only | `argonauts.site3.{twin_*,meter_in_3}.{telemetry,heartbeat}` | `argonauts.site3.{…}.setpoint` |
 | `gateway` | NATS | per site: `*.record`, `*.status`, `proof.status`, `security.reject`, `alert`, `settlement` (site1/2) / `settlement_sim` (site3) | per site: `*.telemetry`, `*.heartbeat` |
-| `controller` | NATS | per site: `*.setpoint` | per site: `*.telemetry`, `*.record`, `*.status`, `proof.status`, settlements, `alert` |
+| `controller` (setpoint keeper) | NATS | per site: `*.setpoint` (+ replies) | per site: `*.setpoint_request` |
+| `planner` (Haffouz's MPC) | NATS | only `setpoint_request` of the 4 real actuators | per site: telemetry, heartbeat, record, status, setpoint, proof, settlements, alert; `_INBOX.>` |
 | `dashboard` | NATS, WebSocket | **deny `>`** | `argonauts.>` |
 
 Every device list is explicit (no wildcards): a device can only publish its own
@@ -63,7 +65,8 @@ Both files and every `*.key` are gitignored (`infra/.gitignore`).
   starts the real server with this config and checks: MQTT→NATS mapping over TLS, a
   device can't publish for another device's machine, devices can't use the NATS port,
   wrong password refused, dashboard can't publish, controller setpoint reaches the
-  device. (Run against nats-server v2.14.3: 5 passed.)
+  device, the planner cannot publish a setpoint and its request goes through the
+  keeper to the board. (Run against nats-server v2.14.3: 7 passed, 16 Nov.)
 
 Requires nats-server ≥ 2.14.3 (or 2.12.12): earlier versions have an MQTT subscribe
 ACL bypass (CVE-2026-58214).

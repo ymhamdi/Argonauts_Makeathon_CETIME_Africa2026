@@ -1,13 +1,15 @@
 # Running the stack on the demo laptop (Windows)
 
-Everything runs locally: NATS (TLS) and Neo4j in Docker, the gateway and the simulated
-nodes as Windows processes, Hedera testnet over the internet. One command per step:
-[`docs/demo-checklist.md`](demo-checklist.md).
+Everything runs locally: NATS (TLS) and Neo4j in Docker, the gateway, the setpoint
+keeper, the stand-in planner and the simulated nodes as Windows processes, Hedera
+testnet over the internet. One command per step: [`docs/demo-checklist.md`](demo-checklist.md).
 
 ```
  ESP32s / sim_nodes ──MQTT/TLS 8883──► NATS ──TLS 4222──► gateway ──► SQLite (gateway/data/argonauts.db)
-                                         │                   ├──outbox──► Neo4j (local, or AuraDB)
- dashboard ◄──WebSocket/TLS 8443 / NATS──┘                   └──outbox──► Hedera testnet topic 0.0.11444106
+        ▲                                │                   ├──outbox──► Neo4j (local, or AuraDB)
+        │ setpoint (every 10 s)          │                   └──outbox──► Hedera testnet topic 0.0.11444106
+        └──────────── keeper ◄─setpoint_request── planner (demo_planner.py / Haffouz's MPC)
+ dashboard ◄──WebSocket/TLS 8443 / NATS──┘
 ```
 
 ## 1. Once per laptop
@@ -16,7 +18,7 @@ nodes as Windows processes, Hedera testnet over the internet. One command per st
 |---|---|
 | Python venv | `py -3.12 -m venv .venv` then `.venv\Scripts\pip install -e security -e gateway` (+ `pytest`) |
 | Docker | Docker Engine inside **WSL Ubuntu** (installed here: `wsl -e docker version`). Docker Desktop works too: same compose file, call `docker compose` instead of `wsl docker compose` |
-| NATS users | `python infra/gen_auth.py`: users from `site.json`, passwords into `infra/.env`, bcrypt hashes into `infra/nats/auth.conf` |
+| NATS users | `python infra/gen_auth.py`: users from `site.json` (+ `controller` = keeper, `planner`), passwords into `infra/.env`, bcrypt hashes into `infra/nats/auth.conf`. After a change: restart NATS (`wsl --cd <repo>/infra -e docker compose restart nats`, or `demo.py stop --stack` + `start`) |
 | TLS | `sh infra/gen-certs.sh`: dev CA + server cert for `NATS_HOSTS` (at the venue: `python scripts/venue_wifi.py`, §5) |
 | Secrets | `infra/.env` only (gitignored): Hedera operator + topic, Neo4j password, NATS passwords. Never printed by any script |
 | Native NATS (for real ESP32s, §4) | `nats-server.exe` 2.14.3 in `%LOCALAPPDATA%\argonauts\nats\` |
@@ -24,11 +26,13 @@ nodes as Windows processes, Hedera testnet over the internet. One command per st
 ## 2. Start / stop
 
 ```powershell
-python scripts\demo.py start                # NATS + Neo4j containers (healthy), gateway in dev mode (1-min periods)
+python scripts\demo.py start                # NATS + Neo4j containers (healthy), gateway in dev mode (1-min periods),
+                                            #   setpoint keeper + stand-in planner (demo plan every 5 min)
 python scripts\demo.py start --native-nats  # same, NATS as a Windows process (real ESP32s on the WiFi, §4)
-python scripts\demo.py sim                  # 3 simulated nodes (or --nodes site3: only the twin)
-python scripts\demo.py status --links       # processes, containers, last batches + HashScan, outbox, Neo4j counts
-python scripts\demo.py stop                 # sims + gateway;  stop --stack: also the containers
+python scripts\demo.py start --no-planner   # Haffouz's planner sends the setpoint requests instead
+python scripts\demo.py sim                  # 3 simulated nodes, one process, one rig (or --nodes site3: only the twin)
+python scripts\demo.py status --links       # processes, containers, STM32 modes, keeper setpoints, batches, outbox, Neo4j
+python scripts\demo.py stop                 # sim + planner + keeper + gateway;  stop --stack: also the containers
 ```
 
 `demo.py` re-runs itself with `.venv\Scripts\python.exe`, starts background processes
@@ -114,6 +118,9 @@ the laptop the NTP server), client isolation (fallback: phone hotspot / travel r
 | Hedera only | everything else, incl. Neo4j (batches `state: retrying`) | roots, settlements, config/key entries; anchored later, **with their original period** (start/end are in the message) | `python scripts\resilience.py hedera` |
 | Internet entirely | NATS, ESP32s, gateway, records, local Neo4j, dashboard | Hedera (and AuraDB if used) | `python scripts\resilience.py internet` |
 | Gateway | ESP32s keep signing; nothing is ingested meanwhile | restart: anti-replay state and outbox are in SQLite | – |
+| Setpoint keeper | everything except setpoints: 60 s later every board is in `local_fallback` (its fixed schedule) | `demo.py start` restarts it; the planner's next request (≤ 5 min) restores `remote` | `gateway/tests/test_keeper.py` |
+| Planner | the keeper keeps the last plan alive **15 min**, then stops: boards in `local_fallback` 60 s later, on purpose | the next `setpoint_request` | `test_keeper.py` (stale stop) |
+| A board's network | its STM32 runs the rig; `local_fallback` 60 s after the last keep-alive | back online: `remote` on the next keep-alive (≤ 10 s), seq continuous | `python scripts\demo.py netcut` |
 
 Last real runs on this laptop (15 Nov, 3 simulated nodes, Hedera testnet, local Neo4j):
 
@@ -132,10 +139,12 @@ dead backend once per backoff (5 s doubling, max 30 s in dev mode, 300 s otherwi
 | Symptom | Check |
 |---|---|
 | `start`: docker FAIL | `wsl -e docker info`; `wsl --status`; is Ubuntu the default distro? |
+| STM32s stay `boot_safe` | no setpoint reaches them: `demo.py status` (keeper / planner up? setpoints listed?), `gateway\data\demo\keeper.log` (REJECT lines) |
+| planner: `Authorization Violation` | `NATS_PASS_PLANNER` new in `infra/.env` but NATS still has the old `auth.conf`: restart NATS |
 | containers `Up 1 second` again and again | no WSL keep-alive: `demo.py start` (or keep a WSL terminal open) |
 | `MQTT over TLS` FAIL | `infra/nats/certs/*` exist? `NATS_HOSTS` contains the host you use? `python scripts\venue_wifi.py` |
 | Neo4j FAIL right after start | it needs ~20 s; `start` retries for 60 s; `wsl -e docker logs argonauts-neo4j-1` |
 | batches stay `retrying` | `demo.py status` shows the outbox error; internet? `HEDERA_*` in `infra/.env`? |
 | one `replay` reject after a NATS restart | MQTT QoS 1 redelivery of an un-acked packet: harmless, the original was stored |
 | `clock_skew` rejects from a board | its SNTP: `watch_devices.py` shows the skew |
-| logs | `gateway\data\demo\gateway.log`, `sim-site*.log`, `wsl -e docker logs argonauts-nats-1` |
+| logs | `gateway\data\demo\gateway.log`, `keeper.log` (every setpoint change), `planner.log`, `sim.log`, `wsl -e docker logs argonauts-nats-1` |

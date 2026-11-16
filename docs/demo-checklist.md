@@ -9,6 +9,7 @@ dashboard receives: [`docs/dashboard-api.md`](dashboard-api.md).
 1. WiFi: `python scripts\venue_wifi.py`: new IP in the certificate; it prints what to set on each ESP32.
    Admin PowerShell once: the firewall rule it prints (venue WiFi = *Public* profile).
 2. `python scripts\demo.py start --native-nats` (real boards) or `python scripts\demo.py start` (simulation only).
+   It also starts the setpoint keeper and the stand-in planner (add `--no-planner` if Haffouz's MPC runs).
 3. Real boards: power them, then `python scripts\watch_devices.py --for 30`: every board PASS (signature, seq, skew).
    No boards: `python scripts\demo.py sim`.
 4. `python scripts\demo.py status --links`: everything `up`, outbox empty, Neo4j counts growing. Open the HashScan topic link and the dashboard.
@@ -17,12 +18,13 @@ dashboard receives: [`docs/dashboard-api.md`](dashboard-api.md).
 
 | # | Command | What the judges see on the dashboard | Time (dry runs) | If it fails |
 |---|---|---|---|---|
-| 1 | `python scripts\demo.py sim` (or the real boards already running; `sim --nodes site3` = only the twin) | 3 site tiles; 16 machines **online**, live values every 5 s; node mode badge `remote`; after ≤ 1 min the proof panel shows the batch **anchored** with its HashScan link (the command prints it too: open it) | 40–75 s (waits for the minute to close) | no anchor: `demo.py status` → outbox error. No internet: say "anchors queue" (row 8) and carry on |
+| 1 | `python scripts\demo.py sim` (or the real boards already running; `sim --nodes site3` = only the twin) | 3 site tiles; 16 machines **online**, live values every 5 s (hot tank ≈ 54 °C, ≈ 200 W down `pipe_12`, `Q_drive` ≈ 190 W, emulated `Q_cold` ≈ 130 W next to the Peltier's own 12 W); node mode badge `remote`; after ≤ 1 min the proof panel shows the batch **anchored** with its HashScan link (the command prints it too: open it) | 40–75 s (waits for the minute to close) | no anchor: `demo.py status` → outbox error. No internet: say "anchors queue" (row 8) and carry on |
 | 2 | `python scripts\demo.py tamper` | security feed: 3 rejects from `esp32-01`: `replay`, `bad_sig` ×2. Terminal: an edited value in a **copy** of the DB → verify says **TAMPERED** against the Hedera root | 10–30 s | DB part needs internet (mirror node) + one anchored batch from the last 4 min: show the packet rejects only |
 | 3 | `python scripts\demo.py overclaim` | pipe_12 goes **red**: `settlement_mismatch` (critical) on site1+site2, ~27 % loss vs 10 % tolerance, proof state **flagged** (never anchored as a settlement). Turns back to ok by itself | 30–150 s (dry runs: 58 s, 84 s; waits for the period) | no alert after 150 s: `demo.py overclaim --pct 60` |
-| 4 | `python scripts\demo.py netcut` | site2 tiles go **offline** after ~15 s, come back **online**; the sequence continues (13234 → 13235), nothing rejected | ~33 s | real boards: unplug esp32-02's power for 20 s instead and watch `watch_devices.py` |
+| 4 | `python scripts\demo.py netcut` | site2 off the network for 75 s: tiles **offline** after ~15 s; its STM32 gets no setpoint and goes **`local_fallback`** (amber) after 60 s; back **online** showing `local_fallback`, then **`remote`** on the next keep-alive (≤ 10 s); the sequence continues (14544 → 14545), nothing rejected | ~95 s | short version: `netcut --down 20` (offline/online, stays `remote`). Real boards: switch the router/hotspot off for 75 s and watch `watch_devices.py` |
 | 5 | `python scripts\demo.py divergence` | `twin_divergence` **raised** (twin tank T_top +4 °C vs measured, threshold 2 °C) on site1+site3, then **cleared** | ~9 s | `demo.py divergence --offset 8` |
 | 6 | `python scripts\demo.py badconfig` | terminal only: invalid `site.json` (chiller needs ≥ 75 °C, pipe delivers 55 °C) **REJECTED** with the reason, nothing anchored | < 1 s | – (offline, no dependency) |
+| 6b | (optional) `python scripts\demo_planner.py --once --set heater_1=0.5` | keeper log `CHANGE heater_1: 0.72 -> 0.5`; the heater's `duty` follows in the next 5 s window, the hot tank starts cooling slowly (2 L, minutes); the next plan (≤ 5 min) puts 0.72 back | < 2 s | – |
 | 7 | `python gateway\scripts\neo4j_check.py` | terminal + Neo4j browser (http://localhost:7474): Site → Machine → Record ← Batch → HederaReceipt, settlements between the two pipe meters | ~2 s | Neo4j down: records wait in the outbox (row 8) |
 | 8 | (story, optional) `python scripts\resilience.py neo4j` / `hedera` / `internet` | Neo4j killed / Hedera cut / no internet: tiles stay live, batches `retrying`, then everything lands later **with its original period** (mirror node check) | 2–4 min each | skip: all three passed on 15 Nov (docs/run.md §6) |
 
@@ -38,6 +40,7 @@ Whole sequence 1–6: `python scripts\demo.py all` (dry runs on 15 Nov: 188 s wi
 | Board rejected `clock_skew` | no internet for SNTP: see the NTP lines printed by `venue_wifi.py`, or run that node in simulation |
 | No internet at all | everything runs except Hedera: anchors queue (`status` shows `retrying`) and go out when the internet is back. Show yesterday's HashScan links in `docs/hedera.md` |
 | Gateway crashed | `demo.py start` (state is in SQLite: no data or seq lost) |
+| Boards stuck in `boot_safe` / `local_fallback` | `demo.py status`: keeper and planner up, setpoints listed? `demo.py start` restarts what is missing |
 | Anything weird | `demo.py stop`, then `start`, then `sim` (≈ 1 min) |
 
 After the demo: `python scripts\demo.py stop --stack`.

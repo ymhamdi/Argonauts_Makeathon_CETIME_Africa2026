@@ -1,0 +1,99 @@
+# Models (for Haffouz and Ons)
+
+What the planner sends, and the physical model the dev-mode simulator runs (so the MPC
+and the twin can be tested without the rig). Contract: `contract/site.example.json`;
+variables and units: [`docs/variables.md`](variables.md); UART and STM32 modes:
+[`docs/uart.md`](uart.md) §5.
+
+## 1. Planner → setpoint keeper (Haffouz)
+
+**Publish `setpoint_request` with the planner user; the keeper handles the 10 s keep-alive.**
+
+```
+your MPC / fixed schedule ──setpoint_request──► setpoint keeper ──setpoint every 10 s──► ESP32 ──UART──► STM32
+   (NATS user planner, any rate)                  (python -m argogw.keeper, user controller)
+```
+
+* Subject: `argonauts.<site>.<machine>.setpoint_request`, for `heater_1`, `pump_1`
+  (site1), `chiller_1`, `pump_2` (site2). NATS refuses anything else from `planner`,
+  including publishing `.setpoint` directly.
+* Payload: `{"value": 0.72, "ttl_s": 900, "ts": 1794821300000, "plan_id": "mpc-0905"}`.
+  Only `value` (duty 0..1) is required. `ttl_s` ≤ 900 (default 900): how long the keeper
+  may keep this value alive. `ts` = Unix ms when you decided (optional). `plan_id` ≤ 64
+  characters, shows up in the keeper log and in every setpoint.
+* Send one request per actuator per decision (every 5 min, `control.decision_period_s`).
+  Re-sending the same value is fine (it refreshes the 15 min).
+* Use `nc.request(...)` to get the answer: `{"ok": true, "setpoint_id": 12, "valid_until": …}`
+  or `{"ok": false, "reason": "out_of_range", "detail": "value 1.2 outside 0..1"}`.
+  Reasons: `unknown_machine`, `wrong_site`, `twin_machine`, `not_an_actuator`,
+  `malformed`, `bad_var`, `bad_value`, `out_of_range`, `bad_ttl`, `expired`, `clock_skew`.
+* **If your planner stops**, the keeper keeps the last plan alive for at most 15 min
+  (`control.setpoint_request_stale_s`), then stops; 60 s later the STM32 runs its local
+  fixed schedule (`local_fallback`). A stale plan is never followed for hours.
+* Do not address the twin (`twin_*`): the keeper mirrors each setpoint to the twin of
+  that machine, so the twin runs your plan too.
+* The STM32 always clips and keeps its interlocks (T_max, KSD301, T_drive_min, T_min):
+  a setpoint is a request.
+* Python (nats-py, inside an `async def`):
+
+```python
+import json, ssl, nats
+ctx = ssl.create_default_context(cafile="infra/nats/certs/ca.pem")
+nc = await nats.connect("tls://<laptop>:4222", tls=ctx, user="planner", password=NATS_PASS_PLANNER)
+for machine, site, duty in (("heater_1", "site1", 0.72), ("pump_1", "site1", 0.6),
+                            ("chiller_1", "site2", 0.2), ("pump_2", "site2", 0.6)):
+    r = await nc.request(f"argonauts.{site}.{machine}.setpoint_request",
+                         json.dumps({"value": duty, "plan_id": "mpc-0905"}).encode(), timeout=3)
+    print(machine, json.loads(r.data))
+```
+
+Until your planner runs, `scripts/demo_planner.py` does exactly this with a fixed plan
+(heater 0.72, pumps 0.6, Peltier 0.2). Start with `python scripts/demo.py start
+--no-planner` when yours takes over. The password is `NATS_PASS_PLANNER` in
+`infra/.env` (ask Mayssam; never in git or chat).
+
+## 2. Rig model of the simulator (`security/tools/rig_model.py`)
+
+Energy-balanced at every 1 s step: **heat in = heat stored + heat lost + heat sent**.
+Over a simulated hour with plan changes, the signed values balance within 0.1 %
+(`security/tests/test_sim_nodes.py`, fails above 5 %).
+
+| Part | Model | Parameters |
+|---|---|---|
+| Heater | `P = P_nominal · duty`; 70 % of it into the top layer (plume), 30 % into the middle | `P_nominal` 300 W |
+| Hot tank | 3 layers (bottom, middle, top), each `C/3`; return water enters the bottom, the pipe draws from the top; mixing 2 W/K between layers; loss `UA_loss/3 · (T_layer − T_amb)` | `volume_m3` 0.002 (C = 8.4 kJ/K), `UA_loss` 0.5 W/K |
+| Pump 1 / pipe flow | `flow = flow_max · duty` | `flow_max` 2 L/min |
+| pipe_12 | supply and return legs, each `T_out = T_amb + (T_in − T_amb)·exp(−UA_leg/ṁc_p)` | `UA_leg` 0.19 W/K: ≈ 5 % loss (`expected_loss_pct`) |
+| Node 2 drive exchanger | `Q_drive = UA_drive · (T_mean − T_amb)` (stands in for the absorption chiller's generator) | `UA_drive` 6.5 W/K |
+| Peltier | `P_peltier = P_nominal · duty`; real cooling `P · max(0, 0.7 − 0.02·lift) − 0.2·lift` (a few W), hot side on its own heatsink | `P_nominal` 60 W |
+| Cold tank | well mixed, `C dT/dt = UA_loss·(T_amb − T_cold) − Q_pelt` | `volume_m3` 0.001, `UA_loss` 0.3 W/K |
+| Ambient | drifts ±0.6 K over 2 h | site1 24 °C, site2 23 °C |
+| KSD301 | opens at 60 °C (top), closes at 50 °C, cuts the heater by itself | |
+
+With the demo plan (heater 0.72, pump 0.6, Peltier 0.2) the rig settles at: hot tank
+top 53.8 / middle 52.1 / bottom 51.4 °C, 216 W in, 14 W tank loss, **200 W sent**,
+2.4 K across `pipe_12` at 1.2 L/min, **189 W `Q_drive`** (5.4 % pipe loss), cold tank
+11.7 °C with the Peltier drawing 12 W. `Q_cold` = 0.7 × 189 = 132 W is the **emulated
+absorption chiller (software COP law), not the Peltier's real cooling** (≈ 3 W here).
+Heater at 100 % for hours: the STM32 cuts it at 59 °C, the KSD301 never opens.
+
+## 3. STM32 model (same file, `Stm32`)
+
+| Mode | When | Duties |
+|---|---|---|
+| `boot_safe` | after start, before the first setpoint | `duty_boot_safe`: heater 0, pumps 0.3, Peltier 0 |
+| `remote` | a setpoint arrived < 60 s ago | the setpoints (clipped to 0..1) |
+| `local_fallback` | 60 s without one | stand-in fixed schedule: heater 0.6, pumps 0.5, Peltier 0.25 (hot tank ≈ 49 °C) |
+
+Interlocks in every mode: heater 0 at `T_max − 1` (59 °C, released at 57 °C) and while
+the KSD301 is open; Peltier 0 below `T_drive_min` (45 °C) or at `T_min` (5 °C). The
+real fixed schedule is Haffouz's firmware (`docs/uart.md` §5.2); the simulator's is a
+conservative placeholder. `python scripts/demo.py netcut` shows the sequence on site2:
+offline, back in `local_fallback`, `remote` again on the next keep-alive.
+
+## 4. Twin (Ons)
+
+The simulated twin (`site3`) runs the same rig model with its own parameter estimates
+(`UA_loss` +10 %, `UA_drive` −3 %), fed with the mirrored setpoints; it has no pumps, so
+it assumes pump duty 0.6 in `remote`. It stays within the divergence thresholds of
+`site3` (2 °C, 25 W, 0.3 L/min, 0.1) unless `demo.py divergence` biases it.
