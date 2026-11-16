@@ -49,9 +49,9 @@ AMBIENT_BASE = {"site1": 24.0, "site2": 23.0, "site3": 23.5}
 AMBIENT_PHASE = {"site1": 0.0, "site2": 1800.0, "site3": 3600.0}
 
 # the STM32's local fixed schedule in local_fallback (stand-in for Haffouz's firmware):
-# conservative, keeps the hot tank well below the cutoff; pumps at 0.6 so pipe_12 flows
-# 1.2 L/min, inside the YF-S201 range (>= 1.0 L/min: settlements stay metered)
-FALLBACK = {"heater": 0.6, "pump": 0.6, "chiller": 0.25}
+# conservative, keeps the hot tank well below the cutoff (docs/uart.md section 5: the firmware
+# schedule). Pumps 0.5 = 1.0 L/min, the YF-S201 minimum: fallback periods may be unmetered
+FALLBACK = {"heater": 0.6, "pump": 0.5, "chiller": 0.25}
 # the plan the demo planner (scripts/demo_planner.py) and --setpoints builtin send:
 # hot tank near 54 degC, about 200 W down pipe_12, cold tank near 12 degC
 DEMO_PLAN = {"heater_1": 0.72, "pump_1": 0.6, "chiller_1": 0.2, "pump_2": 0.6}

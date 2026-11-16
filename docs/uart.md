@@ -38,7 +38,7 @@ sensors ─► STM32 (1 Hz read, interlocks, PWM) ─UART─► ESP32 (5 s windo
 |---|---|---|---|
 | 0 | 2 | SOF | `A5 5A` |
 | 2 | 1 | `ver` | `01` |
-| 3 | 1 | `type` | `10` telemetry node 1, `11` telemetry node 2, `20` setpoint, `21` setpoint ack |
+| 3 | 1 | `type` | `12` telemetry node 1 (v4), `13` telemetry node 2 (v4), `20` setpoint, `21` setpoint ack; `10`/`11` (v3 telemetry) are **rejected** |
 | 4 | 1 | `seq` | frame counter per direction, wraps at 255 (gap = lost frame) |
 | 5 | 1 | `len` | payload length N (≤ 64) |
 | 6 | N | payload | §4 / §5 |
@@ -85,44 +85,66 @@ setpoint it was asked for.
 The last column is how the ESP32 turns the 5 samples of a window into the signed value
 (`agg` in `site.json`, §4.3).
 
-### Telemetry node 1 (type 0x10)
+### Telemetry node 1 (type 0x12, v4)
 
 | # | Field | Type | Scale | Unit | Maps to | 5 s value |
 |---|---|---|---|---|---|---|
 | 1 | `t_ms` | `uint32` | 1 | ms | STM32 uptime (frame time; not sent to the laptop) | – |
 | 2 | `flags` | `uint8` | bit0 | bool | `heater_1.cutoff_tripped` (status bit: GPIO after the KSD301, debounced; bits 1–7 reserved, 0) | any |
 | 3 | `mode` | `uint8` | 1 | – | node control mode (§5.2), sent in the heartbeat of every machine of the node | last |
-| 4 | `P_heater` | `uint16` | 0.1 | W | `heater_1.P_heater` (**INA226** on the heater supply) | mean |
-| 5 | `duty` | `uint16` | 0.0001 | ratio | `heater_1.duty` (applied; 0 while `cutoff_tripped` or at the clamp, §5) | last |
-| 6 | `T_top` | `int16` | 0.01 | degC | `tank_hot_1.T_top` | mean |
-| 7 | `T_upper` | `int16` | 0.01 | degC | `tank_hot_1.T_upper` | mean |
-| 8 | `T_lower` | `int16` | 0.01 | degC | `tank_hot_1.T_lower` | mean |
-| 9 | `T_bot` | `int16` | 0.01 | degC | `tank_hot_1.T_bot` | mean |
-| 10 | `P_pump` | `uint16` | 0.1 | W | `pump_1.P_pump` (**estimated** `P_nominal × duty`, or `0xFFFF`: no power sensor on the pumps) | mean |
+| 4 | `present` | `uint8` | bits | – | optional sensors fitted: bit0 `pump_1.vib_rms`, bit1 `teg_1.V_teg` (bits 2–7 reserved, 0) | – |
+| 5 | `P_heater` | `uint16` | 0.1 | W | `heater_1.P_heater` (**INA226** on the heater supply) | mean |
+| 6 | `duty` | `uint16` | 0.0001 | ratio | `heater_1.duty` (applied; 0 while `cutoff_tripped` or at the clamp, §5) | last |
+| 7 | `T_top` | `int16` | 0.01 | degC | `tank_hot_1.T_top` | mean |
+| 8 | `T_upper` | `int16` | 0.01 | degC | `tank_hot_1.T_upper` | mean |
+| 9 | `T_lower` | `int16` | 0.01 | degC | `tank_hot_1.T_lower` | mean |
+| 10 | `T_bot` | `int16` | 0.01 | degC | `tank_hot_1.T_bot` | mean |
 | 11 | `duty` | `uint16` | 0.0001 | ratio | `pump_1.duty` | last |
-| 12 | `vib_rms` | `uint16` | 0.001 | m/s2 | `pump_1.vib_rms` (ADXL345 on the pump body, **optional**, logged only; `0xFFFF` if not fitted) | mean |
+| 12 | `vib_rms` | `uint16` | 0.001 | m/s2 | `pump_1.vib_rms` (ADXL345, **optional**: only if `present` bit0) | mean |
 | 13 | `flow` | `uint16` | 0.001 | L/min | `meter_out_1.flow`: flowmeter 1, YF-S201 (pipe_12 outlet). Also `pump_1.flow_rate` (`shared_sensor`): **not sent twice** | mean |
 | 14 | `T_supply` | `int16` | 0.01 | degC | `meter_out_1.T_supply` | mean |
 | 15 | `T_return` | `int16` | 0.01 | degC | `meter_out_1.T_return` | mean |
 | 16 | `T_amb` | `int16` | 0.01 | degC | `ambient_1.T_amb` (the node's one DS18B20 in the air) | mean |
-| 17 | `V_teg` | `int16` | 0.001 | V | `teg_1.V_teg` (TEG on the hot tank, **optional**, logged only; `0x8000` if not fitted) | mean |
+| 17 | `V_teg` | `int16` | 0.001 | V | `teg_1.V_teg` (TEG on the hot tank, **optional**: only if `present` bit1) | mean |
 
-Payload 34 bytes, frame 42 bytes (≈ 4 ms at 115200 baud). Example (mode `1` = remote):
+Payload 33 bytes, frame 41 bytes (≈ 4 ms at 115200 baud). Fixed layout: an optional
+field is always in the frame; **`present` says whether its sensor is fitted**. Bit clear →
+the ESP32 leaves the variable out of the packet (not fitted: optional, absent); bit set
+and `0xFFFF`/`0x8000` → `null` (fitted, no valid sample). `pump_1.P_pump` is not in the v4
+frame (optional, estimated: absent until a power sensor is fitted).
 
-```text node1
-A5 5A 01 10 2A 22 40 E2 01 00 00 01 70 08 20 1C 08 15 5D 14 12 14 15 14 24 00 70 17 46 05 B0 04 08 15 1A 14 24 09 F4 02 16 99
+Example A (mode `1` = remote, both optional sensors fitted):
+
+```text node1a
+A5 5A 01 12 2A 21 40 E2 01 00 00 01 03 70 08 20 1C 08 15 5D 14 12 14 15 14 70 17 46 05 B0 04 08 15 1A 14 24 09 F4 02 B5 29
 ```
-```json node1
+```json node1a
 {"heater_1": {"P_heater": 216.0, "duty": 0.72, "cutoff_tripped": false},
  "tank_hot_1": {"T_top": 53.84, "T_upper": 52.13, "T_lower": 51.38, "T_bot": 51.41},
- "pump_1": {"P_pump": 3.6, "duty": 0.6, "vib_rms": 1.35},
+ "pump_1": {"duty": 0.6, "vib_rms": 1.35},
  "meter_out_1": {"flow": 1.2, "T_supply": 53.84, "T_return": 51.46},
  "ambient_1": {"T_amb": 23.4},
  "teg_1": {"V_teg": 0.756},
  "heartbeat": {"mode": "remote"}}
 ```
 
-### Telemetry node 2 (type 0x11)
+Example B (mode `2` = local_fallback, schedule heater 0.6 / pump 0.5, but the KSD301 is
+open: `cutoff_tripped`, heater duty forced to 0; no ADXL345 and no TEG fitted, `present`
+= 0, their fields `FF FF` / `00 80` are ignored):
+
+```text node1b
+A5 5A 01 12 2B 21 40 E2 01 00 01 02 00 00 00 00 00 7C 17 D0 16 7F 15 8C 14 88 13 FF FF EC 03 7A 17 3F 16 6A 09 00 80 68 7F
+```
+```json node1b
+{"heater_1": {"P_heater": 0.0, "duty": 0.0, "cutoff_tripped": true},
+ "tank_hot_1": {"T_top": 60.12, "T_upper": 58.4, "T_lower": 55.03, "T_bot": 52.6},
+ "pump_1": {"duty": 0.5},
+ "meter_out_1": {"flow": 1.004, "T_supply": 60.1, "T_return": 56.95},
+ "ambient_1": {"T_amb": 24.1},
+ "heartbeat": {"mode": "local_fallback"}}
+```
+
+### Telemetry node 2 (type 0x13, v4)
 
 | # | Field | Type | Scale | Unit | Maps to | 5 s value |
 |---|---|---|---|---|---|---|
@@ -130,34 +152,55 @@ A5 5A 01 10 2A 22 40 E2 01 00 00 01 70 08 20 1C 08 15 5D 14 12 14 15 14 24 00 70
 | 2 | `flags` | `uint8` | – | – | reserved (0) | – |
 | 3 | `mode` | `uint8` | 1 | – | node control mode (§5.2), sent in the heartbeat of every machine of the node | last |
 | 4 | `P_peltier` | `uint16` | 0.1 | W | `chiller_1.P_peltier` (**estimated** `P_nominal × duty` by default; a power sensor later = `measured` in `site.json`, same field) | mean |
-| 5 | `duty` | `uint16` | 0.0001 | ratio | `chiller_1.duty` (applied; 0 while `T_drive < T_drive_min`, §5) | last |
+| 5 | `duty` | `uint16` | 0.0001 | ratio | `chiller_1.duty` (applied; 0 while the Peltier gates hold it off, §5) | last |
 | 6 | `T_cold` | `int16` | 0.01 | degC | `tank_cold_1.T_cold` | mean |
-| 7 | `P_pump` | `uint16` | 0.1 | W | `pump_2.P_pump` (**estimated** `P_nominal × duty`, or `0xFFFF`) | mean |
-| 8 | `duty` | `uint16` | 0.0001 | ratio | `pump_2.duty` | last |
-| 9 | `flow` | `uint16` | 0.001 | L/min | `meter_in_2.flow`: flowmeter 2, YF-S201 (pipe_12 inlet), a **different physical sensor** from flowmeter 1 | mean |
-| 10 | `T_supply` | `int16` | 0.01 | degC | `meter_in_2.T_supply`: the pipe inlet probe. Also `chiller_1.T_drive` (`shared_sensor`): **not sent twice** | mean |
-| 11 | `T_return` | `int16` | 0.01 | degC | `meter_in_2.T_return` | mean |
-| 12 | `T_amb` | `int16` | 0.01 | degC | `ambient_2.T_amb` (the node's one DS18B20 in the air) | mean |
+| 7 | `duty` | `uint16` | 0.0001 | ratio | `pump_2.duty` | last |
+| 8 | `flow` | `uint16` | 0.001 | L/min | `meter_in_2.flow`: flowmeter 2, YF-S201 (pipe_12 inlet), a **different physical sensor** from flowmeter 1 | mean |
+| 9 | `T_supply` | `int16` | 0.01 | degC | `meter_in_2.T_supply`: the pipe inlet probe. Also `chiller_1.T_drive` (`shared_sensor`): **not sent twice** | mean |
+| 10 | `T_return` | `int16` | 0.01 | degC | `meter_in_2.T_return` | mean |
+| 11 | `T_amb` | `int16` | 0.01 | degC | `ambient_2.T_amb` (the node's one DS18B20 in the air) | mean |
 
 No `Q_cold` field: node 2's **ESP32** computes `chiller_1.Q_drive`, `COP_used` and
 `Q_cold` at the end of each window (§4.3). No `T_drive` field: the drive temperature is
-the pipe inlet probe, signed once as `meter_in_2.T_supply` (§4.1). `pump_2.flow_rate`
-has no field either: pump_2 has no flowmeter (optional, `null`); nor `pump_2.vib_rms`
-(no ADXL345 on pump_2). Payload 24 bytes, frame 32 bytes. Example (here the STM32 sends
-no `P_pump` estimate, `FF FF` → `null`, and runs its local schedule, mode `2` =
-local_fallback):
+the pipe inlet probe, signed once as `meter_in_2.T_supply` (§4.1); the STM32 reads that
+same probe for the Peltier gate. `pump_2.flow_rate` (no flowmeter), `pump_2.vib_rms` (no
+ADXL345) and `pump_2.P_pump` have no field. Payload 22 bytes, frame 30 bytes.
 
-```text node2
-A5 5A 01 11 2B 18 40 E2 01 00 00 02 96 00 C4 09 92 04 FF FF 70 17 B0 04 00 15 1E 14 06 09 32 FF
+Example A (mode `1` = remote, the demo plan):
+
+```text node2a
+A5 5A 01 13 2C 16 40 E2 01 00 00 01 78 00 D0 07 92 04 70 17 B0 04 00 15 1E 14 06 09 6C 97
 ```
-```json node2
-{"chiller_1": {"P_peltier": 15.0, "duty": 0.25},
+```json node2a
+{"chiller_1": {"P_peltier": 12.0, "duty": 0.2},
  "tank_cold_1": {"T_cold": 11.7},
- "pump_2": {"P_pump": null, "duty": 0.6},
+ "pump_2": {"duty": 0.6},
  "meter_in_2": {"flow": 1.2, "T_supply": 53.76, "T_return": 51.5},
  "ambient_2": {"T_amb": 23.1},
- "heartbeat": {"mode": "local_fallback"}}
+ "heartbeat": {"mode": "remote"}}
 ```
+
+Example B (mode `0` = boot_safe after a reset: Peltier 0, pump 0.3; the inlet is cold,
+`T_drive` = 31.2 °C < 45: the Peltier gate holds it off anyway; 0.6 L/min is under the
+YF-S201 range, so this period's settlement will be `unmetered`):
+
+```text node2b
+A5 5A 01 13 2D 16 40 E2 01 00 00 00 00 00 00 00 30 07 B8 0B 58 02 30 0C 12 0C FC 08 2D BD
+```
+```json node2b
+{"chiller_1": {"P_peltier": 0.0, "duty": 0.0},
+ "tank_cold_1": {"T_cold": 18.4},
+ "pump_2": {"duty": 0.3},
+ "meter_in_2": {"flow": 0.6, "T_supply": 31.2, "T_return": 30.9},
+ "ambient_2": {"T_amb": 23.0},
+ "heartbeat": {"mode": "boot_safe"}}
+```
+
+**v3 frames are rejected:** types `0x10` / `0x11` (the v3 layouts: 3 hot-tank layers,
+`T_drive` and `P_pump` fields, no `present`) are counted as bad frames and never
+decoded, like a wrong CRC. A board with v3 firmware stays offline until flashed with v4.
+Reference codec and its tests: `gateway/tests/test_uart_doc.py` (decodes and re-encodes
+every example above, rejects `0x10`/`0x11`).
 
 ### 4.1 Shared sensors and flowmeters: one field per physical sensor
 
@@ -227,12 +270,12 @@ Q_cold   = COP_used * Q_drive         [W]
 
 `rho` (1.0 kg/L) and `c_p` (4186 J/(kg·K)) are `meter_in_2`'s parameters. The inputs
 are the `meter_in_2` window values the ESP32 signs in the same window, so anyone can
-recompute `Q_drive` and `Q_cold` from the two signed packets. With the node 2 example
+recompute `Q_drive` and `Q_cold` from the two signed packets. With node 2's example A
 above: `Q_drive = 1.2/60 · 1.0 · 4186 · (53.76 − 51.5) = 189.2 W`, `Q_cold = 0.7 · 189.2 =
 132.4 W`, signed as
-`{"P_peltier":15.0,"duty":0.25,"Q_drive":189.2,"COP_used":0.7,"Q_cold":132.4}`.
+`{"P_peltier":12.0,"duty":0.2,"Q_drive":189.2,"COP_used":0.7,"Q_cold":132.4}`.
 `Q_cold` is the **emulated absorption chiller** (software COP law), not the Peltier's
-real cooling: in the same window the Peltier draws `P_peltier` = 15 W and really
+real cooling: in the same window the Peltier draws `P_peltier` = 12 W and really
 removes only a few watts from the cold tank. Never read one as producing the other.
 A `null` meter value gives `null` `Q_drive`/`Q_cold`. When the RLS (later) refines the
 COP, `COP_nominal` is updated in `site.json` and on the ESP32: new windows carry the new
@@ -295,7 +338,26 @@ interlocks: a setpoint is a request, not a command. Hot side, three limits in a 
 
 Cold side: **the Peltier duty is forced to 0 while `T_drive < T_drive_min` (45 °C)**,
 `T_drive` being node 2's pipe inlet probe (`meter_in_2.T_supply`, same board), released
-at `T_drive_min + 1` (46 °C); also at `T_min` (5 °C) of the cold tank. The **KSD301 60 °C
+at `T_drive_min + 1` (46 °C); also at `T_min` (5 °C) of the cold tank.
+
+**Firmware summary (STM32, v4):**
+
+| Rule | Cut | Release | Source |
+|---|---|---|---|
+| Heater clamp on `tank_hot_1.T_top` | ≥ **59 °C** (`T_clamp`) | ≤ **57 °C** | `heater_1` params |
+| Heater while `cutoff_tripped` (KSD301 open, ≥ 60 °C) | duty 0 | contact closed again (≈ 50 °C) | `heater_1.T_max` |
+| Peltier gate on `T_drive` = `meter_in_2.T_supply` | < **45 °C** (`T_drive_min`) | ≥ **46 °C** | `chiller_1` params |
+| Peltier gate on `tank_cold_1.T_cold` | ≤ **5 °C** (`T_min`) | ≥ **6 °C** | `tank_cold_1` params |
+
+| Mode | Heater | Pumps | Peltier |
+|---|---|---|---|
+| `boot_safe` (`duty_boot_safe`) | 0 | 0.3 | 0 |
+| `local_fallback` (fixed schedule) | 0.6 | 0.5 | 0.25 |
+
+Interlocks apply in every mode, after the mode's duty. Pumps at 0.5 run pipe_12 at
+1.0 L/min, the YF-S201's minimum: fallback periods can come out `unmetered` (§4.1).
+
+The **KSD301 60 °C
 thermostat is a hard interlock in series with the heater power**: it cuts the heater by
 itself, with no software. The STM32 GPIO that reads the
 line after it (`cutoff_tripped`, debounced a few ms) is a **status bit for logging and
@@ -322,7 +384,7 @@ permissions protect it); the STM32 clipping is what keeps the rig safe.
 |---|---|---|---|
 | `0` | `boot_safe` | after power-on / reset, until the first valid setpoint | each at its `duty_boot_safe` (`site.json`): **heater 0, pumps 0.3, Peltier 0** |
 | `1` | `remote` | a valid setpoint arrived less than 60 s ago | the controller's setpoints (an actuator without one yet keeps its boot-safe duty) |
-| `2` | `local_fallback` | no valid setpoint for **60 s** (`ttl_s`) | the STM32's **local fixed schedule** (in its firmware, written by Haffouz; not all-off; pumps ≥ 0.5 keep the YF-S201 in range) |
+| `2` | `local_fallback` | no valid setpoint for **60 s** (`ttl_s`) | the STM32's **local fixed schedule** (in its firmware; not all-off): **heater 0.6, pumps 0.5, Peltier 0.25** |
 
 * The 60 s timer restarts on every valid setpoint frame of the node; the keep-alive
   (every 10 s) means 6 lost setpoints in a row before the fallback. The next valid
