@@ -136,14 +136,21 @@ cheap `P_pump` upgrade is an **INA219/INA226 current sensor on the pump driver l
 The chiller is one equation: `Q_cold = COP · Q_drive`, where `Q_drive` is the heat it
 receives from `pipe_12`. `T_drive` is its input side, `Q_cold` its output side.
 
+> **`Q_cold` = emulated absorption chiller (software COP law), not the Peltier's real
+> cooling.** The Peltier module is only the stand-in: its own electrical power is
+> `P_peltier` (measured, e.g. 12 W at duty 0.2) and it really removes a few watts from the
+> 1 L cold tank, while the emulated `Q_cold` is about 130 W (0.7 × ~190 W of `Q_drive`).
+> Show `Q_cold` and `P_peltier` side by side, labelled, and never as one producing the
+> other (nor `Q_cold / P_peltier` as a COP).
+
 | Variable | Unit | Kind | 5 s value | Produced by | Used by |
 |---|---|---|---|---|---|
 | `T_drive` | `degC` | measured | mean | STM32: temperature of the heat arriving from `pipe_12` (drive side) | MPC (runs only if `T_drive >= T_drive_min`), twin, dashboard |
-| `P_peltier` | `W` | measured | mean | STM32: power sensor on the Peltier supply | records (kWh), KPI, RLS (COP), twin, dashboard |
+| `P_peltier` | `W` | measured | mean | STM32: power sensor on the Peltier supply: the **Peltier's own electrical power** (shown next to `Q_cold`, never as its cause) | records (kWh), KPI (electricity), twin, dashboard |
 | `duty` | `ratio` | measured | last | STM32: its own PWM command, 0..1 | MPC, twin, dashboard |
 | `Q_drive` | `W` | **estimated** | formula | **node 2's ESP32**, every 5 s window: `meter.flow / 60 * meter.rho * meter.c_p * (meter.T_supply - meter.T_return)` = ṁ·c_p·ΔT of `meter_in_2` (`meter` = the pipe meter on the chiller's site port, same board), from the values `meter_in_2` signs in the same window | records (kWh of heat used), KPI, RLS (COP), twin, dashboard |
 | `COP_used` | `ratio` | **estimated** | formula | node 2's ESP32: `COP_nominal`, the value it used for `Q_cold` in this window, signed with it | records, RLS, dashboard |
-| `Q_cold` | `W` | **estimated** | formula | node 2's ESP32: `COP_used * Q_drive` (not sensed) | records (kWh of cold), KPI (cold delivered), twin, dashboard (label "estimated") |
+| `Q_cold` | `W` | **estimated** | formula | node 2's ESP32: `COP_used * Q_drive` (not sensed): **emulated absorption chiller (software COP law), not the Peltier's real cooling**; next to it the Peltier's own power `P_peltier` | records (kWh of cold), KPI (cold delivered), twin, dashboard (label "emulated chiller, estimated") |
 
 Parameters: `COP_nominal` ratio (**estimated_by: rls**, prior 0.7), `T_drive_min` °C
 (datasheet; scaled to 45 °C on the rig because the thermostat caps water at 60 °C),
@@ -197,9 +204,12 @@ compared with site1/site2.
 
 Decided (§7 of `docs/uart.md`); timings in `site.json` → `control`:
 
-* The controller decides every **5 min** (`decision_period_s` 300) and republishes the
-  current setpoint of every actuator (`heater`, `pump`, `chiller`: their `duty`)
-  every **10 s** (`setpoint_keepalive_s`) as a keep-alive.
+* The planner (MPC or fixed schedule) decides every **5 min** (`decision_period_s` 300)
+  and sends `setpoint_request`; the **setpoint keeper** republishes the current setpoint
+  of every actuator (`heater`, `pump`, `chiller`: their `duty`) every **10 s**
+  (`setpoint_keepalive_s`) as a keep-alive, and stops 15 min after the last request
+  (`setpoint_request_stale_s` 900) so the board falls back on purpose
+  (`docs/models.md`, `docs/dashboard-api.md` §10).
 * The STM32 reports its **control mode** in every UART frame and the ESP32 puts it in
   every heartbeat of the node's machines (`{"mode": "remote"}`); the gateway shows it in
   `<machine>.status`:

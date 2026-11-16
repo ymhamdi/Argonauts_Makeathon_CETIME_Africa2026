@@ -5,6 +5,7 @@ import re
 import sys
 from pathlib import Path
 
+from argogw.keeper import REQUEST_KEYS, SetpointKeeper
 from argogw.service import Gateway
 from gwfakes import FakeAnchor, FakeGraph
 
@@ -21,6 +22,12 @@ def doc_examples():
 
 
 def key_of(d):
+    if "setpoint_id" in d and "mirror_of" in d:
+        return "setpoint"
+    if "ok" in d:
+        return "setpoint_reply"
+    if "value" in d and set(d) <= REQUEST_KEYS:
+        return "setpoint_request"
     if "settlement" in d and isinstance(d["settlement"], dict):
         return "settlement"
     if "record" in d:
@@ -58,6 +65,12 @@ def published(settings, devices):
                                                                 devices.env(info["device"], m, t, hb), now=t)]
         out += [json.loads(p) for _, p in gw.tick(T0 + 60 * period + 66)]
         out += [json.loads(p) for _, p in gw.outbox_step(T0 + 60 * period + 67)]
+    # setpoint path: what scripts/demo_planner.py sends, what the keeper answers and publishes
+    keeper = SetpointKeeper(gw.dep)
+    request = {"value": 0.72, "ttl_s": 900, "ts": int(T0 * 1000), "plan_id": "demo-plan-102820"}
+    reply, pubs = keeper.request("argonauts.site1.heater_1.setpoint_request", json.dumps(request).encode(),
+                                 int(T0 * 1000))
+    out += [request, reply] + [json.loads(p) for _, p in pubs]
     e = devices.env("esp32-01", "heater_1", T0 + 130, {"P_heater": 290.0})
     gw.on_message("argonauts.site1.heater_1.telemetry", e, now=T0 + 130)
     out += [json.loads(p) for _, p in gw.on_message("argonauts.site1.heater_1.telemetry", e, now=T0 + 130)]
@@ -72,7 +85,7 @@ def test_every_doc_example_has_exactly_the_published_fields(settings, devices):
             inner = msg["settlement" if "settlement" in msg else "record"]
             real.setdefault(key_of(msg) + ":inner", set(inner))
     examples = doc_examples()
-    assert len(examples) == 10
+    assert len(examples) == 13
     seen = set()
     for ex in examples:
         k = key_of(ex)

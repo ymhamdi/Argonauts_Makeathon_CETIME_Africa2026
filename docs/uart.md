@@ -103,13 +103,13 @@ The last column is how the ESP32 turns the 5 samples of a window into the signed
 Payload 28 bytes, frame 36 bytes (≈ 3 ms at 115200 baud). Example (mode `1` = remote):
 
 ```text node1
-A5 5A 01 10 2A 1C 40 E2 01 00 00 01 C7 0B 34 21 22 15 EC 13 B6 12 24 00 70 17 B0 04 5E 15 62 11 24 09 91 D6
+A5 5A 01 10 2A 1C 40 E2 01 00 00 01 70 08 20 1C 07 15 5B 14 13 14 24 00 70 17 B0 04 07 15 16 14 24 09 89 3F
 ```
 ```json node1
-{"heater_1": {"P_heater": 301.5, "duty": 0.85, "cutoff_tripped": false},
- "tank_hot_1": {"T_top": 54.1, "T_mid": 51.0, "T_bot": 47.9},
+{"heater_1": {"P_heater": 216.0, "duty": 0.72, "cutoff_tripped": false},
+ "tank_hot_1": {"T_top": 53.83, "T_mid": 52.11, "T_bot": 51.39},
  "pump_1": {"P_pump": 3.6, "duty": 0.6},
- "meter_out_1": {"flow": 1.2, "T_supply": 54.7, "T_return": 44.5},
+ "meter_out_1": {"flow": 1.2, "T_supply": 53.83, "T_return": 51.42},
  "ambient_1": {"T_amb": 23.4},
  "heartbeat": {"mode": "remote"}}
 ```
@@ -139,13 +139,13 @@ pump_2 has no flowmeter (optional, `null`). Payload 26 bytes, frame 34 bytes. Ex
 schedule, mode `2` = local_fallback):
 
 ```text node2
-A5 5A 01 11 2B 1A 40 E2 01 00 00 02 B4 14 40 02 80 25 E8 03 FF FF 70 17 B0 04 2C 15 62 11 06 09 E6 8B
+A5 5A 01 11 2B 1A 40 E2 01 00 00 02 8F 14 96 00 C4 09 92 04 FF FF 88 13 B0 04 00 15 1E 14 06 09 52 A5
 ```
 ```json node2
-{"chiller_1": {"T_drive": 53.0, "P_peltier": 57.6, "duty": 0.96},
- "tank_cold_1": {"T_cold": 10.0},
- "pump_2": {"P_pump": null, "duty": 0.6},
- "meter_in_2": {"flow": 1.2, "T_supply": 54.2, "T_return": 44.5},
+{"chiller_1": {"T_drive": 52.63, "P_peltier": 15.0, "duty": 0.25},
+ "tank_cold_1": {"T_cold": 11.7},
+ "pump_2": {"P_pump": null, "duty": 0.5},
+ "meter_in_2": {"flow": 1.2, "T_supply": 53.76, "T_return": 51.5},
  "ambient_2": {"T_amb": 23.1},
  "heartbeat": {"mode": "local_fallback"}}
 ```
@@ -209,20 +209,26 @@ Q_cold   = COP_used * Q_drive         [W]
 `rho` (1.0 kg/L) and `c_p` (4186 J/(kg·K)) are `meter_in_2`'s parameters. The inputs
 are the `meter_in_2` window values the ESP32 signs in the same window, so anyone can
 recompute `Q_drive` and `Q_cold` from the two signed packets. With the node 2 example
-above: `Q_drive = 1.2/60 · 1.0 · 4186 · (54.2 − 44.5) = 812.1 W`, `Q_cold = 0.7 · 812.1 =
-568.5 W`, signed as
-`{"T_drive":53.0,"P_peltier":57.6,"duty":0.96,"Q_drive":812.1,"COP_used":0.7,"Q_cold":568.5}`.
+above: `Q_drive = 1.2/60 · 1.0 · 4186 · (53.76 − 51.5) = 189.2 W`, `Q_cold = 0.7 · 189.2 =
+132.4 W`, signed as
+`{"T_drive":52.63,"P_peltier":15.0,"duty":0.25,"Q_drive":189.2,"COP_used":0.7,"Q_cold":132.4}`.
+`Q_cold` is the **emulated absorption chiller** (software COP law), not the Peltier's
+real cooling: in the same window the Peltier draws `P_peltier` = 15 W and really
+removes only a few watts from the cold tank. Never read one as producing the other.
 A `null` meter value gives `null` `Q_drive`/`Q_cold`. When the RLS (later) refines the
 COP, `COP_nominal` is updated in `site.json` and on the ESP32: new windows carry the new
 `COP_used`; past signed values are never rewritten.
 
 ## 5. Setpoint (ESP32 → STM32) and ack (STM32 → ESP32)
 
-The controller publishes on `argonauts.<site>.<machine>.setpoint` (payload format owned
-by the control team; NATS lets only the `controller` user publish there and each ESP32
-subscribe only to its own machines). It **decides every 5 min** and **republishes the
-current setpoint of every actuator every 10 s** as a keep-alive (`site.json` →
-`control`). The ESP32 turns each valid setpoint into:
+The **planner** (Haffouz's MPC or fixed schedule, NATS user `planner`) **decides every
+5 min** and publishes `argonauts.<site>.<machine>.setpoint_request`. The **setpoint
+keeper** (`python -m argogw.keeper`, NATS user `controller`, the only one allowed to
+publish setpoints) validates it against `site.json` and **republishes the current
+setpoint of every actuator every 10 s** as a keep-alive on
+`argonauts.<site>.<machine>.setpoint`, for at most 15 min after the last request
+(`site.json` → `control`; payloads: `docs/dashboard-api.md` §10). Each ESP32 may
+subscribe only to its own machines' setpoints. The ESP32 turns each valid setpoint into:
 
 ### Setpoint (type 0x20)
 

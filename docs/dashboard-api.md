@@ -1,9 +1,10 @@
 # Dashboard API (for Youssef Atig)
 
 Everything the dashboard needs arrives on NATS. The dashboard only **reads**: its NATS
-user is denied every publish. All examples below are real messages produced by the
-gateway code (dev mode, 1-minute periods, the 3 simulated nodes); only the Hedera
-transaction ids were replaced by realistic ones.
+user is denied every publish. All examples below are **real messages captured on
+16 Nov 2026** from the running stack (gateway in dev mode with 1-minute periods, setpoint
+keeper, stand-in planner, the 3 simulated nodes on the energy-balanced rig model, Hedera
+testnet: the transaction ids and topic sequence numbers are real).
 
 Contract and rules behind these messages: [`contract/README.md`](../contract/README.md).
 Hedera topic: [`docs/hedera.md`](hedera.md).
@@ -28,8 +29,10 @@ for await (const m of nc.subscribe("argonauts.>")) {
 }
 ```
 
-Dev mode without hardware: `python -m argogw.main --dev --sim` (gateway + 3 simulated
-nodes, a packet every 5 s, 1-minute periods).
+Dev mode without hardware: `python scripts/demo.py start` then `python scripts/demo.py sim`
+(gateway, setpoint keeper, stand-in planner, 3 simulated nodes, a packet every 5 s,
+1-minute periods), or `python -m argogw.main --dev --sim` (gateway + nodes only, the
+plan built into the simulator).
 
 ## 2. Sites, machines, subjects
 
@@ -59,17 +62,19 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 | `argonauts.<site>.settlement_sim` | twin settlement (§7) | once per period, **site3 only** |
 | `argonauts.<site>.alert` | `settlement_mismatch`, `twin_divergence` (§8) | when it happens |
 | `argonauts.<site>.security.reject` | rejected packet (§9) | every rejection |
+| `argonauts.<site>.<machine>.setpoint_request` | the planner's request (§10) | every decision (5 min) |
+| `argonauts.<site>.<machine>.setpoint` | the setpoint the board follows (§10) | on a change + every 10 s |
 
 ## 3. Telemetry and heartbeat (raw, signed)
 
 `argonauts.site1.heater_1.telemetry`
 ```json
-{"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":1,\"ts\":1794600000000,\"source\":\"measured\",\"values\":{\"P_heater\":255.111,\"duty\":0.85,\"cutoff_tripped\":false}}", "sig": "IbgTxIvxZTPSbT/M6EMLVNyBESfdB1C89+RHIO+1FtVU6+2Hi3BwWC11dk9WY7nBhNQZWRITxh7V8PIq5LqyCQ=="}
+{"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":17467,\"ts\":1794821933205,\"source\":\"measured\",\"values\":{\"P_heater\":215.689,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "hJcyDTn/U8IjMOkLzRt8xUE9/CcKpRn6+vhjviMkiIsw94IciX7WhpBzPIxEf3E/PyeFJEX7tNS/8ILbItUdCw=="}
 ```
 
 `argonauts.site1.heater_1.heartbeat`
 ```json
-{"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":2,\"ts\":1794600000000,\"source\":\"measured\",\"values\":{\"mode\":\"remote\"}}", "sig": "HTbvYMdWuDQFRzYIZcb5sqpKcq68n25ZfT4u631x7grba/V+akmrwsa4blLeoMsa/fObix89AlrGg4/bsQZmDg=="}
+{"v": 1, "kid": "esp32-01", "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":17468,\"ts\":1794821933205,\"source\":\"measured\",\"values\":{\"mode\":\"remote\"}}", "sig": "UPCaqRjj4D4ZGMpYxxsR8dlgdqdAZcCwxj3w/c5mRst0rniy94NlkueC5V7w+e6jABF1azHhQGON0G4eP+M1CA=="}
 ```
 
 * `body` is a **string**: `JSON.parse(msg.body)` to get `{device, machine, seq, ts, source, values}`.
@@ -82,7 +87,12 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 * `chiller_1.Q_drive`, `COP_used` and `Q_cold` are **estimated** by node 2's ESP32 from
   the pipe meter `meter_in_2` in the same window: `Q_drive = ṁ·c_p·(T_supply − T_return)`,
   `Q_cold = COP_used × Q_drive` (`COP_used` = the COP it used). Label them "estimated",
-  never as sensors. `P_pump` is **estimated and
+  never as sensors.
+* **`Q_cold` = emulated absorption chiller (software COP law), not the Peltier's real
+  cooling.** Show it next to the Peltier's own electrical power `chiller_1.P_peltier`
+  (measured), both labelled, e.g. "emulated chiller: Q_cold 132 W (from Q_drive 189 W,
+  COP 0.7)" and "Peltier module: 12 W electric". The Peltier really removes only a few
+  watts from the cold tank: never plot one as produced by the other, never divide them. `P_pump` is **estimated and
   optional** (no power sensor on the pumps: `P_nominal × duty` or `null`).
   `heater_1.cutoff_tripped` is a **status** bit (thermostat open), not a measurement.
 * **Shared flowmeter:** `pump_1` never sends `flow_rate`: its flowmeter *is*
@@ -101,7 +111,7 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 
 `argonauts.site1.heater_1.status`
 ```json
-{"machine": "heater_1", "online": true, "last_seen": 1794600000000, "mode": "remote", "ts": 1794600000000}
+{"machine": "heater_1", "online": true, "last_seen": 1794821933261, "mode": "remote", "ts": 1794821934673}
 ```
 `online: false` after 15 s without a verified heartbeat. `last_seen` is ms (or `null`).
 Also published whenever `mode` changes.
@@ -111,7 +121,7 @@ Also published whenever `mode` changes.
 | `mode` | Meaning | Show |
 |---|---|---|
 | `"remote"` | the controller's setpoints arrive (republished every 10 s) | normal (green) |
-| `"local_fallback"` | no valid setpoint for **60 s**: the STM32 runs its own fixed schedule | warning: controller lost (amber) |
+| `"local_fallback"` | no valid setpoint for **60 s** (network cut, keeper down, or the planner silent for 15 min): the STM32 runs its own fixed schedule | warning: controller lost (amber) |
 | `"boot_safe"` | STM32 just started, no setpoint yet: heater 0, pumps 0.3, Peltier 0 | starting (grey) |
 | `null` | never reported (the twin has no STM32) | nothing |
 
@@ -124,24 +134,24 @@ Published when a period closes (15 min; 1 min in dev mode), one per machine.
 ```json
 {
   "record": {
-    "avg": {"P_pump": 3.6, "duty": 0.6, "flow_rate": 1.2135},
+    "avg": {"P_pump": 3.6, "duty": 0.6, "flow_rate": 1.199417},
     "device": "esp32-01",
     "kwh": {"P_pump": 5.5e-05},
     "machine": "pump_1",
-    "max": {"P_pump": 3.6, "duty": 0.6, "flow_rate": 1.227},
-    "min": {"P_pump": 3.6, "duty": 0.6, "flow_rate": 1.2},
+    "max": {"P_pump": 3.6, "duty": 0.6, "flow_rate": 1.204},
+    "min": {"P_pump": 3.6, "duty": 0.6, "flow_rate": 1.192},
     "n": 12,
-    "period_end": 1794600060,
-    "period_start": 1794600000,
-    "raw_digest": "cb0029a65aa0f3e12ba747f0bf52e3c7237d9803b607a5b7c50015786c1c1428",
-    "seq_first": 5,
-    "seq_last": 115,
+    "period_end": 1794821940,
+    "period_start": 1794821880,
+    "raw_digest": "d91b811b7c1d6cce1576eda4f1491177867060b2729c28cda3144a0735f8c6d2",
+    "seq_first": 17371,
+    "seq_last": 17481,
     "shared": {"flow_rate": "meter_out_1.flow"},
     "site": "site1",
     "v": 2
   },
-  "leaf": "e8f61d593994d34dfd8f8306eb3f78b23db792c113dceb79ccae809d81b4e00a",
-  "batch": "site1:1794600000",
+  "leaf": "e37a4bb95e0109b61916165a757542f8504b11b7f63020a7e66ac4c96b641d3c",
+  "batch": "site1:1794821880",
   "index": 3
 }
 ```
@@ -167,14 +177,14 @@ Published when a period closes (15 min; 1 min in dev mode), one per machine.
 {
   "kind": "batch",
   "site": "site1",
-  "batch": "site1:1794600000",
-  "root": "b640e6c7f3d6f79a99dc18f93d8d9831a454c963002d699e7860b29a5166cc66",
+  "batch": "site1:1794821880",
+  "root": "de2cf5cf98ee84ac7ffed5fdc70c54c6572c0552ed8bb195876c0bf9c9578f40",
   "n": 5,
   "state": "anchored",
-  "hedera": {"topic": "0.0.11444106", "seq": 5, "tx": "0.0.9397741@1794600066.512345678"},
-  "neo4j": "pending",
+  "hedera": {"topic": "0.0.11444106", "seq": 175, "tx": "0.0.9397741@1794821944.278270959"},
+  "neo4j": "written",
   "attempts": 1,
-  "ts": 1794600067000
+  "ts": 1794821954746
 }
 ```
 Just after closing, the same batch arrives with `"state": "pending"`, `"hedera": null`.
@@ -184,18 +194,18 @@ Just after closing, the same batch arrives with `"state": "pending"`, `"hedera":
 {
   "kind": "settlement",
   "type": "settlement",
-  "id": "pipe_12:1794600000",
+  "id": "pipe_12:1794821880",
   "pipe": "pipe_12",
   "from": "site1",
   "to": "site2",
   "status": "ok",
   "mismatch": false,
   "state": "anchored",
-  "sha256": "2ff26f00ade0042581260098d2b31ed26af62fd2b3d699a1baa339ce56845861",
-  "hedera": {"topic": "0.0.11444106", "seq": 7, "tx": "0.0.9397741@1794600066.723456789"},
-  "neo4j": "written",
+  "sha256": "b2e8633cad362dea5967148b1bf37c6019cd8672d7a8b2a8d4222b71e6d4fdb0",
+  "hedera": {"topic": "0.0.11444106", "seq": 177, "tx": "0.0.9397741@1794821948.740539789"},
+  "neo4j": "pending",
   "attempts": 1,
-  "ts": 1794600067000
+  "ts": 1794821956731
 }
 ```
 A mismatch: `"status": "mismatch", "mismatch": true, "state": "flagged", "hedera": null`.
@@ -220,26 +230,26 @@ returns its `consensus_timestamp`; then `https://hashscan.io/testnet/transaction
 {
   "settlement": {
     "carrier": "heat",
-    "e_received_kwh": 0.011489,
-    "e_sent_kwh": 0.012103,
+    "e_received_kwh": 0.002875,
+    "e_sent_kwh": 0.003043,
     "expected_loss_pct": 5.0,
-    "id": "pipe_12:1794600000",
+    "id": "pipe_12:1794821880",
     "kind": "physical",
     "lambda": null,
-    "loss_pct": 5.074585,
+    "loss_pct": 5.5298,
     "margin_pct": 5.0,
-    "period_end": 1794600060,
-    "period_start": 1794600000,
+    "period_end": 1794821940,
+    "period_start": 1794821880,
     "pipe": "pipe_12",
     "reason": null,
-    "received": {"kwh": 0.011489, "meter": "meter_in_2", "n": 12, "raw_digest": "b23ba03df968ddb4e895eab5c18feb6d1faaae22641bf6a0fcad2385855f1bd1", "seq_first": 7, "seq_last": 117, "site": "site2", "source": "measured"},
-    "sent": {"kwh": 0.012103, "meter": "meter_out_1", "n": 12, "raw_digest": "e0180dfff61937acdd17bcfe9c1c5d6ec35655f45e9f9c2e15226cf1ac447960", "seq_first": 7, "seq_last": 117, "site": "site1", "source": "measured"},
+    "received": {"kwh": 0.002875, "meter": "meter_in_2", "n": 12, "raw_digest": "fbae6c86ef5e6d67c84fc773c1274b4578bfb0ca8845277818d1b0894782d794", "seq_first": 14999, "seq_last": 15109, "site": "site2", "source": "measured"},
+    "sent": {"kwh": 0.003043, "meter": "meter_out_1", "n": 12, "raw_digest": "4f8da1f07d82cf380ffdb2de6c301cd125568a048471cc46eaf20aacd7f7fbc3", "seq_first": 17369, "seq_last": 17479, "site": "site1", "source": "measured"},
     "status": "ok",
     "tolerance_pct": 10.0,
     "type": "settlement",
     "v": 1
   },
-  "sha256": "2ff26f00ade0042581260098d2b31ed26af62fd2b3d699a1baa339ce56845861",
+  "sha256": "b2e8633cad362dea5967148b1bf37c6019cd8672d7a8b2a8d4222b71e6d4fdb0",
   "state": "pending"
 }
 ```
@@ -247,7 +257,7 @@ returns its `consensus_timestamp`; then `https://hashscan.io/testnet/transaction
   over the period. `loss_pct = (sent − received) / sent × 100`.
 * `status: "ok"` if `−margin_pct ≤ loss_pct ≤ tolerance_pct`, else `"mismatch"` with a
   `reason`, e.g. site1 over-claiming:
-  `"e_sent_kwh": 0.01659, "e_received_kwh": 0.012122, "loss_pct": 26.932548, "status": "mismatch", "reason": "loss 26.9 % outside [-5.0, 10.0] %"` and `"state": "flagged"`.
+  `"e_sent_kwh": 0.003752, "e_received_kwh": 0.002865, "loss_pct": 23.655268, "status": "mismatch", "reason": "loss 23.7 % outside [-5.0, 10.0] %"` and `"state": "flagged"`.
 * `lambda`: ADMM price, `null` until ADMM runs.
 * **Twin**: `argonauts.site3.settlement_sim` carries the same JSON with
   `"type": "settlement_sim"`, `"kind": "virtual"`, `"pipe": "pipe_13"`,
@@ -261,18 +271,18 @@ returns its `consensus_timestamp`; then `https://hashscan.io/testnet/transaction
 {
   "type": "settlement_mismatch",
   "severity": "critical",
-  "settlement": "pipe_12:1794600060",
+  "settlement": "pipe_12:1794821940",
   "settlement_type": "settlement",
   "pipe": "pipe_12",
   "from": "site1",
   "to": "site2",
-  "period_start": 1794600060,
-  "e_sent_kwh": 0.01659,
-  "e_received_kwh": 0.012122,
-  "loss_pct": 26.932548,
+  "period_start": 1794821940,
+  "e_sent_kwh": 0.003752,
+  "e_received_kwh": 0.002865,
+  "loss_pct": 23.655268,
   "tolerance_pct": 10.0,
-  "reason": "loss 26.9 % outside [-5.0, 10.0] %",
-  "ts": 1794600126000
+  "reason": "loss 23.7 % outside [-5.0, 10.0] %",
+  "ts": 1794822010404
 }
 ```
 For the twin (`settlement_sim`) the same alert comes on `argonauts.site3.alert` with
@@ -290,11 +300,11 @@ For the twin (`settlement_sim`) the same alert comes on `argonauts.site3.alert` 
   "twin": "twin_tank_hot_1",
   "variable": "T_top",
   "unit": "degC",
-  "measured": 54.348,
-  "simulated": 58.309,
-  "diff": 3.961,
+  "measured": 53.436,
+  "simulated": 58.018,
+  "diff": 4.582,
   "threshold": 2.0,
-  "ts": 1794600060000
+  "ts": 1794822013992
 }
 ```
 One `"raised"` when |twin − measured| goes above the threshold of the variable's unit
@@ -306,20 +316,61 @@ state per (`twin`, `variable`).
 
 `argonauts.site1.security.reject`
 ```json
-{"kid": "esp32-01", "subject": "argonauts.site1.heater_1.telemetry", "reason": "replay", "ts": 1794600130000}
+{"kid": "esp32-01", "subject": "argonauts.site1.heater_1.telemetry", "reason": "replay", "ts": 1794821938545}
 ```
 `reason`: `malformed`, `unknown_kid`, `bad_sig`, `kid_mismatch`, `machine_not_allowed`,
 `subject_mismatch`, `source_mismatch` (e.g. the twin claiming "measured"), `bad_values`
 (a variable not in the machine's type, a number where a `bool` is expected or the
 reverse, `duty` outside 0..1), `replay`, `clock_skew`, `late`. `kid` may be `null` for unreadable packets.
 
-## 10. Checklist for the dashboard
+## 10. Setpoints (planner → keeper → board)
+
+```
+planner (MPC / fixed schedule) ─setpoint_request─► setpoint keeper ─setpoint (now + every 10 s)─► ESP32 ─UART─► STM32
+  NATS user `planner`                               `python -m argogw.keeper`, NATS user `controller`
+```
+
+The dashboard sees both (read-only). Show per actuator: requested vs applied duty
+(`setpoint.value` vs the machine's telemetry `duty`), `plan_id`, and how long the plan
+stays valid (`valid_until`).
+
+`argonauts.site1.heater_1.setpoint_request` (from the planner):
+```json
+{"value": 0.72, "ttl_s": 900, "ts": 1794822201074, "plan_id": "demo-plan-104320"}
+```
+`value` duty 0..1 (required); `ttl_s` ≤ 900 (default 900); `ts` ms; `plan_id` ≤ 64 chars.
+Only `heater_1`, `pump_1`, `chiller_1`, `pump_2` (NATS enforces it).
+
+Reply to a `request()` (the planner only):
+```json
+{"ok": true, "machine": "heater_1", "value": 0.72, "setpoint_id": 17, "valid_until": 1794823113257}
+```
+or `{"ok": false, "reason": "out_of_range", "detail": "value 1.2 outside 0..1"}`. Reasons:
+`unknown_machine`, `wrong_site`, `twin_machine`, `not_an_actuator`, `malformed`,
+`bad_var`, `bad_value`, `out_of_range`, `bad_ttl`, `expired`, `clock_skew`.
+
+`argonauts.site1.heater_1.setpoint` (from the keeper; the ESP32 turns it into the UART
+setpoint frame, `docs/uart.md` §5):
+```json
+{"v": 1, "machine": "heater_1", "var": "duty", "value": 0.72, "ttl_s": 60, "setpoint_id": 9, "plan_id": "demo-plan-103820", "valid_until": 1794822800891, "mirror_of": null, "ts": 1794821941456}
+```
+* Sent at once when the value changes, then **every 10 s** with the same `setpoint_id`
+  (keep-alive). `ttl_s` 60 = the STM32's timeout (`local_fallback` after 60 s without one).
+* Sent until `valid_until`: the request's `ttl_s`, at most **15 min** after the planner's
+  last request (`control.setpoint_request_stale_s`). Then the keeper stops and the board
+  falls back to its schedule on purpose instead of following a stale plan.
+* `mirror_of`: `null` for a real machine. The twin gets the same setpoint
+  (`argonauts.site3.twin_heater_1.setpoint`, `"mirror_of": "heater_1"`): show it in the twin view only.
+
+## 11. Checklist for the dashboard
 
 - 3 site tiles (`site3` visibly marked as *digital twin*), machines online/offline from `.status`,
   and the node's control **mode** badge (`remote` / `local_fallback` / `boot_safe`, §4) on site1 and site2.
 - Pipe `pipe_12`: last settlement (`e_sent_kwh`, `e_received_kwh`, `loss_pct`, status colour).
 - Twin vs reality: plot twin and measured telemetry of each `twin_of` pair; show `twin_divergence` alerts.
 - Units from `docs/variables.md` / `machine_types`; mark `Q_drive`, `Q_cold`, `COP_used` and `P_pump` as estimated; `T_amb` per site.
+- `Q_cold` labelled "emulated absorption chiller (software COP law)", with the Peltier's own `P_peltier` next to it, never one as the cause of the other.
+- Setpoints (§10): requested vs applied duty per actuator, `plan_id`, plan valid until; amber when a node is in `local_fallback`.
 - `cutoff_tripped` as a safety status light (the KSD301 thermostat cuts the heater by itself).
 - Pump 1 flow = `meter_out_1.flow` (shared sensor); pump 2 flow "n/a" (no flowmeter).
 - Proof panel: latest batch per site + latest settlement, `state` colours, HashScan links.
