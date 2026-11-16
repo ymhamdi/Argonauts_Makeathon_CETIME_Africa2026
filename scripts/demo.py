@@ -2,10 +2,12 @@
 """ARGONAUTS Makeathon demo runner: one command per demo, each ends with PASS/FAIL lines.
 
     python scripts/demo.py start        # NATS + Neo4j (Docker in WSL) + gateway (dev mode: 1-min periods)
+                                        #   + setpoint keeper + stand-in planner (demo plan)
     python scripts/demo.py sim          # the 3 simulated nodes -> first anchored batch + HashScan link
     python scripts/demo.py tamper       # forged / altered / replayed packets rejected; edited DB row detected
     python scripts/demo.py overclaim    # site1 over-claims the pipe heat -> settlement MISMATCH, flagged
-    python scripts/demo.py netcut       # node 2 goes away and comes back: offline/online, no seq lost
+    python scripts/demo.py netcut       # node 2 off the network 75 s: offline, STM32 local_fallback,
+                                        #   back online -> remote, no seq lost
     python scripts/demo.py divergence   # the twin drifts -> twin_divergence raised, then cleared
     python scripts/demo.py badconfig    # invalid site.json (chiller needs 75 degC) -> rejected with reason
     python scripts/demo.py status       # what is running, last proofs, outbox, devices
@@ -13,9 +15,9 @@
     python scripts/demo.py all          # dry run: every step above in order, with timings
 
 Options: start --native-nats (NATS as a Windows process: needed for real ESP32s on the
-WiFi unless WSL mirrored networking is on, see docs/run.md); sim --nodes site3 (only the
-twin, when the real boards are on). Logs: gateway/data/demo/*.log. Guide:
-docs/demo-checklist.md.
+WiFi unless WSL mirrored networking is on, see docs/run.md); start --no-planner (Haffouz's
+planner sends the setpoint requests); sim --nodes site3 (only the twin, when the real
+boards are on). Logs: gateway/data/demo/*.log. Guide: docs/demo-checklist.md.
 """
 from __future__ import annotations
 
@@ -32,6 +34,9 @@ import demolib as L  # noqa: E402
 L.ensure_venv()
 PY = str(L.VENV_PY if L.VENV_PY.exists() else sys.executable)
 SITES = ("site1", "site2", "site3")
+REAL_SITES = ("site1", "site2")
+KID = {"site1": "esp32-01", "site2": "esp32-02", "site3": "esp32-03"}
+SERVICES = ("gateway", "keeper", "planner", "sim")
 DEV_ENV = {"ARGONAUTS_DEV": "1", "PYTHONUNBUFFERED": "1"}
 DEV_PERIOD_S = 60          # gateway --dev
 
@@ -109,11 +114,52 @@ def cmd_start(a, R: L.Results) -> None:
         R.check(ok, "gateway started (dev mode, 1-minute periods)",
                 f"pid {L.pid_of('gateway')}, log gateway/data/demo/gateway.log" if ok else " | ".join(L.log_tail("gateway", 3)))
 
+    if L.pid_of("keeper"):
+        R.check(True, "setpoint keeper already running", f"pid {L.pid_of('keeper')}")
+    else:
+        since = L.log_size("keeper")
+        L.spawn("keeper", [PY, "-m", "argogw.keeper"], DEV_ENV)
+        ok = L.wait_log("keeper", "keeper connected to", 30, since)
+        R.check(ok, "setpoint keeper started (controller user: 10 s keep-alive, stale after 15 min)",
+                f"pid {L.pid_of('keeper')}" if ok else " | ".join(L.log_tail("keeper", 3)))
+    if a.no_planner:
+        R.info("no stand-in planner: the boards stay boot_safe until a planner sends setpoint_request")
+    elif L.pid_of("planner"):
+        R.check(True, "stand-in planner already running", f"pid {L.pid_of('planner')}")
+    else:
+        since = L.log_size("planner")
+        L.spawn("planner", [PY, "scripts/demo_planner.py"], DEV_ENV)
+        ok = L.wait_log("planner", "pump_2", 30, since) and "REJECTED" not in "".join(L.log_tail("planner", 4))
+        R.check(ok, "stand-in planner: demo plan accepted by the keeper (planner user)",
+                "heater 0.72, pumps 0.6, Peltier 0.2, every 5 min" if ok else " | ".join(L.log_tail("planner", 4)))
+
 
 # ============================================================================= sim
-def _start_sim(site: str) -> int:
-    return L.spawn(f"sim-{site}", [PY, "security/tools/sim_nodes.py", "--nodes", site, "--control", str(L.CONTROL)],
-                   DEV_ENV)
+def _start_sim(sites: list[str]) -> int:
+    """ONE process for all simulated boards: they share one physical rig (pipe, twin)."""
+    L.STATE.mkdir(parents=True, exist_ok=True)
+    (L.STATE / "sim.nodes").write_text(",".join(sites))
+    return L.spawn("sim", [PY, "security/tools/sim_nodes.py", "--nodes", ",".join(sites), "--setpoints", "nats",
+                           "--control", str(L.CONTROL)], DEV_ENV)
+
+
+def _sim_sites() -> list[str]:
+    if not L.pid_of("sim"):
+        return []
+    try:
+        return (L.STATE / "sim.nodes").read_text().split(",")
+    except OSError:
+        return list(SITES)
+
+
+def _modes(obs: L.Observer, since: int, sites=REAL_SITES) -> dict[str, str]:
+    """site -> control mode of the latest heartbeat seen (real boards only)."""
+    out = {}
+    for _, s, d in obs.find(lambda s, d: s.endswith(".heartbeat") and isinstance(d, dict) and L.body(d), since):
+        site = s.split(".")[1]
+        if site in sites and "mode" in L.body(d)["values"]:
+            out[site] = L.body(d)["values"]["mode"]
+    return out
 
 
 def _wait_anchored(obs: L.Observer, since: int, timeout: float, R: L.Results, what: str,
@@ -134,15 +180,15 @@ def _wait_anchored(obs: L.Observer, since: int, timeout: float, R: L.Results, wh
 
 def cmd_sim(a, R: L.Results) -> None:
     sites = a.nodes.split(",") if a.nodes else list(SITES)
-    L.control(overclaim=0, twin_offset=0, stop=[])
+    L.control(overclaim=0, twin_offset=0, stop=[], cut=[])
     obs = L.Observer()
     mark = obs.mark()
     first_period = int(time.time()) // DEV_PERIOD_S * DEV_PERIOD_S   # the batch must hold THIS run's data
-    for s in sites:
-        if L.pid_of(f"sim-{s}"):
-            R.info(f"{s} already running (pid {L.pid_of(f'sim-{s}')})")
-        else:
-            _start_sim(s)
+    if L.pid_of("sim"):
+        R.info(f"simulator already running (pid {L.pid_of('sim')}, {','.join(_sim_sites())})")
+        sites = _sim_sites()
+    else:
+        _start_sim(sites)
     machines = {m: i for m, i in _machines().items() if i["site"] in sites}
     deadline = time.time() + 30
     online: set[str] = set()
@@ -152,6 +198,15 @@ def cmd_sim(a, R: L.Results) -> None:
         time.sleep(0.5)
     R.check(online >= set(machines), f"{len(machines)} machines online ({', '.join(sites)})",
             "" if online >= set(machines) else f"missing {sorted(set(machines) - online)}")
+    real = [s for s in sites if s in REAL_SITES]
+    if real:
+        deadline = time.time() + 25
+        while time.time() < deadline and set(_modes(obs, mark, real).values()) != {"remote"}:
+            time.sleep(1)
+        m = _modes(obs, mark, real)
+        R.check(set(m.values()) == {"remote"} and set(m) == set(real), "STM32s in mode remote (keeper setpoints arrive)",
+                (", ".join(f"{k} {v}" for k, v in sorted(m.items())) or "no heartbeat mode yet")
+                + ("" if L.pid_of("keeper") else ": keeper not running (demo.py start)"))
     if any(s in ("site1", "site2") for s in sites):
         _wait_anchored(obs, mark, 150, R, "first period closed, Merkle root anchored on Hedera", first_period)
     obs.close()
@@ -239,10 +294,12 @@ def cmd_overclaim(a, R: L.Results) -> None:
 
 # ============================================================================= netcut
 def cmd_netcut(a, R: L.Results) -> None:
-    site = a.site
-    kid = {"site1": "esp32-01", "site2": "esp32-02", "site3": "esp32-03"}[site]
+    """The board loses the network (WiFi / broker), like unplugging the router: the ESP32
+    signs nothing and receives no setpoint; its STM32 keeps running the rig and, 60 s
+    after the last keep-alive, switches to local_fallback (its fixed schedule)."""
+    site, kid = a.site, KID[a.site]
     machines = sorted(m for m, i in _machines().items() if i["site"] == site)
-    if not L.pid_of(f"sim-{site}"):
+    if site not in _sim_sites():
         R.check(False, f"{site} simulated node running", "start it first: python scripts/demo.py sim")
         return
     obs = L.Observer()
@@ -252,30 +309,40 @@ def cmd_netcut(a, R: L.Results) -> None:
             lambda s, d: s.startswith(f"argonauts.{site}.") and (s.endswith(".telemetry") or s.endswith(".heartbeat"))
             and isinstance(d, dict) and L.body(d) and L.body(d).get("device") == kid, since)]
     time.sleep(6)
+    mode_before = _modes(obs, 0, [site]).get(site)
     t0 = time.time()
-    L.control(stop=[site])
-    for _ in range(40):
-        if not L.pid_of(f"sim-{site}"):
-            break
-        time.sleep(0.5)
+    L.control(cut=[site])
+    time.sleep(6)
     before = seqs(0)
-    R.check(not L.pid_of(f"sim-{site}") and bool(before), f"{site} ({kid}) cut off",
-            f"last seq {max(before) if before else '?'} before the cut")
+    R.check(bool(before), f"{site} ({kid}) cut off the network", f"last seq {max(before) if before else '?'} before the cut"
+            + (f", mode {mode_before}" if mode_before else ""))
     mark = obs.mark()
     off = obs.wait(lambda s, d: s.endswith(".status") and isinstance(d, dict) and d.get("machine") in machines
                    and d.get("online") is False, 30, mark)
     R.check(off is not None, "gateway shows it OFFLINE", f"after {time.time() - t0:.0f} s (15 s heartbeat timeout)")
+    if site in REAL_SITES:
+        R.info(f"staying off {a.down:g} s: its STM32 gets no setpoint, local_fallback after 60 s")
     time.sleep(max(0.0, a.down - (time.time() - t0)))
-    L.control(stop=[])
     mark = obs.mark()
-    _start_sim(site)
+    L.control(cut=[])
     on = obs.wait(lambda s, d: s.endswith(".status") and isinstance(d, dict) and d.get("machine") in machines
                   and d.get("online"), 30, mark)
-    time.sleep(6)
+    R.check(on is not None, "back ONLINE after resync", f"{time.time() - t0:.0f} s after the cut")
+    if site in REAL_SITES:
+        hb = lambda pred: obs.wait(lambda s, d: s.startswith(f"argonauts.{site}.") and s.endswith(".heartbeat")  # noqa: E731
+                                   and isinstance(d, dict) and L.body(d) and pred(L.body(d)["values"]), 25, mark)
+        first = hb(lambda v: "mode" in v)
+        m_first = L.body(first[2])["values"]["mode"] if first else None
+        expect = "local_fallback" if a.down >= 65 else "remote"
+        R.check(m_first == expect, f"STM32 mode after the cut: {m_first}",
+                "its fixed schedule ran while the controller was out of reach" if expect == "local_fallback"
+                else "cut shorter than the 60 s setpoint timeout")
+        back = hb(lambda v: v.get("mode") == "remote")
+        R.check(back is not None, "next keep-alive: mode remote again", f"{time.time() - t0:.0f} s after the cut")
+    time.sleep(3)
     after = seqs(mark)
     rejects = [d for _, s, d in obs.find(lambda s, d: s.endswith("security.reject") and isinstance(d, dict)
                                          and d.get("kid") == kid, mark)]
-    R.check(on is not None, "back ONLINE after resync", f"{time.time() - t0:.0f} s after the cut")
     cont = bool(before and after) and min(after) == max(before) + 1
     R.check(cont and not rejects, "sequence numbers continuous, nothing rejected",
             f"{max(before) if before else '?'} -> {min(after) if after else '?'}"
@@ -285,7 +352,7 @@ def cmd_netcut(a, R: L.Results) -> None:
 
 # ============================================================================= divergence
 def cmd_divergence(a, R: L.Results) -> None:
-    if not L.pid_of("sim-site3"):
+    if "site3" not in _sim_sites():
         R.check(False, "twin (site3) running", "start it first: python scripts/demo.py sim")
         return
     obs = L.Observer()
@@ -320,9 +387,10 @@ def cmd_badconfig(a, R: L.Results) -> None:
 # ============================================================================= status
 def cmd_status(a, R: L.Results) -> None:
     now = time.time()
-    for name in ("gateway", *(f"sim-{s}" for s in SITES)):
+    for name in SERVICES:
         pid = L.pid_of(name)
-        print(f"{'up  ' if pid else 'down'}  {name:10} {f'pid {pid}' if pid else ''}")
+        print(f"{'up  ' if pid else 'down'}  {name:10} {f'pid {pid}' if pid else ''}"
+              + (f" ({','.join(_sim_sites())})" if name == "sim" and pid else ""))
     if L.wsl_docker_available():
         print(f"      containers: nats {L.container_health('nats')}, neo4j {L.container_health('neo4j')}")
     nat = L.native_nats_pid()
@@ -333,8 +401,21 @@ def cmd_status(a, R: L.Results) -> None:
     idx = _machines()
     online = [m for m in idx if fresh.get(m, 1e9) < 15]
     silent = [m for m in idx if m not in online]
-    R.check(bool(online) or not any(L.pid_of(f"sim-{s}") for s in SITES),
+    R.check(bool(online) or not L.pid_of("sim"),
             f"{len(online)}/{len(idx)} machines sent data in the last 15 s", f"silent: {', '.join(silent)}" if silent else "")
+    try:
+        obs = L.Observer(("argonauts.*.*.heartbeat", "argonauts.*.*.setpoint"))
+        time.sleep(11)                                     # one keep-alive round
+        modes = _modes(obs, 0)
+        sp = {}
+        for _, subj, d in obs.find(lambda s, d: s.endswith(".setpoint") and isinstance(d, dict), 0):
+            if not d.get("mirror_of"):
+                sp[d.get("machine")] = d.get("value")
+        obs.close()
+        print("      STM32 modes: " + (", ".join(f"{k} {v}" for k, v in sorted(modes.items())) or "no heartbeat"))
+        print("      setpoints (keeper): " + (", ".join(f"{k} {v}" for k, v in sorted(sp.items())) or "none in 11 s"))
+    except ConnectionError as e:
+        R.check(False, "NATS", str(e))
     for site in ("site1", "site2"):
         b = L.db_query("SELECT * FROM batches WHERE site=? ORDER BY period_start DESC LIMIT 1", (site,))
         if b:
@@ -364,16 +445,15 @@ def cmd_status(a, R: L.Results) -> None:
 
 # ============================================================================= stop / all
 def cmd_stop(a, R: L.Results) -> None:
-    L.control(stop=list(SITES))
+    L.control(stop=list(SITES), cut=[])
     for _ in range(30):
-        if not any(L.pid_of(f"sim-{s}") for s in SITES):
+        if not L.pid_of("sim"):
             break
         time.sleep(0.5)
-    for s in SITES:
-        L.kill(f"sim-{s}")
+    for name in ("sim", *(f"sim-{s}" for s in SITES), "planner", "keeper", "gateway"):   # sim-site*: older runs
+        L.kill(name)
     L.control(stop=[])
-    L.kill("gateway")
-    R.check(not L.pid_of("gateway") and not any(L.pid_of(f"sim-{s}") for s in SITES), "simulated nodes and gateway stopped")
+    R.check(not any(L.pid_of(n) for n in SERVICES), "simulated nodes, planner, keeper and gateway stopped")
     if a.stack:
         r = L.compose("stop")
         L.kill("wsl-keepalive")
@@ -399,8 +479,8 @@ def cmd_all(a, R: L.Results) -> None:
 
 def Results_for(step: str, a) -> L.Results:
     sub = L.Results()
-    defaults = dict(native_nats=a.native_nats, nodes=None, pct=30.0, site="site2", down=20.0, offset=4.0,
-                    file=None, links=False, stack=False)
+    defaults = dict(native_nats=a.native_nats, no_planner=False, nodes=None, pct=30.0, site="site2", down=75.0,
+                    offset=4.0, file=None, links=False, stack=False)
     COMMANDS[step](argparse.Namespace(**defaults), sub)
     return sub
 
@@ -415,12 +495,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("start")
     p.add_argument("--native-nats", action="store_true", help="NATS as a Windows process (real ESP32s on the WiFi)")
+    p.add_argument("--no-planner", action="store_true", help="do not start the stand-in planner (Haffouz's runs)")
     sp.add_parser("sim").add_argument("--nodes", help="comma list of sites (default site1,site2,site3)")
     sp.add_parser("tamper")
     sp.add_parser("overclaim").add_argument("--pct", type=float, default=30.0)
     p = sp.add_parser("netcut")
     p.add_argument("--site", default="site2", choices=SITES)
-    p.add_argument("--down", type=float, default=20.0, help="seconds the node stays away (>= 15 to show offline)")
+    p.add_argument("--down", type=float, default=75.0,
+                   help="seconds off the network (>= 15: offline; >= 65: STM32 local_fallback)")
     sp.add_parser("divergence").add_argument("--offset", type=float, default=4.0)
     sp.add_parser("badconfig").add_argument("--file")
     sp.add_parser("status").add_argument("--links", action="store_true", help="look up HashScan links (mirror node)")

@@ -193,7 +193,7 @@ class PlantSim:
         pump_2.flow_rate neither (no flowmeter), P_pump is the STM32's estimate
         P_nominal * duty (no power sensor on the pumps), and nothing the ESP32 computes."""
         g = self.rng.gauss
-        T = lambda v, sd=0.03: v + g(0.0, sd)  # noqa: E731  DS18B20-class noise
+        T = lambda v, sd=0.03: v + g(0.0, sd)  # noqa: E731 - DS18B20-class noise
         rig, twn = self.rig, self.twin
         Pp = rig.p.P_pump
         over = 1 + self.overclaim_pct / 100.0
@@ -457,6 +457,8 @@ def dev_mode(env: dict) -> bool:
 
 
 def main(argv=None) -> int:
+    import faulthandler
+    faulthandler.enable()          # a native crash still leaves a traceback in the log
     env = load_env()
     args = parser(env).parse_args(argv)
     if not dev_mode(env):

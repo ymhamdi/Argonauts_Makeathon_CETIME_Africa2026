@@ -121,7 +121,8 @@ class Rig:
         T_r1 = Ta1 + (T_r2 - Ta1) * a                     # return leg
         return {"G": G, "T_s1": T_top, "T_s2": T_s2, "T_r2": T_r2, "T_r1": T_r1, "Q_drive": Q_drive}
 
-    def step(self, t: float, dt: float, duty: Mapping[str, float], site_hot="site1", site_cold="site2") -> dict[str, float]:
+    def step(self, t: float, dt: float, duty: Mapping[str, float],
+             site_hot: str = "site1", site_cold: str = "site2") -> dict[str, float]:
         """Advance dt seconds with the APPLIED duties {heater, pump_1, chiller, pump_2}.
         Returns the true physical values over the step (energy terms in W)."""
         p = self.p

@@ -131,7 +131,7 @@ def _restart_gateway(extra_env: dict[str, str] | None = None) -> bool:
 
 
 def _need_running(R: L.Results) -> bool:
-    ok = all(L.pid_of(f"sim-{s}") for s in ("site1", "site2", "site3"))
+    ok = L.pid_of("sim") is not None
     return R.check(ok, "3 simulated nodes running", "" if ok else "run: python scripts/demo.py start && python scripts/demo.py sim")
 
 
