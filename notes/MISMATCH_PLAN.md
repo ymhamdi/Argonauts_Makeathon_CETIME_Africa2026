@@ -54,3 +54,19 @@ Sources:
 - Tests for each.
 
 Nothing changes in `contract/`, `gateway/`, `security/` or `infra/`. `edge_ai/sim.py` stays, for its own unit tests only.
+
+## Phase 0: environment and test results (2026-11-16)
+
+Setup: `uv venv --python 3.12 .venv` (Python 3.12.15) at the repo root (excluded locally through `.git/info/exclude`), then `uv pip install -e "./security[tools]" -e ./gateway -e "./edge_ai[test]" bcrypt pytest`. The repo is under OneDrive, so uv needs `UV_LINK_MODE=copy`: hard links fail with os error 396. numpy 2.5.5, cvxpy 1.9.3 (solvers: CLARABEL, SCS, SCIPY, HIGHS, OSQP). torch is not installed (Phase 3).
+
+| Suite | Result | Skips (reason) |
+|---|---|---|
+| `edge_ai/tests` | 22 passed, 1 skipped, 70.9 s | `test_gru.py`: torch not installed |
+| `security/tests` | 136 passed, 4 skipped | C host binaries not built (`ARGO_HOST_SIGN`, `ARGO_HOST_VECTORS`) |
+| `gateway/tests` | 129 passed, 5 skipped | live NATS / Hedera tests (`ARGO_NATS_SERVER`, dev keys) |
+| `infra/tests` | 7 passed, 8 skipped | no `nats-server` binary (`ARGO_NATS_SERVER`) |
+| `scripts/tests` | 5 passed | — |
+
+No failures: 299 passed, 18 skipped. One harmless config warning: `asyncio_default_fixture_loop_scope` is set but pytest-asyncio is not installed.
+
+**Prerequisites for track (i), the end-to-end run through NATS.** None exist on this laptop: `infra/.env`, `infra/nats/certs/` and the dev device keys (`security/keys/`). All three are gitignored. The certs and `.env` can be generated locally (`infra/gen-certs.sh`, `infra/gen_auth.py`) without touching tracked files. The private keys for `esp32-01` to `esp32-03` are on Mayssam's laptop. Making new ones with `keytool gen --rotate` would rewrite the tracked `security/devices.json` (gate G3). The alternative is local-only keys plus a local devices file through `--devices`, `--keys-dir` and `DEVICES_JSON`, still to be checked against the gateway's key-registry check. Track (ii), the in-process `PlantSim` run, needs none of this.
