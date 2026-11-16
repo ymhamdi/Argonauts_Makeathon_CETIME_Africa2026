@@ -14,7 +14,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["edge_ai"]
+packages = ["edge_ai", "edge_ai.data"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -5,7 +5,6 @@ import numpy as np
 from conftest import TRUE_THETA, run_open_loop
 from edge_ai.config import KalmanConfig, Measurement
 from edge_ai.kalman import TankKalmanFilter
-from edge_ai.sim import TWIN_TRUTH
 
 
 def test_filter_beats_raw_sensors(site):
@@ -25,20 +24,21 @@ def test_filter_beats_raw_sensors(site):
 
 
 def test_estimates_unmeasured_pump2_load(site):
+    """pump_2 draws the scripted cold demand; the KF recovers it as d_cold."""
     kf = TankKalmanFilter(site, TRUE_THETA)
     on, off = [], []
-    a, b = TWIN_TRUTH["pump2_hours"]
 
     def step(tw, m, dt):
         kf.step(m, dt)
-        h = tw.hour()
-        if a + 2 <= h < b:  # well inside the pump_2 window, after convergence
-            on.append(kf.cold_load)
-        elif 2 <= h < a:
+        if tw.t < 7200:
+            return
+        if tw.d_cold > 25.0:  # well inside the afternoon load
+            on.append(kf.cold_load - tw.d_cold)
+        elif tw.d_cold == 0.0 and 2 <= tw.hour() < 10:
             off.append(kf.cold_load)
 
     run_open_loop(site, step, hours=20)
-    assert abs(np.mean(on) - TWIN_TRUTH["cold_load_w"]) < 4.0, np.mean(on)
+    assert abs(np.mean(on)) < 4.0, np.mean(on)  # bias while loaded
     assert abs(np.mean(off)) < 4.0, np.mean(off)
 
 
@@ -66,8 +66,8 @@ def test_missing_sensors_do_not_break_the_filter(site):
 
 def test_initialises_from_partial_first_sample(site):
     kf = TankKalmanFilter(site, TRUE_THETA)
-    m = Measurement(T_hot=[50.0, math.nan, 48.0], T_cold=[10.0])
-    ks = kf.step(m, 0.0)
+    T_hot = [50.0] + [math.nan] * (site.n_hot - 2) + [48.0]
+    ks = kf.step(Measurement(T_hot=T_hot, T_cold=[10.0]), 0.0)
     assert kf.initialized and np.all(np.isfinite(kf.x))
     assert ks.n_used == 3
     assert "Q_drive" in ks.inputs_held  # missing inputs are reported, not hidden
@@ -76,7 +76,7 @@ def test_initialises_from_partial_first_sample(site):
 def test_q_cold_from_esp32_is_ignored(site):
     """chiller_1.Q_cold = COP_used * Q_drive is logged only; the filter uses its own COP."""
     a, b = TankKalmanFilter(site, TRUE_THETA), TankKalmanFilter(site, TRUE_THETA)
-    base = dict(T_hot=[50.0] * 3, T_cold=[10.0], Q_drive_signed=50.0, T_amb_hot=25, T_amb_cold=25)
+    base = dict(T_hot=[50.0] * site.n_hot, T_cold=[10.0], Q_drive_signed=50.0, T_amb_hot=25, T_amb_cold=25)
     for kf, qc in ((a, 35.0), (b, 999.0)):
         kf.step(Measurement(**base, Q_cold_signed=qc), 0.0)
         kf.step(Measurement(**base, Q_cold_signed=qc), 5.0)
@@ -87,6 +87,6 @@ def test_noise_is_configurable(site):
     a = TankKalmanFilter(site, TRUE_THETA, KalmanConfig(r_temp=1e-4))
     b = TankKalmanFilter(site, TRUE_THETA, KalmanConfig(r_temp=10.0))
     for kf in (a, b):
-        kf.step(Measurement(T_hot=[50.0] * 3, T_cold=[10.0]), 0.0)
-        kf.step(Measurement(T_hot=[52.0] * 3, T_cold=[10.0], T_amb_hot=25, T_amb_cold=25), 5.0)
+        kf.step(Measurement(T_hot=[50.0] * site.n_hot, T_cold=[10.0]), 0.0)
+        kf.step(Measurement(T_hot=[52.0] * site.n_hot, T_cold=[10.0], T_amb_hot=25, T_amb_cold=25), 5.0)
     assert abs(a.temps[0] - 52.0) < abs(b.temps[0] - 52.0)  # small R -> follows the sensor

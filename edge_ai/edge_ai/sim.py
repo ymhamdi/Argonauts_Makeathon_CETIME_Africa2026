@@ -3,9 +3,15 @@
 Uses the SAME RC model as Stage 1 (``thermal.py``) with KNOWN true parameters from
 ``TWIN_TRUTH`` (one dict), plus the pipe and drive exchanger of docs/models.md:
 
-  heater (70 % top / 30 % mid) -> tank_hot_1 (3 layers) -> pipe_12 supply leg -> chiller_1
+  heater (HeaterConfig.split) -> tank_hot_1 (3 or 4 layers) -> pipe_12 supply leg -> chiller_1
   drive exchanger (Q_drive) -> return leg -> tank_hot_1 bottom.   chiller: Q_cold = COP * Q_drive
-  cools tank_cold_1; pump_2 draws a cold load from it (unmeasured: flow_rate always null).
+  cools tank_cold_1; pump_2 draws the cold DEMAND from it, following data/demand_pattern.py
+  (unmeasured: flow_rate always null). The pattern's heat demand is drawn from the hot top
+  layer only if ``TwinConfig.apply_heat_demand`` (off by default: the rig has no hot-demand path).
+
+Flowmeters (YF-S201) read from 1 L/min only: below that the twin reports a garbage value
+(true x U(0, 1.5)), like a hall sensor that barely turns. pump_1's true flow follows
+``TwinConfig.pump_curve`` (default: the same placeholder curve as the config).
 
 Synthetic assumption (flagged in README): in the twin the emulated absorption chiller
 REALLY cools the cold tank by COP * Q_drive. On the rig only the Peltier's few watts
@@ -27,8 +33,9 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from .config import DS18B20_SD, Measurement, SiteConfig, meter_heat_w
-from .thermal import (IU_DC, IU_PH, IU_QD, IU_TAC, IU_TAH, IU_TRET, N_U, Theta, discrete_model, drive_heat,
+from .config import DS18B20_SD, YF_S201_MIN_LPM, Measurement, SiteConfig, meter_heat_w
+from .data.demand_pattern import DemandConfig, DemandPattern
+from .thermal import (IU_DC, IU_DH, IU_PH, IU_QD, IU_TAC, IU_TAH, IU_TRET, N_U, Theta, discrete_model, drive_heat,
                       flow_for_drive_heat, loop_conductance)
 
 # ---- the ONE place with the twin's "true" parameters --------------------------------
@@ -40,9 +47,6 @@ TWIN_TRUTH: dict = {
     "UA_drive": 6.5,  # W/K drive exchanger (docs/models.md)
     "T_amb_mean": (24.0, 23.0),  # site1, site2
     "T_amb_amp": (1.5, 1.5),  # daily sine amplitude
-    "cold_load_w": 40.0,  # cold demand drawn through pump_2 while it runs
-    "pump2_hours": (12.0, 18.0),  # daily window pump_2 runs
-    "pump2_duty": 0.6,
 }
 
 
@@ -53,11 +57,15 @@ class TwinConfig:
     sd_flow: float = 0.02  # L/min
     sd_P: float = 2.0  # W
     p_dropout: float = 0.01  # per-variable missing probability (not for status bits)
+    demand: DemandConfig = DemandConfig()  # pump_2 cold load (+ optional heat demand)
+    apply_heat_demand: bool = False
+    pump_curve: Optional[tuple[tuple[float, float], ...]] = None  # true pump_1 duty->flow; None = config curve
+    flowmeter_min_lpm: float = YF_S201_MIN_LPM
     cop_used: float = 0.7  # COP_used the ESP32 signs (contract prior)
     trips: tuple[tuple[float, float], ...] = ()  # forced KSD301-open windows (t0, t1) in s
     ua_hot_change: Optional[tuple[float, float]] = None  # (t, factor): fouling / insulation loss
     ua_cold_change: Optional[tuple[float, float]] = None
-    cold_load_fn: Optional[Callable[[float], float]] = None  # overrides the pump_2 schedule (W)
+    cold_load_fn: Optional[Callable[[float], float]] = None  # overrides the demand pattern's cold load (W)
     seed: int = 0
 
 
@@ -74,7 +82,13 @@ class Twin:
         self.site, self.cfg, self.tr = site, cfg, cfg.truth
         self.rng = np.random.default_rng(cfg.seed)
         self.t = t0
-        self.T = np.array(T0 if T0 is not None else [45.0, 44.0, 42.0, 14.0], float)
+        if T0 is None:
+            T0 = list(np.linspace(45.0, 42.0, site.n_hot)) + [14.0] * site.n_cold
+        self.T = np.array(T0, float)
+        if self.T.shape != (site.n_temps,):
+            raise ValueError(f"T0 needs {site.n_temps} temperatures")
+        self.demand = DemandPattern(cfg.demand)
+        self.d_hot = 0.0
         self.T_drive = float(self.T_amb(1))
         self.ksd_open = False
         self.stm32_hold = False
@@ -107,13 +121,17 @@ class Twin:
         return self.tr["T_amb_mean"][site_idx] + self.tr["T_amb_amp"][site_idx] * math.sin(2 * math.pi * (h - 9.0) / 24.0)
 
     def _pump2(self, t: float) -> tuple[float, float]:
-        """(duty, cold load W) of the demand side."""
-        if self.cfg.cold_load_fn is not None:
-            load = max(0.0, float(self.cfg.cold_load_fn(t)))
-            return (self.tr["pump2_duty"] if load > 0 else 0.0), load
-        a, b = self.tr["pump2_hours"]
-        on = a <= self.hour(t) < b
-        return (self.tr["pump2_duty"] if on else 0.0), (self.tr["cold_load_w"] if on else 0.0)
+        """(duty, cold load W) of the demand side: pump_2 emulates the scripted cold demand."""
+        full = self.cfg.demand.cold_w_at_full_duty
+        load = (max(0.0, float(self.cfg.cold_load_fn(t))) if self.cfg.cold_load_fn is not None
+                else float(self.demand.cold_w(t)))
+        duty = min(load / full, 1.0)
+        return duty, duty * full
+
+    def true_flow(self, duty: float) -> float:
+        curve = self.cfg.pump_curve or self.site.pump_1.duty_curve
+        d, f = zip(*curve)
+        return float(np.interp(float(np.clip(duty, 0, 1)), d, f))
 
     def _tripped_forced(self) -> bool:
         return any(a <= self.t < b for a, b in self.cfg.trips)
@@ -138,7 +156,7 @@ class Twin:
         duty_h = float(np.clip(d.heater, 0, 1)) if heater_ok else 0.0
         self.P_heater = s.heater.P_max * duty_h
 
-        self.flow = s.pump_1.flow_max_lpm * float(np.clip(d.pump_1, 0, 1))
+        self.flow = self.true_flow(d.pump_1)
         g = loop_conductance(self.flow)
         if g > 0:
             self.T_drive = Ta1 + (T_top - Ta1) * math.exp(-tr["UA_leg"] / g)
@@ -155,7 +173,8 @@ class Twin:
             self.pump2_duty, self.d_cold = self._pump2(self.t)
         else:
             self.pump2_duty = float(np.clip(d.pump_2, 0, 1))
-            self.d_cold = self.tr["cold_load_w"] * (self.pump2_duty > s.pump_2_on_duty)
+            self.d_cold = self.cfg.demand.cold_w_at_full_duty * self.pump2_duty
+        self.d_hot = float(self.demand.heat_w(self.t)) if self.cfg.apply_heat_demand else 0.0
         th = self.theta_true()
         key = (round(self.flow, 5), th.UA_hot, th.UA_cold, dt)
         dm = self._cache.get(key)
@@ -164,8 +183,8 @@ class Twin:
                 self._cache.clear()
             dm = self._cache[key] = discrete_model(s, th, self.flow, dt, loop="return")
         u = np.zeros(N_U)
-        u[IU_PH], u[IU_TRET], u[IU_QD], u[IU_TAH], u[IU_TAC], u[IU_DC] = (
-            self.P_heater, self.T_ret1, self.Q_drive, Ta1, Ta2, self.d_cold)
+        u[IU_PH], u[IU_TRET], u[IU_QD], u[IU_TAH], u[IU_TAC], u[IU_DC], u[IU_DH] = (
+            self.P_heater, self.T_ret1, self.Q_drive, Ta1, Ta2, self.d_cold, self.d_hot)
         self.T = dm.A @ self.T + dm.B @ u
         self.t += dt
         self.duties = replace(d, heater=duty_h)
@@ -179,13 +198,21 @@ class Twin:
             return None
         return float(v + self.rng.normal(0.0, sd))
 
+    def _flowmeter(self, true_lpm: float) -> Optional[float]:
+        """YF-S201: noisy in range, garbage below ``flowmeter_min_lpm``."""
+        if true_lpm < self.cfg.flowmeter_min_lpm:
+            if self.rng.random() < self.cfg.p_dropout:
+                return None
+            return float(true_lpm * self.rng.uniform(0.0, 1.5))
+        return self._n(true_lpm, self.cfg.sd_flow)
+
     def telemetry(self) -> dict:
         s, c, d = self.site, self.cfg, self.duties
         nh = s.n_hot
         Ta1, Ta2 = self.T_amb(0), self.T_amb(1)
         mo, mi = s.meter_out, s.meter_in
-        flow_meas_1 = self._n(self.flow, c.sd_flow)
-        flow_meas_2 = self._n(self.flow, c.sd_flow)  # a different physical flowmeter
+        flow_meas_1 = self._flowmeter(self.flow)
+        flow_meas_2 = self._flowmeter(self.flow)  # a different physical flowmeter
         Ts1, Tr1 = self._n(self.T[0], c.sd_T), self._n(self.T_ret1, c.sd_T)
         Ts2, Tr2 = self._n(self.T_drive, c.sd_T), self._n(self.T_ret2, c.sd_T)
         # node 2's ESP32 formula: Q_drive from meter_in_2's own window values; null if any is missing
@@ -219,8 +246,8 @@ class Twin:
 class RuleController:
     """Thermostat-style baseline with some excitation (used to generate data)."""
 
-    hot_on: float = 50.0
-    hot_off: float = 56.0
+    hot_on: float = 49.0
+    hot_off: float = 54.0  # stays under the 55 degC cap the MPC must respect (A4)
     cold_on: float = 11.0
     cold_off: float = 7.0
     pump_on_duty: float = 0.6
@@ -249,7 +276,7 @@ class RuleController:
         cool = self._cool and T[0] + site.chiller.T_drive_offset >= site.chiller.T_drive_min
         return Duties(
             heater=self._duty_h if self._heat else 0.0,
-            pump_1=self.pump_on_duty if cool else self.pump_idle_duty,
+            pump_1=self.pump_on_duty if cool else self.pump_idle_duty,  # 0.6 -> 1.2 L/min, in YF-S201 range
             chiller=site.chiller.on_duty if cool else 0.0,
         )
 

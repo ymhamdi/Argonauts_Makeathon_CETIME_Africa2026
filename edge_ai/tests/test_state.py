@@ -29,7 +29,7 @@ def _duties(site, r) -> Duties:
 
 @pytest.mark.slow
 def test_closed_loop_mpc_on_twin(site):
-    tw = Twin(site, TwinConfig(seed=5), T0=[45.0, 45.0, 45.0, 12.0])
+    tw = Twin(site, TwinConfig(seed=5), T0=[45.0] * site.n_hot + [12.0])
     st = ThreeStageState(site)
     mpc = HeatMPC(site)
     duties, dt, H = Duties(), 5.0, mpc.cfg.horizon
@@ -51,7 +51,7 @@ def test_closed_loop_mpc_on_twin(site):
         if tw.t > 3 * 3600:
             log.append(tw.T.copy())
     log = np.array(log)
-    assert log[:, :3].max() < 60.0  # hot tank stays below the KSD301 cutoff
-    assert log[:, 3].max() < site.tank_cold.use.hi + 1.5  # cold tank kept usable after spin-up
+    assert log[:, : site.n_hot].max() < site.hot_plan_max_C + 0.5  # never near the 59/60 degC cutoffs
+    assert log[:, -1].max() < site.tank_cold.use.hi + 1.0  # cold tank kept usable after spin-up
     snap = st.snapshot()
     assert snap.forecast is not None and np.all(np.isfinite(snap.forecast))

@@ -8,10 +8,13 @@ layer mixing and advection inside a tank cancel out):
               -> theta_hot = [UA_hot]
 
   cold tank:  C_cold dT_cold_mean/dt = UA_cold (T_amb_2 - T_cold_mean) - COP * Q_drive
-              Q_drive = drive heat MEASURED at meter_in_2 (chiller_1.Q_drive).
-              -> theta_cold = [UA_cold, COP]
-              Contract note: chiller_1.Q_cold is COP_used * Q_drive, so it can't
-              re-estimate COP; COP comes from the cold tank instead.
+              Q_drive = drive heat at meter_in_2 (chiller_1.Q_drive, or recomputed
+              from the duty-estimated flow below the YF-S201 range).
+              Default (team decision A1): COP is FIXED at COP_nominal ("assumed")
+              -> theta_cold = [UA_cold], y = C_cold dT/dt + COP Q_drive.
+              ``RLSConfig.estimate_cop=True`` (simulator only) -> theta_cold = [UA_cold, COP].
+              On the rig the cold tank is cooled only by the Peltier's few W, so a
+              cold-tank COP estimate would not mean COP_nominal there.
               Updated only while pump_2 is known to be off (its cold load is not
               measured), unless ``SiteConfig.cold_rls_requires_pump2_off`` is False.
 
@@ -96,7 +99,10 @@ class ThermalParamEstimator:
     def __init__(self, site: SiteConfig, prior: ThetaPrior, cfg: RLSConfig = RLSConfig()):
         self.site, self.cfg, self.prior = site, cfg, prior
         self.hot = RLS([prior.UA_hot], [[cfg.P0_UA]], cfg.lam, cfg.max_trace)
-        self.cold = RLS([prior.UA_cold, prior.COP], np.diag([cfg.P0_UA, cfg.P0_cop]), cfg.lam, cfg.max_trace)
+        if cfg.estimate_cop:
+            self.cold = RLS([prior.UA_cold, prior.COP], np.diag([cfg.P0_UA, cfg.P0_cop]), cfg.lam, cfg.max_trace)
+        else:
+            self.cold = RLS([prior.UA_cold], [[cfg.P0_UA]], cfg.lam, cfg.max_trace)
         self._win = _Window()
         self._prev: Optional[dict] = None
         self.last: dict[str, RLSUpdate] = {}
@@ -108,15 +114,18 @@ class ThermalParamEstimator:
         return Theta(
             UA_hot=float(np.clip(self.hot.theta[0], lo, hi)),
             UA_cold=float(np.clip(self.cold.theta[0], lo, hi)),
-            COP=float(np.clip(self.cold.theta[1], clo, chi)),
+            COP=float(np.clip(self.cold.theta[1], clo, chi)) if self.cfg.estimate_cop else self.prior.COP,
         )
 
-    def theta_by_asset(self) -> dict[str, dict[str, float]]:
+    def theta_by_asset(self) -> dict[str, dict[str, dict]]:
+        """{machine: {param: {"value", "theta_source"}}}; theta_source "rls" or "assumed"."""
         th, s = self.theta, self.site
+        cop_src = "rls" if self.cfg.estimate_cop else "assumed"
         return {
-            s.tank_hot.machine_id: {"UA_loss": th.UA_hot},
-            s.tank_cold.machine_id: {"UA_loss": th.UA_cold},
-            s.chiller.machine_id: {"COP_nominal": th.COP},
+            s.tank_hot.machine_id: {"UA_loss": {"value": th.UA_hot, "theta_source": "rls"}},
+            s.tank_cold.machine_id: {"UA_loss": {"value": th.UA_cold, "theta_source": "rls"}},
+            s.chiller.machine_id: {"COP_nominal": {"value": th.COP, "theta_source": cop_src},
+                                   "HX_drive_UA": {"value": s.chiller.UA_drive_prior, "theta_source": "assumed"}},
         }
 
     def update(self, t: float, x_temps: np.ndarray, m: Measurement) -> list[RLSUpdate]:
@@ -126,8 +135,7 @@ class ThermalParamEstimator:
         wh = np.asarray(s.tank_hot.ua_fractions)
         wc = np.asarray(s.tank_cold.ua_fractions)
         P_h = 0.0 if m.cutoff_tripped else m.P_heater
-        flow_ok = math.isfinite(m.flow_1)
-        q_out = 0.0 if (flow_ok and m.flow_1 == 0.0) else m.Q_out_hot
+        q_out = m.Q_out_hot
         p2 = m.pump_2_duty
         pump2_off = math.isfinite(p2) and p2 < s.pump_2_on_duty
         cold_ok = pump2_off or not s.cold_rls_requires_pump2_off
@@ -165,7 +173,11 @@ class ThermalParamEstimator:
 
         if cur["cold_ok"] and prev["cold_ok"] and cur["cold_inputs_ok"] and prev["cold_inputs_ok"]:
             y = s.tank_cold.capacity * (cur["Tc"] - prev["Tc"]) / dt
-            phi = np.array([mid["Tac"] - mid["Lc"], -mid["Qd"]])
+            if self.cfg.estimate_cop:
+                phi = np.array([mid["Tac"] - mid["Lc"], -mid["Qd"]])
+            else:
+                y = y + self.prior.COP * mid["Qd"]
+                phi = np.array([mid["Tac"] - mid["Lc"]])
             if np.all(np.isfinite(phi)) and math.isfinite(y):
                 e, sp, ep = self.cold.update(phi, y)
                 out.append(RLSUpdate("cold", t, phi, y, e, sp, ep, self.cold.theta.copy()))

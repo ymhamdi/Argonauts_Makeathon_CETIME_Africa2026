@@ -2,7 +2,8 @@
 
 x = [T_hot layers (top->bottom), T_cold layers, d_cold?]
 
-Inputs (all measured, contract v3): P_heater, meter_out_1.flow (= pump_1.flow_rate),
+Inputs (contract v3): P_heater, pipe_12 flow (meter_out_1.flow = pump_1.flow_rate, or
+the pump_1 duty estimate below the YF-S201's 1 L/min, see ``Measurement.flow_1_eff``),
 meter_out_1.T_return, chiller_1.Q_drive, ambient_1/2.T_amb. For a given flow the RC
 model is linear in the state, so this is a linear time-varying KF; no EKF needed.
 
@@ -36,6 +37,7 @@ class KalmanStep:
     nis: float  # normalised innovation squared over the used rows (chi2, dof = n_used)
     n_used: int
     inputs_held: tuple[str, ...] = ()
+    flow_source: str = "missing"  # "measured" | "duty_estimate" | "missing" (A5)
 
     @property
     def normalized_innovation(self) -> np.ndarray:
@@ -71,7 +73,7 @@ class TankKalmanFilter:
     def _y(self, m: Measurement) -> np.ndarray:
         y = list(m.T_hot) + list(m.T_cold)
         if self.cfg.use_t_supply:
-            flowing = math.isfinite(m.flow_1) and m.flow_1 >= MIN_FLOW_FOR_SUPPLY_LPM
+            flowing = math.isfinite(m.flow_1_eff) and m.flow_1_eff >= MIN_FLOW_FOR_SUPPLY_LPM
             y.append(m.T_supply_1 if flowing else math.nan)
         return np.asarray(y, float)
 
@@ -118,7 +120,7 @@ class TankKalmanFilter:
         u[IU_QD] = self._input("Q_drive", m.Q_drive, 0.0, held)
         u[IU_TAH] = self._input("T_amb_hot", m.T_amb_hot, cfg.T_amb_fallback, held)
         u[IU_TAC] = self._input("T_amb_cold", m.T_amb_cold, cfg.T_amb_fallback, held)
-        flow = self._input("flow_1", m.flow_1, 0.0, held)
+        flow = self._input("flow_1", m.flow_1_eff, 0.0, held)
 
         # ---- predict
         dm = discrete_model(self.site, self.theta, flow, dt, loop="return")
@@ -155,7 +157,7 @@ class TankKalmanFilter:
             self.x, self.P, nis = x_prior, P_prior, math.nan
         self.P = 0.5 * (self.P + self.P.T)
         return KalmanStep(self.x.copy(), self.P.copy(), np.where(ok, innov, np.nan), S_diag, nis,
-                          int(ok.sum()), tuple(held))
+                          int(ok.sum()), tuple(held), m.flow_1_source)
 
     @property
     def temps(self) -> np.ndarray:

@@ -1,0 +1,49 @@
+[
+ {
+  "policy": "rule",
+  "hours": 48.0,
+  "cost": 0.4353,
+  "heater_kwh_peak": 0.6562,
+  "cold_Kh_above": 0.0,
+  "cold_worst_above": 0.0,
+  "cold_Kh_below": 0.0,
+  "cold_worst_below": 0.0,
+  "hot_Kh_above": 0.0,
+  "hot_worst_above": 0.0,
+  "chiller_h": 5.0653,
+  "mean_solve_s": 0.0,
+  "mpc_fallbacks": 0,
+  "flow_source_share": {
+   "duty_estimate": 0.896,
+   "measured": 0.104
+  },
+  "theta": {
+   "UA_hot": 0.515,
+   "UA_cold": 0.304,
+   "COP": 0.7
+  }
+ },
+ {
+  "policy": "mpc_persistence",
+  "hours": 48.0,
+  "cost": 0.4657,
+  "heater_kwh_peak": 0.6601,
+  "cold_Kh_above": 0.073,
+  "cold_worst_above": 1.2261,
+  "cold_Kh_below": 0.0025,
+  "cold_worst_below": 0.0871,
+  "hot_Kh_above": 0.0,
+  "hot_worst_above": 0.0,
+  "chiller_h": 7.3569,
+  "mean_solve_s": 0.444,
+  "mpc_fallbacks": 1,
+  "flow_source_share": {
+   "duty_estimate": 1.0
+  },
+  "theta": {
+   "UA_hot": 0.501,
+   "UA_cold": 0.301,
+   "COP": 0.7
+  }
+ }
+]

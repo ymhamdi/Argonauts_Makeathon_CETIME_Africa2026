@@ -9,11 +9,11 @@ from edge_ai.kalman import TankKalmanFilter
 from edge_ai.rls import RLS, ThermalParamEstimator
 from edge_ai.sim import TwinConfig
 
-WRONG = ThetaPrior(1.0, 0.6, 0.4)
+WRONG = ThetaPrior(1.0, 0.6, 0.7)  # UAs wrong; COP = the fixed COP_nominal (A1)
 
 
-def _run(site, hours, cfg=TwinConfig(), lam=0.999, prior=WRONG, mutate=None):
-    est = ThermalParamEstimator(site, prior, RLSConfig(lam=lam))
+def _run(site, hours, cfg=TwinConfig(), lam=0.999, prior=WRONG, mutate=None, estimate_cop=False):
+    est = ThermalParamEstimator(site, prior, RLSConfig(lam=lam, estimate_cop=estimate_cop))
     kf = TankKalmanFilter(site, est.theta)
     log = []
 
@@ -34,9 +34,19 @@ def test_converges_from_wrong_priors(site):
     th, true = est.theta, tw.theta_true()
     assert th.UA_hot == pytest.approx(true.UA_hot, rel=0.1)
     assert th.UA_cold == pytest.approx(true.UA_cold, rel=0.1)
-    assert th.COP == pytest.approx(true.COP, rel=0.1)
+    assert th.COP == WRONG.COP  # fixed, not estimated (A1)
     assert {u.name for u in log} == {"hot", "cold"}
+    assert all(len(u.phi) == 1 for u in log)  # UA only
     assert all(math.isfinite(u.e_prior) and u.s_prior > 0 for u in log)  # residual exposed
+    src = est.theta_by_asset()
+    assert src[site.chiller.machine_id]["COP_nominal"]["theta_source"] == "assumed"
+    assert src[site.tank_cold.machine_id]["UA_loss"]["theta_source"] == "rls"
+
+
+def test_cop_estimation_still_works_on_the_simulator(site):
+    est, tw, _ = _run(site, hours=24, prior=ThetaPrior(1.0, 0.6, 0.4), estimate_cop=True)
+    assert est.theta.COP == pytest.approx(tw.theta_true().COP, rel=0.1)
+    assert est.theta_by_asset()[site.chiller.machine_id]["COP_nominal"]["theta_source"] == "rls"
 
 
 def test_forgetting_tracks_ua_step(site):
