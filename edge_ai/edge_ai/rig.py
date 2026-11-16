@@ -91,6 +91,7 @@ class RigSpec:
     P_pump_hot: float
     P_pump_cold: float
     P_peltier: float
+    flow_range_min: float  # L/min, pipe meter's flowmeter minimum (YF-S201 1.0; 0 = none in the contract)
     T_drive_min: float
     T_cold_nominal: float
     T_min_cold: float
@@ -175,12 +176,15 @@ class RigSpec:
             t_max_mpc = float(ctl["T_max_mpc"])
 
         def var(m: str, unit: str, kind: str | None = None, has: str = "") -> tuple[str, str]:
-            """The one variable of machine m with this unit (and kind / name fragment)."""
+            """The one variable of machine m with this unit (and kind / name fragment). A
+            shared variable (site.json shared_sensor, e.g. v4 chiller_1.T_drive =
+            meter_in_2.T_supply) resolves to the machine and variable that actually sign it."""
             hits = [n for n, s in real[m]["var_specs"].items()
                     if s["unit"] == unit and (kind is None or s["kind"] == kind) and has.lower() in n.lower()]
             if len(hits) != 1:
                 raise ValueError(f"contract: {m}: expected one {unit}/{kind}/{has!r} variable, found {hits}")
-            return (m, hits[0])
+            ref = real[m]["shared"].get(hits[0])
+            return tuple(ref.split(".", 1)) if ref else (m, hits[0])
 
         names = {
             "P_heat": var(heater, "W", "measured"), "cutoff": var(heater, "bool"),
@@ -188,7 +192,7 @@ class RigSpec:
             "T_return_out": var(meter_out, "degC", has="return"),
             "flow_in": var(meter_in, "L/min"), "T_supply_in": var(meter_in, "degC", has="supply"),
             "T_return_in": var(meter_in, "degC", has="return"),
-            "T_drive": var(chiller, "degC", "measured"), "P_pelt": var(chiller, "W", "measured"),
+            "T_drive": var(chiller, "degC", "measured"), "P_pelt": var(chiller, "W", has="pelt"),
             "Q_drive": var(chiller, "W", "estimated", has="drive"), "Q_cold": var(chiller, "W", "estimated", has="cold"),
             "COP_used": var(chiller, "ratio", "estimated"),
             "T_amb_hot": var(amb_hot, "degC"), "T_amb_cold": var(amb_cold, "degC"),
@@ -207,6 +211,7 @@ class RigSpec:
             T_max_mpc=t_max_mpc, T_in_min=p(tank_hot, "T_in_min"), flow_max_hot=p(pump_hot, "flow_max"),
             P_pump_hot=p(pump_hot, "P_nominal"), P_pump_cold=p(pump_cold, "P_nominal"),
             P_peltier=p(chiller, "P_nominal"), T_drive_min=p(chiller, "T_drive_min"),
+            flow_range_min=float(real[meter_out]["params"].get("flow_range_min", 0.0)),
             T_cold_nominal=p(chiller, "T_cold_nominal"), T_min_cold=p(tank_cold, "T_min"),
             COP_nominal=p(chiller, "COP_nominal"), rho=rho, c_p=c_p,
             decision_period_s=float(ctl["decision_period_s"]),
@@ -334,7 +339,8 @@ def discrete_model(spec: RigSpec, th: RigTheta, flow_lpm: float, lift_lin: float
 @dataclass(frozen=True)
 class LoopCoeffs:
     """pipe_12 + node 2 drive exchanger for one flow (rig_model.Rig.loop):
-    T_drive = c_top*T_top + c_a1*T_amb1 + c_a2*T_amb2 (+ c0, about 0)."""
+    T_drive = c_top*T_top + c_a1*T_amb1 + c_a2*T_amb2 (+ c0, about 0). T_drive = the pipe
+    inlet temperature T_s2 (= meter_in_2.T_supply, contract v4), what the STM32 gates on."""
 
     G: float
     T_drive: tuple[float, float, float]
@@ -345,7 +351,7 @@ def loop_coeffs(spec: RigSpec, th: RigTheta, flow_lpm: float) -> LoopCoeffs:
     with _rig(spec, th, 24.0, 23.0) as rig:
         def drive(Tt, a1, a2):
             d = rig.loop(max(flow_lpm, 0.0), Tt, a1, a2)
-            return 0.5 * (d["T_s2"] + d["T_r2"]), d["G"]
+            return d["T_s2"], d["G"]
 
         base, G = drive(50.0, 24.0, 23.0)
         ct = drive(51.0, 24.0, 23.0)[0] - base

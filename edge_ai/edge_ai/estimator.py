@@ -107,6 +107,7 @@ class RigEstimator:
             "Ta2": self._in("Ta2", g("T_amb_cold"), held, 25.0),
             "T_s1": g("T_supply_out"), "T_r1": g("T_return_out"), "T_s2": g("T_supply_in"),
             "T_drive": self._in("T_drive", g("T_drive"), held),
+            "chiller_duty": self._in("chiller_duty", g(f"duty:{self.spec.chiller}"), held, 0.0),
             "Q_drive": g("Q_drive"), "Q_cold": g("Q_cold"),
         }
 

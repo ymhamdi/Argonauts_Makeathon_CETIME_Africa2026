@@ -22,6 +22,15 @@ from edge_ai.tariff import Tariff
 T0 = calendar.timegm((2026, 11, 16, 0, 0, 0))
 
 
+def state(spec, top, bot, cold, mid=None):
+    """[hot layers top -> bottom (the contract's N), T_cold]: a top-to-bottom profile through
+    `mid` (if given) whatever the layer count (contract v4: 4 layers)."""
+    n = spec.n_layers
+    pts = [top, bot] if mid is None else [top, mid, bot]
+    xs = np.linspace(0, len(pts) - 1, n)
+    return np.array(list(np.interp(xs, range(len(pts)), pts)) + [cold])
+
+
 @pytest.fixture(scope="module")
 def spec():
     return RigSpec.from_contract()
@@ -31,14 +40,17 @@ def test_contract_roles_and_params(spec):
     assert (spec.heater, spec.tank_hot, spec.pump_hot, spec.meter_out) == ("heater_1", "tank_hot_1", "pump_1", "meter_out_1")
     assert (spec.chiller, spec.tank_cold, spec.pump_cold, spec.meter_in) == ("chiller_1", "tank_cold_1", "pump_2", "meter_in_2")
     assert (spec.ambient_hot, spec.ambient_cold) == ("ambient_1", "ambient_2")
-    assert spec.hot_layers == ("T_top", "T_mid", "T_bot") and spec.cold_var == "T_cold"
+    assert spec.hot_layers == ("T_top", "T_upper", "T_lower", "T_bot") and spec.cold_var == "T_cold"   # v4
     assert spec.actuators == ("heater_1", "pump_1", "chiller_1", "pump_2")
     assert spec.decision_period_s == 300 and spec.setpoint_request_stale_s == 900
     assert spec.P_heater == 300 and spec.P_peltier == 60 and spec.T_drive_min == 45 and spec.T_cold_nominal == 12
     assert spec.names["flow_out"] == ("meter_out_1", "flow")  # pump_1's shared flowmeter
     assert spec.names["T_amb_hot"] == ("ambient_1", "T_amb") and spec.names["T_amb_cold"] == ("ambient_2", "T_amb")
     assert spec.names["Q_cold"] == ("chiller_1", "Q_cold") and spec.names["Q_drive"] == ("chiller_1", "Q_drive")
-    assert spec.n_layers == 3 and spec.ix_cold == 3
+    assert spec.n_layers == 4 and spec.ix_cold == 4
+    # contract v4: T_drive is the pipe inlet probe (shared sensor), P_peltier estimated by default
+    assert spec.names["T_drive"] == ("meter_in_2", "T_supply") and spec.names["P_pelt"] == ("chiller_1", "P_peltier")
+    assert spec.T_max_mpc == 55.0 and spec.flow_range_min == 1.0
 
 
 def test_priors_are_rig_model_values(spec):
@@ -53,21 +65,22 @@ def test_priors_are_rig_model_values(spec):
 def test_model_is_rig_model_over_one_decision_period(spec):
     """One 300 s step of the planner's model = 300 one-second steps of rig_model.Rig.step."""
     th = RigTheta.from_spec(spec)
-    x0, Ta1, Ta2 = np.array([53.0, 51.0, 49.0, 13.0]), 24.3, 22.8
+    x0, Ta1, Ta2 = state(spec, 53.0, 49.0, 13.0, mid=51.0), 24.3, 22.8
+    n = spec.n_layers
     for d in ({"heater": 0.7, "pump_1": 0.6, "chiller": 0.3, "pump_2": 0.6},
               {"heater": 0.0, "pump_1": 0.0, "chiller": 0.0, "pump_2": 0.6},
               {"heater": 1.0, "pump_1": 0.9, "chiller": 1.0, "pump_2": 0.6}):
         with _rig(spec, th, Ta1, Ta2) as rig:
-            rig.T, rig.T_cold = list(x0[:3][::-1]), x0[3]
+            rig.T, rig.T_cold = list(x0[:n][::-1]), x0[n]
             for _ in range(300):
                 rig.step(0.0, 1.0, d)
             truth = np.array([*reversed(rig.T), rig.T_cold])
-        dm = discrete_model(spec, th, spec.flow_max_hot * d["pump_1"], Ta2 - x0[3], 300)
+        dm = discrete_model(spec, th, spec.flow_max_hot * d["pump_1"], Ta2 - x0[n], 300)
         pred = dm.A @ x0 + dm.B @ np.array([spec.P_heater * d["heater"], spec.P_peltier * d["chiller"], Ta1, Ta2]) + dm.c
-        assert np.abs(pred[:3] - truth[:3]).max() < 1e-6, (d, pred - truth)  # hot tank: exact (affine)
+        assert np.abs(pred[:n] - truth[:n]).max() < 1e-6, (d, pred - truth)  # hot tank: exact (affine)
         # cold: Peltier efficiency linearised at the starting lift; full power for 300 s moves the
         # lift by ~2 K, hence 0.07 K at most
-        assert abs(pred[3] - truth[3]) < 0.1, (d, pred - truth)
+        assert abs(pred[n] - truth[n]) < 0.1, (d, pred - truth)
     assert rig_module().ambient("site1", 0.0) == 24.0  # rig_model's ambient restored after the evaluation
 
 
@@ -89,7 +102,7 @@ def test_model_tracks_the_stack_rig_open_loop(spec):
         d = {"heater": 0.9 if (k // 360) % 2 == 0 else 0.2, "pump_1": 0.6 if (k // 720) % 2 == 0 else 0.3,
              "chiller": 0.4 if (k // 180) % 2 == 0 else 0.0, "pump_2": 0.6}
         Ta1, Ta2 = ambient("site1", t), ambient("site2", t)
-        dm = discrete_model(spec, th, 2.0 * d["pump_1"], Ta2 - x[3], 5)
+        dm = discrete_model(spec, th, 2.0 * d["pump_1"], Ta2 - x[spec.ix_cold], 5)
         u = np.array([0.0 if rig.ksd301_open else 300 * d["heater"], 60 * d["chiller"], Ta1, Ta2])
         for s in range(5):
             top_before = rig.T[-1]  # Rig.step reports T_drive for the top at the start of the step
@@ -141,13 +154,13 @@ def _mpc(spec, **over):
 @pytest.mark.parametrize("cutoff", [None, True])
 def test_mpc_heater_off_when_cutoff_tripped_or_unknown(spec, cutoff):
     mpc = _mpc(spec, horizon_s=3600, pump1_candidates=[0.6])
-    plan = mpc.solve(np.array([50.0, 49.0, 48.0, 11.0]), RigTheta.from_spec(spec), T0, 24.0, 23.0, 48.0, cutoff)
+    plan = mpc.solve(state(spec, 50.0, 48.0, 11.0, mid=49.0), RigTheta.from_spec(spec), T0, 24.0, 23.0, 48.0, cutoff)
     assert plan.ok and plan.duties["heater_1"] == 0.0 and plan.rules["cutoff_forced_heater_off"]
 
 
 def test_mpc_no_chiller_below_drive_threshold_and_duties_in_range(spec):
     mpc = _mpc(spec, horizon_s=3600)
-    plan = mpc.solve(np.array([46.0, 45.0, 44.0, 11.5]), RigTheta.from_spec(spec), T0, 24.0, 23.0, 44.0, False)
+    plan = mpc.solve(state(spec, 46.0, 44.0, 11.5, mid=45.0), RigTheta.from_spec(spec), T0, 24.0, 23.0, 44.0, False)
     assert plan.ok and plan.duties["chiller_1"] == 0.0 and plan.rules["chiller_gated_step0"]
     assert set(plan.duties) == {"heater_1", "pump_1", "chiller_1", "pump_2"}
     assert all(0.0 <= v <= 1.0 for v in plan.duties.values())
@@ -155,13 +168,13 @@ def test_mpc_no_chiller_below_drive_threshold_and_duties_in_range(spec):
 
 
 def test_hot_ceiling_is_hard_T_max_mpc(spec):
-    """Contract v3 has no T_max_mpc: the 55 degC fallback applies, as a hard constraint."""
+    """Contract v4 carries control.T_max_mpc = 55 degC: a hard constraint."""
     cfg = load_json(CONFIG_DIR / "planner.json")
     b = Bands.from_config(spec, cfg)
-    assert spec.T_max_mpc is None and b.hot_hi == 55.0 and b.hot_ceiling_plan == 55.0 - cfg["ceiling_margin_K"]
+    assert spec.T_max_mpc == 55.0 and b.hot_hi == 55.0 and b.hot_ceiling_plan == 55.0 - cfg["ceiling_margin_K"]
     # cheap night price, warm tank, cold tank asking for heat: the plan may not go past the ceiling
-    mpc = _mpc(spec, horizon_s=3600 * 3, pump1_candidates=[0.3, 0.6])
-    plan = mpc.solve(np.array([54.0, 53.5, 52.0, 12.5]), RigTheta.from_spec(spec), T0 + 2 * 3600, 24.0, 23.0,
+    mpc = _mpc(spec, horizon_s=3600 * 3, pump1_candidates=[0.6, 0.9])
+    plan = mpc.solve(state(spec, 54.0, 52.0, 12.5, mid=53.5), RigTheta.from_spec(spec), T0 + 2 * 3600, 24.0, 23.0,
                      50.0, False)
     assert plan.ok and plan.T_pred[0, 1:].max() <= b.hot_ceiling_plan + 1e-6, plan.T_pred[0].max()
     assert not plan.rules["above_ceiling_heater_off"]
@@ -170,12 +183,12 @@ def test_hot_ceiling_is_hard_T_max_mpc(spec):
 def test_above_the_ceiling_heater_off(spec):
     """Already above the plan ceiling with no flow (cools slowly): heater exactly 0 until under it."""
     plan = _mpc(spec, horizon_s=3600, pump1_candidates=[0.0]).solve(
-        np.array([56.5, 55.0, 53.0, 11.0]), RigTheta.from_spec(spec), T0, 24.0, 23.0, 50.0, False)
+        state(spec, 56.5, 53.0, 11.0, mid=55.0), RigTheta.from_spec(spec), T0, 24.0, 23.0, 50.0, False)
     assert plan.ok and plan.duties["heater_1"] == 0.0 and plan.rules["above_ceiling_heater_off"]
 
 
 def test_mpc_bad_state_sends_nothing(spec):
-    plan = _mpc(spec).solve(np.array([math.nan, 50, 50, 11]), RigTheta.from_spec(spec), T0, 24.0, 23.0, 48.0, False)
+    plan = _mpc(spec).solve(np.array([math.nan] + [50.0] * (spec.n_layers - 1) + [11.0]), RigTheta.from_spec(spec), T0, 24.0, 23.0, 48.0, False)
     assert not plan.ok
 
 
@@ -241,9 +254,31 @@ def test_mpc_starts_reheating_now_not_next_block(spec):
     reheat in the next block and the receding horizon postponed it forever (cold tank at 22.5
     degC). From that stuck state the MPC must start heating at step 0."""
     mpc = _mpc(spec)
-    x0 = np.array([40.3, 40.0, 39.6, 16.6])
+    x0 = state(spec, 40.3, 39.6, 16.6, mid=40.0)
     lc = loop_coeffs(spec, RigTheta.from_spec(spec), spec.flow_max_hot * 0.3)
     plan = mpc.solve(x0, RigTheta.from_spec(spec), T0 + 16 * 3600, 24.0, 23.0,
                      affine(lc.T_drive, 40.3, 24.0, 23.0), False)
     assert plan.ok and plan.duties["heater_1"] > 0.45, plan.duties
     assert plan.T_pred[0, 2] >= mpc.bands.gate_T_drive  # hot enough for the chiller within 10 min
+
+
+def test_pump1_candidates_stay_inside_the_flowmeter_range(spec):
+    """Contract v4: YF-S201 from 1.0 L/min (flow_max 2.0): a pump_1 duty that moves water is
+    >= 0.55, else the settlement period would be unmetered; such a candidate is refused."""
+    assert all(p == 0 or p * spec.flow_max_hot >= 1.1 * spec.flow_range_min
+               for p in load_json(CONFIG_DIR / "planner.json")["pump1_candidates"])
+    with pytest.raises(ValueError, match="YF-S201"):
+        _mpc(spec, pump1_candidates=[0.0, 0.3, 0.6])
+
+
+def test_peltier_gate_follows_the_stm32_hysteresis(spec):
+    """T_drive (= meter_in_2.T_supply) at 45.5 degC: a running Peltier may stay on (cut below
+    45), a stopped one may not start (release at 46)."""
+    mpc = _mpc(spec, horizon_s=3600, pump1_candidates=[0.6])
+    x0 = state(spec, 52.0, 50.0, 13.5, mid=51.0)
+    off = mpc.solve(x0, RigTheta.from_spec(spec), T0, 24.0, 23.0, 45.5, False, chiller_on=False)
+    on = mpc.solve(x0, RigTheta.from_spec(spec), T0, 24.0, 23.0, 45.5, False, chiller_on=True)
+    assert off.ok and off.rules["chiller_gated_step0"] and off.duties["chiller_1"] == 0.0
+    assert on.ok and not on.rules["chiller_gated_step0"]
+    low = mpc.solve(x0, RigTheta.from_spec(spec), T0, 24.0, 23.0, 44.9, False, chiller_on=True)
+    assert low.ok and low.duties["chiller_1"] == 0.0
