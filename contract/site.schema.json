@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://argonauts/contract/site.schema.json",
-  "title": "ARGONAUTS deployment configuration (v3: machine types with units, several sites, pipes, digital twin)",
+  "title": "ARGONAUTS deployment configuration (v4: machine types with units, several sites, pipes, digital twin, MPC bound)",
   "description": "Structural schema. Semantic rules (template resolution, units of every parameter, parameter limits and order rules, unique ids, carrier match, temperature compatibility, per-kid machine binding, twin/virtual rules, pipe meters, one ambient sensor per site, known devices) are enforced by security/argosec/siteconfig.py (python -m argogw.config_check).",
   "type": "object",
   "required": ["version", "deployment", "carriers", "machine_types", "control", "sites", "pipes"],
   "additionalProperties": false,
   "properties": {
-    "version": { "type": "integer", "const": 3 },
+    "version": { "type": "integer", "const": 4 },
     "deployment": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
     "description": { "type": "string" },
     "carriers": {
@@ -38,11 +38,11 @@
     "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
     "carrier": { "enum": ["heat", "cold", "elec"] },
     "unit": {
-      "enum": ["degC", "W", "L/min", "ratio", "bool", "m3", "W/K", "J/(kg*K)", "kg/L"],
-      "description": "The only units of the contract. degC = degree Celsius (shown as °C); ratio = dimensionless (duty 0..1, COP); bool = JSON true/false. Variables in W are integrated to kWh in records."
+      "enum": ["degC", "W", "L/min", "ratio", "bool", "m3", "W/K", "J/(kg*K)", "kg/L", "m/s2", "V"],
+      "description": "The only units of the contract. degC = degree Celsius (shown as °C); ratio = dimensionless (duty 0..1, COP); bool = JSON true/false; m/s2 = m/s² (vibration RMS); V = volt. Variables in W are integrated to kWh in records."
     },
     "numeric_unit": {
-      "enum": ["degC", "W", "L/min", "ratio", "m3", "W/K", "J/(kg*K)", "kg/L"]
+      "enum": ["degC", "W", "L/min", "ratio", "m3", "W/K", "J/(kg*K)", "kg/L", "m/s2", "V"]
     },
     "source": {
       "enum": ["measured", "simulated"],
@@ -81,7 +81,7 @@
     },
     "control": {
       "type": "object",
-      "required": ["decision_period_s", "setpoint_keepalive_s", "setpoint_timeout_s", "setpoint_request_stale_s"],
+      "required": ["decision_period_s", "setpoint_keepalive_s", "setpoint_timeout_s", "setpoint_request_stale_s", "T_max_mpc"],
       "additionalProperties": false,
       "description": "Setpoint path planner -> setpoint keeper -> ESP32 -> STM32 (docs/uart.md section 5, docs/dashboard-api.md section 10).",
       "properties": {
@@ -89,7 +89,8 @@
         "decision_period_s": { "type": "number", "exclusiveMinimum": 0, "description": "how often the controller decides new setpoints" },
         "setpoint_keepalive_s": { "type": "number", "exclusiveMinimum": 0, "description": "the controller republishes the current setpoint of every actuator this often" },
         "setpoint_timeout_s": { "type": "number", "exclusiveMinimum": 0, "description": "STM32: no valid setpoint for this long -> mode local_fallback (local fixed schedule)" },
-        "setpoint_request_stale_s": { "type": "number", "exclusiveMinimum": 0, "description": "setpoint keeper: stop republishing a machine's setpoint this long after its last valid setpoint_request (and cap of a request's ttl_s), so the STM32 falls back to local_fallback instead of following a stale plan" }
+        "setpoint_request_stale_s": { "type": "number", "exclusiveMinimum": 0, "description": "setpoint keeper: stop republishing a machine's setpoint this long after its last valid setpoint_request (and cap of a request's ttl_s), so the STM32 falls back to local_fallback instead of following a stale plan" },
+        "T_max_mpc": { "type": "number", "description": "degC: hard upper bound on the hot tank top layer for the MPC. Config check: below every heater's STM32 clamp T_clamp, itself below the KSD301 cutoff T_max" }
       }
     },
     "var_ref": { "type": "string", "pattern": "^[a-z][a-z0-9_]*\\.[A-Za-z][A-Za-z0-9_]*$", "description": "<machine>.<variable>" },
@@ -170,6 +171,7 @@
         "unit": { "$ref": "#/$defs/numeric_unit", "description": "Must equal the unit of the type's parameter." },
         "source": { "enum": ["datasheet", "design", "constant"], "description": "Fixed value: from the datasheet, a design choice, or a physical constant." },
         "estimated_by": { "enum": ["rls"], "description": "Prior value, refined online by this estimator (edge-ai)." },
+        "to_measure": { "type": "boolean", "description": "true = a placeholder still to be measured on the rig (the value is a design guess)." },
         "note": { "type": "string" }
       },
       "oneOf": [

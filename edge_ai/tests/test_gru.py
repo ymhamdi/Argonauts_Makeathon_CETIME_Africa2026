@@ -18,7 +18,7 @@ def test_persistence_interface():
 
 def test_rig_series_shape():
     X, t = _series(days=0.5, seed=0)
-    assert X.shape == (48, 4) and np.allclose(np.diff(t), STEP) and np.isfinite(X).all()
+    assert X.shape == (48, 5) and np.allclose(np.diff(t), STEP) and np.isfinite(X).all()   # v4: 4 layers + cold
 
 
 def test_gru_beats_persistence_and_roundtrips(tmp_path):

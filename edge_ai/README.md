@@ -8,7 +8,7 @@ There is **one plant model**: `security/tools/rig_model.py`, the rig the simulat
 |---|---|
 | `edge_ai/rig.py` | `RigSpec.from_contract()`: machine roles, variable names and parameters from the contract, with no hand-copied machine ids. Any number of hot-tank layers (from the contract's tank variables). `RigTheta`: the parameters Stage 2 estimates, starting at rig_model's and the contract's values. `discrete_model()`: the linear model **evaluated from `rig_model.Rig.step`** around an operating point and composed over the decision period. It equals 300 one-second rig steps to 1e-6 K on the hot tank, and within 0.07 K on the cold tank (Peltier efficiency linearised at the current lift). `loop_coeffs()`: T_drive from `rig_model.Rig.loop` |
 | `edge_ai/estimator.py` | Stage 1: Kalman filter on [hot layers top → bottom, T_cold], with the model above. Stage 2: RLS with forgetting (Haffouz's `rls.RLS` core) on UA_hot, the pipe-leg UA, the drive-exchanger UA, cold-tank UA (+K_back) and the Peltier η. COP is **not** estimated (circular, see `docs/edge-ai/MISMATCH_PLAN.md`). Only window pairs with steady inputs update the RLS |
-| `edge_ai/rig_mpc.py` | MILP (HiGHS) in duties, one solve per pump_1 duty in `{0, 0.3, 0.6, 0.9}`, the cheapest kept. 5-min steps, 3 h horizon, every step its own decision (no move-blocking: with blocks the receding horizon kept postponing the reheat, see `results/2026-11-16_rejected_block3/`) |
+| `edge_ai/rig_mpc.py` | MILP (HiGHS) in duties, one solve per pump_1 duty in `{0, 0.6, 0.9}`, the cheapest kept (contract v4: a duty that moves water stays ≥ 0.55 so pipe_12 is inside the YF-S201 range, `flow_range_min` 1.0 L/min; checked at start-up). 5-min steps, 3 h horizon, every step its own decision (no move-blocking: with blocks the receding horizon kept postponing the reheat, see `results/2026-11-16_rejected_block3/`) |
 | `edge_ai/gru.py` | Stage 3 forecaster interface, persistence baseline, optional GRU (PyTorch, lazy import). The planner runs on persistence; it refuses `gru` until a trained checkpoint exists |
 | `edge_ai/planner_core.py` | Transport-free planner: `ingest(window, t)`, `decide(t)`, JSON checkpoint |
 | `edge_ai/planner.py` | The NATS service (user `planner`, TLS) |
@@ -19,7 +19,8 @@ There is **one plant model**: `security/tools/rig_model.py`, the rig the simulat
 ## Objective (decided at G1)
 
 Keep both tanks in their bands at minimum electricity cost:
-- **Hot-tank ceiling, HARD:** T_top ≤ `T_max_mpc` = 55 °C on every predicted step. The plan keeps 0.5 K of headroom for model error (≤ 54.5 °C). `T_max_mpc` is read from the contract; contract v3 has none, so the 55 °C fallback in `planner.json` applies until v4. If the tank is already above the ceiling, the heater is held at 0 until it is back under.
+- **Contract v4 (integration):** 4 hot-tank layers from the contract; `T_drive` = the pipe inlet `meter_in_2.T_supply` (shared sensor); `P_peltier` read whatever its kind (estimated by default). Peltier gate = the STM32 hysteresis on that `T_drive`: step 0 allows a running Peltier down to `T_drive_min` (45 °C) and starts a stopped one from 46 °C; predicted steps plan at ≥ 46 °C.
+- **Hot-tank ceiling, HARD:** T_top ≤ `T_max_mpc` = 55 °C on every predicted step. The plan keeps 0.5 K of headroom for model error (≤ 54.5 °C). `T_max_mpc` is read from the contract (`control.T_max_mpc`, v4); the 55 °C fallback in `planner.json` only covers a contract without it. If the tank is already above the ceiling, the heater is held at 0 until it is back under.
 - **Hot floor, soft:** T_top ≥ `T_in_min` (40 °C).
 - **Cold band, soft:** T_cold from `T_min + 1` (6 °C) to `T_cold_nominal` (12 °C).
 

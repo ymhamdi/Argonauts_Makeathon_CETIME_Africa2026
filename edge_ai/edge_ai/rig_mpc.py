@@ -46,7 +46,8 @@ class Bands:
     cold_hi: float
     gate_T_drive: float      # planning gate on predicted steps (release + margin)
     gate_T_cold: float
-    release_T_drive: float   # the STM32's release threshold (T_drive_min + 1), used on step 0
+    release_T_drive: float   # the STM32's release threshold (T_drive_min + 1 = 46), step 0 if off
+    hold_T_drive: float      # the STM32's cut threshold (T_drive_min = 45), step 0 if already on
 
     @classmethod
     def from_config(cls, spec: RigSpec, cfg: Mapping[str, Any]) -> "Bands":
@@ -57,7 +58,7 @@ class Bands:
                    hot_ceiling_plan=t_max_mpc - float(cfg.get("ceiling_margin_K", 0.0)),
                    cold_lo=spec.T_min_cold + float(cfg["cold_band"]["lo_from_T_min_plus"]),
                    cold_hi=spec.T_cold_nominal, gate_T_drive=spec.T_drive_min + md, gate_T_cold=spec.T_min_cold + m,
-                   release_T_drive=spec.T_drive_min + m)
+                   release_T_drive=spec.T_drive_min + m, hold_T_drive=spec.T_drive_min)
 
 
 def t_max_mpc_of(spec: RigSpec, cfg: Mapping[str, Any]) -> float:
@@ -66,18 +67,6 @@ def t_max_mpc_of(spec: RigSpec, cfg: Mapping[str, Any]) -> float:
     if spec.T_max_mpc is not None:
         return float(spec.T_max_mpc)
     return float(cfg["T_max_mpc_fallback"])
-
-
-def pump1_candidates_of(cfg: Mapping[str, Any]) -> list[float]:
-    """pump_1 duties the MPC may choose: 0 (no flow, no heat in the pipe) or at least the
-    flowmeter's metered minimum. Below it the pipe meter reads under range and the period
-    is "unmetered" (no settlement), so such a candidate is a configuration error."""
-    lo = float(cfg["pump1_min_metered_duty"])
-    cands = [float(p) for p in cfg["pump1_candidates"]]
-    bad = [p for p in cands if 0.0 < p < lo]
-    if bad:
-        raise ValueError(f"pump1_candidates {bad} are below pump1_min_metered_duty {lo} (unmetered pipe)")
-    return cands
 
 
 def pump2_duty_of(spec: RigSpec, cfg: Mapping[str, Any]) -> float:
@@ -110,12 +99,18 @@ class RigMPC:
             else float(cfg["decision_period_s"])
         self.H = max(1, int(round(float(cfg["horizon_s"]) / self.dt)))
         self.block = max(1, int(cfg.get("block_steps", 1)))
+        # YF-S201: a pump_1 duty that moves water must keep pipe_12 inside the flowmeter range
+        # (contract flow_range_min, +10 %), or the settlement period is unmetered
+        lo = spec.flow_range_min * 1.1 / spec.flow_max_hot if spec.flow_max_hot > 0 else 0.0
+        bad = [p for p in cfg["pump1_candidates"] if 0 < float(p) < lo]
+        if bad:
+            raise ValueError(f"pump1_candidates {bad}: below {lo:.2f} the YF-S201 ({spec.flow_range_min} L/min) "
+                             "cannot meter pipe_12")
         self.bands = Bands.from_config(spec, cfg)
         self.pump2 = pump2_duty_of(spec, cfg)
-        self.pump1 = pump1_candidates_of(cfg)
 
     def _solve_one(self, p1: float, x0, th: RigTheta, t_now: float, Ta1: np.ndarray, Ta2: np.ndarray,
-                   T_drive_meas: float, heater_ub: float, lift: float):
+                   T_drive_meas: float, heater_ub: float, lift: float, chiller_on: bool = False):
         sp, b, H, dt = self.spec, self.bands, self.H, self.dt
         flow = sp.flow_max_hot * p1
         dm = discrete_model(sp, th, flow, lift, dt, pump2_duty=self.pump2)
@@ -150,9 +145,11 @@ class RigMPC:
                 hb <= heater_ub, cb <= zb, cb <= 1.0]
         if relaxed.size:
             cons.append(h[relaxed] == 0)  # heater off through every step that ends above the ceiling
-        # step 0 is judged on the MEASURED T_drive against the STM32's own release threshold;
-        # predicted steps keep the planning margin (gate_T_drive) against model error
-        allowed0 = (math.isfinite(T_drive_meas) and T_drive_meas >= b.release_T_drive
+        # step 0 is judged on the MEASURED T_drive with the STM32's own hysteresis: a running
+        # Peltier stays allowed down to T_drive_min (45), a stopped one needs the release
+        # (46); predicted steps keep the planning gate (gate_T_drive) against model error
+        thr0 = b.hold_T_drive if chiller_on else b.release_T_drive
+        allowed0 = (math.isfinite(T_drive_meas) and T_drive_meas >= thr0
                     and x0[ic] >= b.gate_T_cold and lc.G > 0)
         if not allowed0:
             cons.append(zb[0] == 0)
@@ -160,7 +157,7 @@ class RigMPC:
             cons.append(zb == 0)
         for k in range(H):
             zk = z[k]
-            g_end = b.release_T_drive if k == 0 else b.gate_T_drive
+            g_end = thr0 if k == 0 else b.gate_T_drive
             if k > 0:
                 cons += [drive(k) >= b.gate_T_drive - M * (1 - zk), X[ic, k] >= b.gate_T_cold - M * (1 - zk)]
             cons += [drive(k + 1) >= g_end - M * (1 - zk), X[ic, k + 1] >= b.gate_T_cold - M * (1 - zk)]
@@ -194,7 +191,7 @@ class RigMPC:
         return res, str(prob.status)
 
     def solve(self, x0: np.ndarray, theta: RigTheta, t_now: float, Ta1: np.ndarray, Ta2: np.ndarray,
-              T_drive_meas: float, cutoff: Optional[bool]) -> Plan:
+              T_drive_meas: float, cutoff: Optional[bool], chiller_on: bool = False) -> Plan:
         notes: list[str] = []
         x0 = np.asarray(x0, float)
         if x0.shape != (self.spec.n_layers + 1,) or not np.all(np.isfinite(x0)):
@@ -211,13 +208,14 @@ class RigMPC:
         lift = float(Ta2[0] - x0[self.spec.ix_cold])
         t0 = time.perf_counter()
         best, statuses = None, []
-        for p1 in self.pump1:
-            r, st = self._solve_one(float(p1), x0, theta, t_now, Ta1, Ta2, T_drive_meas, heater_ub, lift)
+        for p1 in self.cfg["pump1_candidates"]:
+            r, st = self._solve_one(float(p1), x0, theta, t_now, Ta1, Ta2, T_drive_meas, heater_ub, lift,
+                                    chiller_on)
             statuses.append(f"p1={p1}:{st}")
             if r is not None and (best is None or r["obj"] < best["obj"] - 1e-9):
                 best = r
         dt_s = time.perf_counter() - t0
-        n = len(self.pump1)
+        n = len(self.cfg["pump1_candidates"])
         if best is None:
             return Plan(False, "no_feasible_solution", {}, dt_s, n, notes=notes + statuses, rules=rules)
         rules["chiller_gated_step0"] = not best["allowed0"]

@@ -174,3 +174,24 @@ def test_verifier_detects_a_rewritten_meter_reading(settled_db, tmp_path):
     bad = [r for r in rep.results if r.batch_id == P12][0]
     assert any("SIGNATURE INVALID" in w for w in bad.reasons)
     assert any("!= Hedera" in w for w in bad.reasons)
+
+
+def test_flow_below_the_yf_s201_range_gives_an_unmetered_period(settings, devices):
+    """site.json v4: pump at 0.4 -> 0.8 L/min, under flow_range_min 1.0 on both meters.
+    The period is "unmetered": not anchored, not a mismatch (no alert), shown on proof.status."""
+    anchor, graph = FakeAnchor(), FakeGraph()
+    gw = Gateway(settings, anchor, graph, now=T0)
+    feed_meters(gw, devices, overclaim=0.8 / 1.2, twin=False)        # meter_out_1 at 0.8 L/min
+    pubs = by_subject(gw.tick(T0 + 66))
+    for site in ("site1", "site2"):
+        rec = pubs[f"argonauts.{site}.settlement"][0]
+        assert rec["settlement"]["status"] == "unmetered" and rec["state"] == "unmetered"
+        assert rec["settlement"]["sent"]["below_range"] == 12 and rec["settlement"]["received"]["below_range"] == 0
+        st = [p for p in pubs[f"argonauts.{site}.proof.status"] if p["kind"] == "settlement"][0]
+        assert (st["status"], st["state"], st["unmetered"], st["mismatch"]) == ("unmetered", "unmetered", True, False)
+    # no alert on the real sites (site3 gets pipe_13's own mismatch here: the twin sends no meter_in_3)
+    assert not any(s.endswith(".alert") for s in pubs if not s.startswith("argonauts.site3"))
+    gw.outbox_step(T0 + 67)
+    gw.outbox_step(T0 + 68)
+    assert not [m for m in anchor.messages if json.loads(m)["type"] == "settlement"]       # never anchored
+    assert graph.settlements[P12]["status"] == "unmetered"

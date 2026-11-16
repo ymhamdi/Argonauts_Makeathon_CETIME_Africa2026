@@ -77,7 +77,7 @@ class Planner:
             return None
         Ta1, Ta2 = self.forecaster.ambients(self.est, self.mpc.H)
         plan = self.mpc.solve(self.est.x, self.est.theta, t, Ta1, Ta2, self.est.last.get("T_drive", math.nan),
-                              self.est.cutoff)
+                              self.est.cutoff, chiller_on=self.est.last.get("chiller_duty", 0.0) > 0)
         if not plan.ok:
             return None
         self.decisions += 1

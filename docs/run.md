@@ -30,6 +30,8 @@ python scripts\demo.py start                # NATS + Neo4j containers (healthy),
                                             #   setpoint keeper + stand-in planner (demo plan every 5 min)
 python scripts\demo.py start --native-nats  # same, NATS as a Windows process (real ESP32s on the WiFi, §4)
 python scripts\demo.py start --no-planner   # Haffouz's planner sends the setpoint requests instead
+python scripts\demo.py start --planner edge_ai  # Mhamdi's MPC (branch mhamdi/edge-ai) instead of the stand-in:
+                                            #   found here once merged, in a git worktree, or at EDGE_AI_DIR
 python scripts\demo.py sim                  # 3 simulated nodes, one process, one rig (or --nodes site3: only the twin)
 python scripts\demo.py status --links       # processes, containers, STM32 modes, keeper setpoints, batches, outbox, Neo4j
 python scripts\demo.py stop                 # sim + planner + keeper + gateway;  stop --stack: also the containers

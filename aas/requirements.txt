@@ -1,0 +1,7 @@
+# AAS / OPC UA adapter (python -m aas). Pinned: the versions tested on the demo laptop, 2026-11-16.
+# Also needs the stack's own security package (argosec): pip install -e security
+basyx-python-sdk==2.2.0
+asyncua==2.1.0
+nats-py==2.16.0
+cryptography==50.0.2
+requests==2.34.2

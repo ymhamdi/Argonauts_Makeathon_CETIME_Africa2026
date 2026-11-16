@@ -20,7 +20,7 @@ subject. Only the gateway can publish it.
 
 Real message (16 Nov, running stack):
 ```json
-{"v": 1, "kid": "esp32-01", "site": "site1", "machine": "heater_1", "source": "measured", "seq": 21087, "ts": 1794824909346, "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==", "verified": {"at": 1794824909400, "gateway_version": "0.2.0", "contract_hash": "cc233aa55be54595610297e09202b13962883cf0bfb82e8949cd0be3004dc789"}}
+{"v": 1, "kid": "esp32-01", "site": "site1", "machine": "heater_1", "source": "measured", "seq": 21087, "ts": 1794824909346, "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==", "verified": {"at": 1794824909400, "gateway_version": "0.3.0", "contract_hash": "74f93bfbd93717170503b53a70059f556de1789842b30376ca91b82a11210c5e", "below_range": []}}
 ```
 
 | Field | Meaning |
@@ -33,9 +33,11 @@ Real message (16 Nov, running stack):
 | `verified.at` | when the gateway accepted it (Unix ms) |
 | `verified.gateway_version` | gateway that checked it |
 | `verified.contract_hash` | SHA-256 of the `site.json` it was checked against (anchored on Hedera, topic `0.0.11444106`) |
+| `verified.below_range` | variables read under their sensor's range: `["flow"]` when a pipe meter is below its YF-S201 minimum (`flow_range_min` 1.0 L/min), else `[]`. Valid reading; its settlement period is `unmetered` (`proof.status` `"unmetered": true`, never anchored) |
 
 Twin example: `argonauts.site3.twin_tank_hot_1.verified` with `"kid": "esp32-03"`,
-`"source": "simulated"`, values `{"T_top": 54.38, "T_mid": 52.683, "T_bot": 51.903}`.
+`"source": "simulated"`, values `{"T_top": 53.88, "T_upper": 52.14, "T_lower": 51.37, "T_bot": 51.4}`
+(contract v4: 4 hot-tank layers).
 
 Mapping hint: one AAS per machine (`machine` = asset id, `type` from `site.json`), the
 `values` as OPC UA variables with the units of `docs/variables.md`, `ts` as source

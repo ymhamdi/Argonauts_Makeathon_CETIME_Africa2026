@@ -16,7 +16,7 @@ from typing import Any
 from argosec.envelope import EnvelopeError
 from argosec.keys import Keyring
 from argosec.registry import entry_bytes, entry_hash, registry_entries
-from argosec.siteconfig import load_site, machine_index, site_hash, validate_site
+from argosec.siteconfig import below_range, load_site, machine_index, site_hash, validate_site
 
 from . import __version__
 from .aggregator import Aggregator
@@ -137,12 +137,15 @@ class Gateway:
     def _verified(self, acc, now: float) -> Pub:
         """argonauts.<site>.<machine>.verified: a telemetry packet that passed EVERY check
         (signature, kid-machine binding, source, values, clock, replay/seq, period), with
-        the exact signed body and signature as received, so anyone can re-verify it."""
+        the exact signed body and signature as received, so anyone can re-verify it.
+        `verified.below_range` lists the variables read below their sensor's range (a pipe
+        meter's flow under flow_range_min): valid, but its settlement period is unmetered."""
         v = acc.verified
         return (self.subject(acc.site, acc.machine, "verified"), _j({
             "v": 1, "kid": v.kid, "site": acc.site, "machine": acc.machine, "source": v.source,
             "seq": v.seq, "ts": v.ts, "body": v.body_str, "sig": v.sig_b64,
-            "verified": {"at": int(now * 1000), "gateway_version": __version__, "contract_hash": self.contract_hash},
+            "verified": {"at": int(now * 1000), "gateway_version": __version__, "contract_hash": self.contract_hash,
+                         "below_range": below_range(self.machines[acc.machine], v.values)},
         }))
 
     # ------------------------------------------------------------------ periodic
