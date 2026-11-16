@@ -54,9 +54,10 @@ git, chat or email.
 1. **Start the stack 3 minutes before presenting** (the planner needs ≈ 1 min of telemetry
    for its first plan; the first periods are `warming_up` while the boards are in `boot_safe`).
 2. Venue WiFi: `python scripts\venue_wifi.py` (new IP into the certificate, NATS restarted; it
-   prints what to set on each ESP32). Admin PowerShell, once: allow inbound **TCP 4222**
-   (NATS) and **TCP 8883** (MQTT, the ESP32s); the script prints the exact rule (venue WiFi =
-   *Public* profile). Client isolation: phone hotspot.
+   prints what to set on each ESP32). Admin PowerShell, once (venue WiFi = *Public* profile):
+   `New-NetFirewallRule -DisplayName "ARGONAUTS NATS 4222" -Direction Inbound -Protocol TCP -LocalPort 4222 -Action Allow -Profile Any`
+   and the same for **8883** (MQTT, the ESP32s; `venue_wifi.py` prints it, plus NTP if there is
+   no internet). Client isolation: phone hotspot.
 3. `python scripts\demo.py start --native-nats --planner edge_ai` (add `--real site1,site2`
    with the real boards), then `python scripts\demo.py sim`. Wait for **`READY in N s`**.
 4. `demo.py aas`, `demo.py opcua`, then the demos in order: `tamper`, `overclaim`, `netcut`,
