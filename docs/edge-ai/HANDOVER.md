@@ -1,6 +1,17 @@
 # Handover: edge-AI planner (branch `mhamdi/edge-ai`)
 
-From Youssef El Mhamdi, 2026-11-16. Read this first, then `notes/BRANCHES.md` and `notes/MISMATCH_PLAN.md`.
+## 0. Update, 2026-11-16 evening (after Mayssam's review)
+
+Sections 1–10 below are the handover written **before** the planner existed; they are kept as the record of the decisions. Since then the planner was built (`5636cbb`) and Mayssam's four review points were applied:
+
+1. **Hot ceiling is HARD at `T_max_mpc` = 55 °C** (was a soft 58 °C band). It is read from the contract; 55 °C is the fallback in `edge_ai/settings/planner.json` until contract v4 adds `T_max_mpc`.
+2. **One plant model:** the planner's linear model is evaluated from `security/tools/rig_model.py` (`Rig.step`, `Rig.loop`, `RigParams.from_index`, its constants). `settings/priors.json` and the hand-written equations are gone. Any number of hot-tank layers works (v4 has 4), provided rig_model and the contract agree.
+3. **Haffouz's synthetic prototype removed from the package** (it stays on `haffouz/edge-ai`). `rls.py` is reduced to the RLS core; `gru.py` stays, and its test now trains on rig_model data.
+4. **Notes moved** from `notes/` to `docs/edge-ai/`; the root README is updated.
+
+For the current state, read `edge_ai/README.md` first.
+
+From Youssef El Mhamdi, 2026-11-16. Read this first, then `docs/edge-ai/BRANCHES.md` and `docs/edge-ai/MISMATCH_PLAN.md`.
 
 **Goal of the work.** Turn Haffouz's `edge_ai/` (three-stage state estimator + MPC) into the real planner of Mayssam's live stack:
 - read verified telemetry,
@@ -22,7 +33,7 @@ The critical path is the planner plus its validation. Public-data work (Phase 1 
 
 Commits on this branch so far:
 - `451c878`: merge of `origin/haffouz/edge-ai` into `origin/mayssam/multi-node` (no conflicts).
-- `06193bc`: `notes/BRANCHES.md`, `notes/MISMATCH_PLAN.md`.
+- `06193bc`: `docs/edge-ai/BRANCHES.md`, `docs/edge-ai/MISMATCH_PLAN.md`.
 - `3805d6f`: Phase 0 test results.
 - This file.
 
@@ -49,7 +60,7 @@ Tests:
 .venv/Scripts/python.exe -m pytest security/tests gateway/tests infra/tests scripts/tests -q
 ```
 
-Phase 0 result: 299 passed, 18 skipped, 0 failed. Every skip needs a native binary or a live service; see `notes/MISMATCH_PLAN.md` "Phase 0".
+Phase 0 result: 299 passed, 18 skipped, 0 failed. Every skip needs a native binary or a live service; see `docs/edge-ai/MISMATCH_PLAN.md` "Phase 0".
 
 ## 3. The two pieces you are joining (short version)
 
@@ -77,7 +88,7 @@ Phase 0 result: 299 passed, 18 skipped, 0 failed. Every skip needs a native bina
    - Label every result by track ("PlantSim in-process" or "live NATS stack") and never mix the two.
 2. **Objective (a) only.**
    - Keep both tanks in their bands at minimum electricity cost. The bands are **soft constraints with slack and a heavy penalty**, so the MILP is never infeasible; report the slack used.
-   - Log `chiller_1.Q_cold` (emulated cold) as a KPI only. Optimising it (option b) comes later, and only if Mayssam and Haffouz agree a demand profile written down in `notes/`.
+   - Log `chiller_1.Q_cold` (emulated cold) as a KPI only. Optimising it (option b) comes later, and only if Mayssam and Haffouz agree a demand profile written down in `docs/edge-ai/`.
    - The tariff is a placeholder, so also report what does not depend on it: electrical Wh per actuator and in total, time in band, largest violation, and the **cost under a flat tariff**.
    - The fixed plan gets the same metrics and the same tariff.
 3. **pump_2 fixed at 0.6.**
@@ -88,7 +99,7 @@ Phase 0 result: 299 passed, 18 skipped, 0 failed. Every skip needs a native bina
 
 ## 5. Next job: Phase 2, implement the planner (on this branch, inside `edge_ai/`)
 
-Follow `notes/MISMATCH_PLAN.md` (the decision table for all 8 mismatches). Concrete starting points in Haffouz's code:
+Follow `docs/edge-ai/MISMATCH_PLAN.md` (the decision table for all 8 mismatches). Concrete starting points in Haffouz's code:
 
 | Change | Where today |
 |---|---|
@@ -152,7 +163,7 @@ Be aware: the simulator has no cold demand and an ambient sine with a 2 h period
 ## 9. Rules and gates
 
 - **G2**: Youssef approves the dataset list before any download.
-- **G3**: Youssef's OK before any push, any change to `contract/`, `gateway/`, `security/` or `infra/` (write proposals in `notes/` instead), or any change to someone else's branch.
+- **G3**: Youssef's OK before any push, any change to `contract/`, `gateway/`, `security/` or `infra/` (write proposals in `docs/edge-ai/` instead), or any change to someone else's branch.
 - Work and commit often on `mhamdi/edge-ai`.
 - Facts only from code, docs and sources you opened (cite file:line or URL/DOI). Never invent data, numbers, licences or column meanings. Every number states its data, run and assumptions.
 - Don't touch hardware or firmware code.

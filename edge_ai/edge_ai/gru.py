@@ -1,6 +1,6 @@
 """Stage 3 -- forecaster h_t: future Stage-1 state over a horizon.
 
-Interface (anything with this shape plugs into ``ThreeStageState``):
+Interface (the planner's Stage 3, ``edge_ai.planner_core.make_forecaster``, takes this shape):
 
     class Forecaster(Protocol):
         step_s: float           # spacing of history samples and forecast steps

@@ -5,7 +5,7 @@ Status: **proposal for G1**. Nothing below is implemented yet.
 Sources:
 - The stack: `mayssam/multi-node`, mostly `security/tools/rig_model.py`, `security/tools/sim_nodes.py`, `contract/site.example.json`, `docs/models.md` and `docs/uart.md` §5.2.
 - The estimator and MPC: `haffouz/edge-ai` (`edge_ai/`).
-- The branch survey: `notes/BRANCHES.md`.
+- The branch survey: `docs/edge-ai/BRANCHES.md`.
 
 **Principle.** The planner models the plant that `rig_model.py` documents, so its plans are physically meaningful. It never reads the simulator's hidden constants as truth:
 - The numbers the contract does not carry (`UA_LEG`, `UA_DRIVE`, `K_MIX`, `HEATER_TO_TOP`, Peltier η and `K_BACK`, `rig_model.py:33-38`) enter as **priors** in a planner config file, labelled with their source (`docs/models.md` §2). Stage 2 then refines them from verified data.
@@ -43,7 +43,7 @@ Sources:
 - All duties clipped to [0, 1]; only the 4 keeper-accepted actuators are ever requested.
 - Each rule that triggers is counted and reported (brief Phase 4).
 
-## Files this plan creates or changes (all on `mhamdi/edge-ai-planner`, inside `edge_ai/` and `notes/`)
+## Files this plan creates or changes (all on `mhamdi/edge-ai-planner`, inside `edge_ai/` and `docs/edge-ai/`)
 
 - `edge_ai/edge_ai/config.py`: `SiteConfig.from_contract()`, heater split, pump_2 duty, priors file loader.
 - `edge_ai/edge_ai/thermal.py`: 3-layer hot tank (rig topology), Peltier cooling term, affine `T_drive`.
@@ -79,7 +79,7 @@ Implemented as planned above, with these deviations. Each one came from a PlantS
 |---|---|---|---|
 | Code layout | Change Haffouz's modules in place | **New modules** next to his: `rig.py`, `estimator.py`, `rig_mpc.py`, `planner_core.py`, `planner.py`, `harness.py`, `tariff.py`. His `config.py`/`thermal.py`/`kalman.py`/`mpc.py`/`sim.py` and their tests are untouched (the `rls.RLS` core is reused) | His sim-based model and tests keep working; the stack-facing code does not depend on `sim.py` |
 | Settings folder | `edge_ai/config/` | `edge_ai/settings/` | A `config/` folder shadows `edge_ai/config.py` when the package resolves as a namespace from the repo root (the editable finder runs after the path finder) |
-| Horizon | 6 h, blocks of 3 | **3 h** (36 steps); step 0 in its own block, then blocks of 3 | About 1.2–1.5 s per decision over the 4 pump_1 candidates; enough look-ahead for the tank time constants |
+| Horizon | 6 h, blocks of 3 | **3 h** (36 steps), **no move-blocking** (every 5-min step is a decision) | Blocks of 3 failed the 24 h PlantSim run of 2026-11-16: the plan always put the reheat in the next block and the receding horizon postponed it forever (cold tank to 22.5 °C, in band 56 %, `edge_ai/results/2026-11-16_rejected_block3/`). Regression test: `test_mpc_starts_reheating_now_not_next_block` |
 | pump_1 candidates | {0.3 … 0.9} | {0, 0.3, 0.6, 0.9} | 0 lets the plan stop the hot loop when no drive heat is needed |
 | Chiller gate | T_drive ≥ T_drive_min + 1 | Step 0: **measured** T_drive ≥ T_drive_min + 1 (the STM32 release). Predicted steps: **+2 K** (`drive_gate_margin_K`) | +1 K on predicted steps let model error trip the STM32 inhibit (1 h run: 511/720 windows inhibited). Then judging the measured step 0 against the +2 K planning gate made the plan postpone cooling forever (T_drive settled at 46.97 < 47; the cold tank reached 13.8 °C) |
 | Band back-off | — | Plan 0.3 K inside each band (`plan_backoff_K`); reports use the contract bands | Without it the cost optimum rode the 12 °C edge and the true T_cold sat 0.01 K above it 37 % of the time (3 h run) |

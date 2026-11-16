@@ -5,8 +5,9 @@ unmodified from the stack) with either the fixed demo plan (what scripts/demo_pl
 sends) or the MPC planner, from the same start state, seed, ambient and time step.
 
 What PlantSim includes (checked in the code): the rig physics at 1 s steps
-(rig_model.py:124-160), the STM32 clipping to [0, 1] (rig_model.py:192), the
-boot_safe -> remote -> local_fallback timeout (:199-202) and every interlock (:212-232).
+(rig_model.Rig.step), the STM32 clipping to [0, 1] (Stm32.setpoint), the
+boot_safe -> remote -> local_fallback timeout (Stm32.update) and every interlock
+(Stm32.applied). The planner's own model is the same rig_model.Rig (edge_ai.rig).
 What it does NOT include, emulated here by ``KeeperEmulation`` (LABELLED, outside
 PlantSim, after docs/models.md section 1 and docs/dashboard-api.md section 10): the
 setpoint keeper -- it validates each request (actuator, 0..1, ttl <= 900 s), re-sends the
@@ -40,7 +41,7 @@ from .tariff import Tariff
 
 TRACK = "PlantSim in-process"
 WINDOW_S = 5
-STACK_REF = "origin/mayssam/multi-node"
+STACK_REF = "origin/main"  # the stack (mayssam/multi-node, merged in PR #2)
 SIM_FILES = ("security/tools/sim_nodes.py", "security/tools/rig_model.py")
 
 
@@ -129,12 +130,13 @@ def run(policy: str, hours: float, seed: int, t0: int, tariff: Tariff, flat: Tar
     end = t0 + int(hours * 3600)
     m = {"time_s": 0.0, "in_band_s": {"hot": 0.0, "cold": 0.0, "both": 0.0},
          "max_violation_K": {"hot_hi": 0.0, "hot_lo": 0.0, "cold_hi": 0.0, "cold_lo": 0.0},
+         "T_top_max": -math.inf, "above_T_max_mpc_s": 0.0,
          "energy_Wh": {a: 0.0 for a in spec.actuators}, "cost": {"tariff": 0.0, "flat": 0.0},
          "Q_cold_emulated_Wh": 0.0, "Q_drive_true_Wh": 0.0, "duty_sum": {a: 0.0 for a in spec.actuators},
          "duty_min": {a: 1.0 for a in spec.actuators}, "duty_max": {a: 0.0 for a in spec.actuators},
          "interlock_windows": {"heater_inhibit": 0, "chiller_inhibit": 0, "ksd301_open": 0},
          "mode_windows": {}, "decisions": 0, "decision_failures": 0, "solve_s": [], "slack_K_max": {},
-         "rules": {"cutoff_forced_heater_off": 0, "chiller_gated_step0": 0}, "keeper_rejected": 0}
+         "rules": {"cutoff_forced_heater_off": 0, "chiller_gated_step0": 0, "above_ceiling_heater_off": 0}, "keeper_rejected": 0}
     rows = []
     stm = plant.stm
     dev_hot, dev_cold = plant.board_of[spec.heater], plant.board_of[spec.chiller]
@@ -166,9 +168,11 @@ def run(policy: str, hours: float, seed: int, t0: int, tariff: Tariff, flat: Tar
         # ---- ground truth from the plant
         e1 = plant.energy
         dJ = lambda k: e1.get(k, 0.0) - e0.get(k, 0.0)  # noqa: E731
-        T = [plant.rig.T[2], plant.rig.T[1], plant.rig.T[0], plant.rig.T_cold]
+        T = [*reversed(plant.rig.T), plant.rig.T_cold]  # rig_model order is bottom -> top
         hot_ok = bands.hot_lo <= T[0] <= bands.hot_hi
-        cold_ok = bands.cold_lo <= T[3] <= bands.cold_hi
+        cold_ok = bands.cold_lo <= T[-1] <= bands.cold_hi
+        m["T_top_max"] = max(m["T_top_max"], T[0])
+        m["above_T_max_mpc_s"] += WINDOW_S * (T[0] > bands.hot_hi)
         m["time_s"] += WINDOW_S
         m["in_band_s"]["hot"] += WINDOW_S * hot_ok
         m["in_band_s"]["cold"] += WINDOW_S * cold_ok
@@ -176,8 +180,8 @@ def run(policy: str, hours: float, seed: int, t0: int, tariff: Tariff, flat: Tar
         mv = m["max_violation_K"]
         mv["hot_hi"] = max(mv["hot_hi"], T[0] - bands.hot_hi)
         mv["hot_lo"] = max(mv["hot_lo"], bands.hot_lo - T[0])
-        mv["cold_hi"] = max(mv["cold_hi"], T[3] - bands.cold_hi)
-        mv["cold_lo"] = max(mv["cold_lo"], bands.cold_lo - T[3])
+        mv["cold_hi"] = max(mv["cold_hi"], T[-1] - bands.cold_hi)
+        mv["cold_lo"] = max(mv["cold_lo"], bands.cold_lo - T[-1])
         p_pump = lambda mach: float(vals.get(mach, {}).get(spec.names[f"P_pump:{mach}"][1]) or 0.0)  # noqa: E731
         wh = {spec.heater: dJ("P_heater") / 3600.0, spec.chiller: dJ("P_peltier") / 3600.0,
               spec.pump_hot: p_pump(spec.pump_hot) * WINDOW_S / 3600.0,
@@ -203,7 +207,7 @@ def run(policy: str, hours: float, seed: int, t0: int, tariff: Tariff, flat: Tar
             m["mode_windows"].setdefault(dev, {}).setdefault(mode, 0)
             m["mode_windows"][dev][mode] += 1
         if (t - t0) % every_csv_s == 0:
-            rows.append({"t": t, "T_top": T[0], "T_mid": T[1], "T_bot": T[2], "T_cold": T[3],
+            rows.append({"t": t, **dict(zip((*spec.hot_layers, spec.cold_var), T)),
                          **{f"duty_{a}": float(plant.duty.get(a, 0.0)) for a in spec.actuators},
                          "P_heater_W": dJ("P_heater") / WINDOW_S, "P_peltier_W": dJ("P_peltier") / WINDOW_S,
                          "Q_cold_emulated_W": qc, "price": float(tariff.price(mid)),
@@ -235,6 +239,7 @@ def _fmt_run(r: dict) -> list[str]:
         f"| {100 * m['in_band_s']['hot'] / T:.1f} % / {100 * m['in_band_s']['cold'] / T:.1f} % "
         f"| {max(m['max_violation_K']['hot_hi'], m['max_violation_K']['hot_lo'], 0):.2f} / "
         f"{max(m['max_violation_K']['cold_hi'], m['max_violation_K']['cold_lo'], 0):.2f} "
+        f"| {m['T_top_max']:.2f} ({m['above_T_max_mpc_s']:.0f} s above) "
         f"| {m['Q_cold_emulated_Wh']:.0f} |"]
 
 
@@ -264,11 +269,13 @@ def write_report(out: Path, runs: list[dict], args: argparse.Namespace, tariff: 
         f"5 s windows, decisions (MPC and fixed plan alike) every {runs[0]['period_s']:g} s of simulated time "
         f"(contract control.decision_period_s).",
         f"- Tariff: **{tariff.label}**. Flat reference: {flat.label}.",
-        f"- Bands (contract): hot T_top {runs[0]['bands']['hot_lo']:g}-{runs[0]['bands']['hot_hi']:g} degC, "
-        f"cold {runs[0]['bands']['cold_lo']:g}-{runs[0]['bands']['cold_hi']:g} degC.",
+        f"- Bands: hot T_top {runs[0]['bands']['hot_lo']:g} degC (soft) to {runs[0]['bands']['hot_hi']:g} degC "
+        f"(T_max_mpc, HARD: the plan stays under {runs[0]['bands']['hot_ceiling_plan']:g}), "
+        f"cold {runs[0]['bands']['cold_lo']:g}-{runs[0]['bands']['cold_hi']:g} degC (soft).",
         "", "| Run | Electricity Wh (total) | heater / pump_1 / chiller / pump_2 Wh | Cost, placeholder tariff | "
-        "Cost, flat tariff | Time in band hot / cold | Largest violation hot / cold (K) | Emulated Q_cold Wh (KPI) |",
-        "|---|---|---|---|---|---|---|---|"]
+        "Cost, flat tariff | Time in band hot / cold | Largest violation hot / cold (K) | Max T_top degC | "
+        "Emulated Q_cold Wh (KPI) |",
+        "|---|---|---|---|---|---|---|---|---|"]
     for r in runs:
         lines += _fmt_run(r)
     lines += ["", "Pump energies are P_nominal x duty (the contract's estimated `P_pump`); heater and Peltier "

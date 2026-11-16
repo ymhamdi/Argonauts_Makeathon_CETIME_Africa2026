@@ -1,7 +1,7 @@
 [project]
 name = "edge-ai"
 version = "0.1.0"
-description = "ARGONAUTS three-stage state estimator (Kalman / RLS / GRU) and heat-optimisation MPC"
+description = "ARGONAUTS edge-AI planner: state estimation (Kalman / RLS / GRU) and MPC on the stack's rig model"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26", "scipy>=1.11", "cvxpy>=1.5"]  # cvxpy brings OSQP and HiGHS
 
@@ -18,5 +18,5 @@ packages = ["edge_ai"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: closed-loop runs (tens of seconds)"]
+markers = ["slow: closed-loop PlantSim runs (tens of seconds)"]
 filterwarnings = ["ignore:Solution may be inaccurate"]

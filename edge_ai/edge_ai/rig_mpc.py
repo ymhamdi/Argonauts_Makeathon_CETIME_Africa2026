@@ -1,8 +1,11 @@
 """MPC for the stack's rig, in duties (heater_1, pump_1, chiller_1, pump_2).
 
 Objective (a), decided at G1: keep both tanks in their bands at minimum electricity cost.
-Bands are soft (slack + heavy penalty) so the MILP is never infeasible; the slack used is
-reported. The emulated Q_cold is a KPI, never optimised.
+The hot-tank ceiling is HARD: T_top <= T_max_mpc (contract; 55 degC) minus a model-error
+margin on every predicted step. The other band edges are soft (slack + heavy penalty) so
+the MILP is never infeasible; the slack used is reported. If the tank is already above the
+ceiling, the ceiling of each step becomes the heater-off prediction (heater forced off
+until the tank is back under it). The emulated Q_cold is a KPI, never optimised.
 
 Per decision (every ``control.decision_period_s`` = 300 s) and for each pump_1 duty in
 ``pump1_candidates`` (flow fixed within a solve keeps the model linear):
@@ -12,10 +15,12 @@ Per decision (every ``control.decision_period_s`` = 300 s) and for each pump_1 d
     chiller on  =>  T_drive >= T_drive_min + 1 and T_cold >= T_min + 1 at the start and
                     end of each step (the STM32 release thresholds); step 0 uses the
                     measured T_drive
+    T_top_k <= T_max_mpc - ceiling_margin_K  (hard, k >= 1)
     cutoff_tripped true or unknown  =>  heater 0 over the whole horizon
     cost = sum price_k (P_heater h + P_peltier c + P_pump1 d1 + P_pump2 d2) dt
 The cheapest candidate (objective incl. slack penalties) wins; its first block is sent.
-pump_2 is fixed (planner.json, G1 decision 3). HiGHS ships with cvxpy.
+pump_2 is fixed (planner.json, G1 decision 3). HiGHS ships with cvxpy. The model
+(A, B) is rig_model.Rig itself, composed over the decision period (edge_ai.rig).
 """
 
 from __future__ import annotations
@@ -28,14 +33,15 @@ from typing import Any, Mapping, Optional
 import cvxpy as cp
 import numpy as np
 
-from .rig import IX_COLD, IX_TOP, U_PH, U_PP, U_TA1, U_TA2, RigSpec, RigTheta, discrete_model, loop_coeffs
+from .rig import IX_TOP, U_PH, U_PP, U_TA1, U_TA2, RigSpec, RigTheta, discrete_model, loop_coeffs, rig_module
 from .tariff import Tariff
 
 
 @dataclass
 class Bands:
     hot_lo: float
-    hot_hi: float
+    hot_hi: float            # T_max_mpc: the HARD ceiling (contract)
+    hot_ceiling_plan: float  # what the plan may reach: T_max_mpc - ceiling_margin_K
     cold_lo: float
     cold_hi: float
     gate_T_drive: float      # planning gate on predicted steps (release + margin)
@@ -46,10 +52,28 @@ class Bands:
     def from_config(cls, spec: RigSpec, cfg: Mapping[str, Any]) -> "Bands":
         m = float(cfg.get("chiller_gate_margin_K", 1.0))
         md = float(cfg.get("drive_gate_margin_K", m))
-        return cls(hot_lo=spec.T_in_min, hot_hi=spec.T_max_hot - float(cfg["hot_band"]["hi_from_T_max_minus"]),
+        t_max_mpc = t_max_mpc_of(spec, cfg)
+        return cls(hot_lo=spec.T_in_min, hot_hi=t_max_mpc,
+                   hot_ceiling_plan=t_max_mpc - float(cfg.get("ceiling_margin_K", 0.0)),
                    cold_lo=spec.T_min_cold + float(cfg["cold_band"]["lo_from_T_min_plus"]),
                    cold_hi=spec.T_cold_nominal, gate_T_drive=spec.T_drive_min + md, gate_T_cold=spec.T_min_cold + m,
                    release_T_drive=spec.T_drive_min + m)
+
+
+def t_max_mpc_of(spec: RigSpec, cfg: Mapping[str, Any]) -> float:
+    """The planner's hard hot-tank ceiling: the contract's T_max_mpc, else the configured
+    fallback (contract v3 has no T_max_mpc; v4 brings 55 degC)."""
+    if spec.T_max_mpc is not None:
+        return float(spec.T_max_mpc)
+    return float(cfg["T_max_mpc_fallback"])
+
+
+def pump2_duty_of(spec: RigSpec, cfg: Mapping[str, Any]) -> float:
+    """pump_2's fixed duty: a number, or "rig_model.DEMO_PLAN" (the simulator's demo plan)."""
+    v = cfg["pump2_duty"]
+    if v == "rig_model.DEMO_PLAN":
+        return float(rig_module().DEMO_PLAN[spec.pump_cold])
+    return float(v)
 
 
 @dataclass
@@ -75,14 +99,15 @@ class RigMPC:
         self.H = max(1, int(round(float(cfg["horizon_s"]) / self.dt)))
         self.block = max(1, int(cfg.get("block_steps", 1)))
         self.bands = Bands.from_config(spec, cfg)
-        self.pump2 = float(cfg["pump2_duty"])
+        self.pump2 = pump2_duty_of(spec, cfg)
 
     def _solve_one(self, p1: float, x0, th: RigTheta, t_now: float, Ta1: np.ndarray, Ta2: np.ndarray,
                    T_drive_meas: float, heater_ub: float, lift: float):
         sp, b, H, dt = self.spec, self.bands, self.H, self.dt
         flow = sp.flow_max_hot * p1
-        dm = discrete_model(sp, th, flow, lift, dt)
+        dm = discrete_model(sp, th, flow, lift, dt, pump2_duty=self.pump2)
         lc = loop_coeffs(sp, th, flow)
+        ic = sp.ix_cold
         # step 0 (the one that is sent) is its own block; then blocks of `block` steps
         nb = 1 + math.ceil((H - 1) / self.block) if H > 1 else 1
         blk = np.array([0] + [1 + (k - 1) // self.block for k in range(1, H)])
@@ -91,21 +116,31 @@ class RigMPC:
         hb, cb = cp.Variable(nb, nonneg=True), cp.Variable(nb, nonneg=True)
         zb = cp.Variable(nb, boolean=True)
         h, c, z = hb @ E, cb @ E, zb @ E
-        X = cp.Variable((4, H + 1))
-        s_hot_hi, s_hot_lo, s_cold_hi, s_cold_lo = (cp.Variable(H, nonneg=True) for _ in range(4))
+        X = cp.Variable((sp.n_layers + 1, H + 1))
+        s_hot_lo, s_cold_hi, s_cold_lo = (cp.Variable(H, nonneg=True) for _ in range(3))
         Bh = dm.B[:, [U_PH]] * sp.P_heater
         Bc = dm.B[:, [U_PP]] * sp.P_peltier
-        W = dm.B[:, [U_TA1]] @ Ta1[None, :] + dm.B[:, [U_TA2]] @ Ta2[None, :]
+        W = dm.B[:, [U_TA1]] @ Ta1[None, :] + dm.B[:, [U_TA2]] @ Ta2[None, :] + dm.c[:, None]
+        # hard ceiling; where even heater-off cannot get under it (tank already above), the
+        # ceiling of that step is the heater-off prediction itself (always feasible)
+        xf = np.empty((sp.n_layers + 1, H + 1))
+        xf[:, 0] = x0
+        for k in range(H):
+            xf[:, k + 1] = dm.A @ xf[:, k] + W[:, k]
+        ceil = np.maximum(b.hot_ceiling_plan, xf[IX_TOP, 1:] + 1e-6)
+        relaxed = np.flatnonzero(ceil > b.hot_ceiling_plan)  # steps whose end is above the ceiling anyway
         row = lambda v: cp.reshape(v, (1, H), order="C")  # noqa: E731
         M = 200.0
         drive = lambda k: lc.T_drive[0] * X[IX_TOP, k] + lc.T_drive[1] * Ta1[min(k, H - 1)] \
             + lc.T_drive[2] * Ta2[min(k, H - 1)]  # noqa: E731
         cons = [X[:, 0] == x0, X[:, 1:] == dm.A @ X[:, :-1] + Bh @ row(h) + Bc @ row(c) + W,
                 hb <= heater_ub, cb <= zb, cb <= 1.0]
+        if relaxed.size:
+            cons.append(h[relaxed] == 0)  # heater off through every step that ends above the ceiling
         # step 0 is judged on the MEASURED T_drive against the STM32's own release threshold;
         # predicted steps keep the planning margin (gate_T_drive) against model error
         allowed0 = (math.isfinite(T_drive_meas) and T_drive_meas >= b.release_T_drive
-                    and x0[IX_COLD] >= b.gate_T_cold and lc.G > 0)
+                    and x0[ic] >= b.gate_T_cold and lc.G > 0)
         if not allowed0:
             cons.append(zb[0] == 0)
         if lc.G <= 0:
@@ -114,21 +149,20 @@ class RigMPC:
             zk = z[k]
             g_end = b.release_T_drive if k == 0 else b.gate_T_drive
             if k > 0:
-                cons += [drive(k) >= b.gate_T_drive - M * (1 - zk), X[IX_COLD, k] >= b.gate_T_cold - M * (1 - zk)]
-            cons += [drive(k + 1) >= g_end - M * (1 - zk), X[IX_COLD, k + 1] >= b.gate_T_cold - M * (1 - zk)]
-        Tt, Tc = X[IX_TOP, 1:], X[IX_COLD, 1:]
+                cons += [drive(k) >= b.gate_T_drive - M * (1 - zk), X[ic, k] >= b.gate_T_cold - M * (1 - zk)]
+            cons += [drive(k + 1) >= g_end - M * (1 - zk), X[ic, k + 1] >= b.gate_T_cold - M * (1 - zk)]
+        Tt, Tc = X[IX_TOP, 1:], X[ic, 1:]
         bo = float(self.cfg.get("plan_backoff_K", 0.0))  # plan inside the band: the optimum rides its edge
-        cons += [Tt <= b.hot_hi - bo + s_hot_hi, Tt >= b.hot_lo + bo - s_hot_lo, Tc <= b.cold_hi - bo + s_cold_hi,
+        cons += [Tt <= ceil, Tt >= b.hot_lo + bo - s_hot_lo, Tc <= b.cold_hi - bo + s_cold_hi,
                  Tc >= b.cold_lo + bo - s_cold_lo]
         price = self.tariff.price(t_now + dt * np.arange(H))
         p_fixed = sp.P_pump_hot * p1 + sp.P_pump_cold * self.pump2
         watts = sp.P_heater * h + sp.P_peltier * c + p_fixed
         energy_cost = cp.sum(cp.multiply(price, watts)) * dt / 3.6e6
         cost_ref = max(float(price.max()), 1e-9) * (sp.P_heater + sp.P_peltier) * dt / 3.6e6
-        w_b, w_s = float(self.cfg["w_band"]), float(self.cfg["w_safety"])
+        w_b = float(self.cfg["w_band"])
         move = cp.sum(cp.abs(cp.diff(hb))) + cp.sum(cp.abs(cp.diff(cb))) if nb > 1 else 0
-        obj = energy_cost / cost_ref + w_s * cp.sum(s_hot_hi) + w_b * cp.sum(s_hot_lo + s_cold_hi + s_cold_lo) \
-            + 1e-3 * move
+        obj = energy_cost / cost_ref + w_b * cp.sum(s_hot_lo + s_cold_hi + s_cold_lo) + 1e-3 * move
         prob = cp.Problem(cp.Minimize(obj), cons)
         try:
             prob.solve(solver=cp.HIGHS, time_limit=float(self.cfg.get("solver_time_limit_s", 20.0)))
@@ -140,7 +174,8 @@ class RigMPC:
             "p1": p1, "obj": float(prob.value), "cost": float(energy_cost.value),
             "h": float(np.clip(hb.value[0], 0, 1)), "c": float(np.clip(cb.value[0], 0, 1)) if zb.value[0] > 0.5 else 0.0,
             "z0": bool(zb.value[0] > 0.5), "allowed0": allowed0, "T": np.asarray(X.value),
-            "slack": {"hot_hi": float(s_hot_hi.value.max()), "hot_lo": float(s_hot_lo.value.max()),
+            "ceiling_relaxed": bool(relaxed.size),
+            "slack": {"hot_lo": float(s_hot_lo.value.max()),
                       "cold_hi": float(s_cold_hi.value.max()), "cold_lo": float(s_cold_lo.value.max())},
         }
         return res, str(prob.status)
@@ -149,10 +184,10 @@ class RigMPC:
               T_drive_meas: float, cutoff: Optional[bool]) -> Plan:
         notes: list[str] = []
         x0 = np.asarray(x0, float)
-        if x0.shape != (4,) or not np.all(np.isfinite(x0)):
+        if x0.shape != (self.spec.n_layers + 1,) or not np.all(np.isfinite(x0)):
             return Plan(False, "bad_state", {}, 0.0, 0, notes=["state missing or non-finite"])
         tripped = cutoff
-        rules = {"cutoff_forced_heater_off": False, "chiller_gated_step0": False}
+        rules = {"cutoff_forced_heater_off": False, "chiller_gated_step0": False, "above_ceiling_heater_off": False}
         if tripped is None:
             tripped = bool(self.cfg.get("cutoff_missing_is_tripped", True))
             notes.append(f"cutoff_tripped unknown -> treated as {'tripped' if tripped else 'clear'}")
@@ -160,7 +195,7 @@ class RigMPC:
             rules["cutoff_forced_heater_off"] = True
         heater_ub = 0.0 if tripped else 1.0
         Ta1, Ta2 = np.broadcast_to(np.asarray(Ta1, float), (self.H,)), np.broadcast_to(np.asarray(Ta2, float), (self.H,))
-        lift = float(Ta2[0] - x0[IX_COLD])
+        lift = float(Ta2[0] - x0[self.spec.ix_cold])
         t0 = time.perf_counter()
         best, statuses = None, []
         for p1 in self.cfg["pump1_candidates"]:
@@ -173,6 +208,7 @@ class RigMPC:
         if best is None:
             return Plan(False, "no_feasible_solution", {}, dt_s, n, notes=notes + statuses, rules=rules)
         rules["chiller_gated_step0"] = not best["allowed0"]
+        rules["above_ceiling_heater_off"] = best["ceiling_relaxed"]
         sp = self.spec
         duties = {sp.heater: best["h"], sp.pump_hot: best["p1"], sp.chiller: best["c"], sp.pump_cold: self.pump2}
         return Plan(True, "optimal", duties, dt_s, n, objective=best["obj"], energy_cost=best["cost"],

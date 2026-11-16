@@ -1,6 +1,7 @@
-"""Tests of the stack-facing planner: contract factory, model vs the stack's rig physics,
-Stage 2 identification on Mayssam's PlantSim, MPC safety rules, keeper emulation,
-the in-process harness and the NATS helpers. The simulator is imported unmodified."""
+"""Tests of the stack-facing planner: contract factory, the planner's model built from
+the stack's rig (security/tools/rig_model.py), Stage 2 identification on Mayssam's
+PlantSim, MPC safety rules (hard T_max_mpc ceiling), keeper emulation, the in-process
+harness and the NATS helpers. The simulator is imported unmodified."""
 
 import calendar
 import json
@@ -13,8 +14,9 @@ import pytest
 from edge_ai.harness import KeeperEmulation, _import_plantsim, run
 from edge_ai.planner import WindowBuffer, parse_heartbeat_mode, parse_verified, request_body
 from edge_ai.planner_core import Planner, make_forecaster
-from edge_ai.rig import CONFIG_DIR, RigSpec, RigTheta, affine, discrete_model, load_json, loop_coeffs
-from edge_ai.rig_mpc import RigMPC
+from edge_ai.rig import (CONFIG_DIR, RigSpec, RigTheta, _rig, affine, discrete_model, load_json, loop_coeffs,
+                         rig_module)
+from edge_ai.rig_mpc import Bands, RigMPC
 from edge_ai.tariff import Tariff
 
 T0 = calendar.timegm((2026, 11, 16, 0, 0, 0))
@@ -36,6 +38,37 @@ def test_contract_roles_and_params(spec):
     assert spec.names["flow_out"] == ("meter_out_1", "flow")  # pump_1's shared flowmeter
     assert spec.names["T_amb_hot"] == ("ambient_1", "T_amb") and spec.names["T_amb_cold"] == ("ambient_2", "T_amb")
     assert spec.names["Q_cold"] == ("chiller_1", "Q_cold") and spec.names["Q_drive"] == ("chiller_1", "Q_drive")
+    assert spec.n_layers == 3 and spec.ix_cold == 3
+
+
+def test_priors_are_rig_model_values(spec):
+    """No second copy of the plant constants: the priors are rig_model's and the contract's."""
+    RM, th = rig_module(), RigTheta.from_spec(spec)
+    assert (th.UA_leg, th.UA_drive, th.eta0, th.eta_slope) == (RM.UA_LEG, RM.UA_DRIVE, RM.PELT_ETA0,
+                                                                RM.PELT_ETA_SLOPE)
+    assert th.UA_hot == spec.rig_params.UA_hot and th.UA_cold_eff == spec.rig_params.UA_cold + RM.K_BACK
+    assert not (CONFIG_DIR / "priors.json").exists()
+
+
+def test_model_is_rig_model_over_one_decision_period(spec):
+    """One 300 s step of the planner's model = 300 one-second steps of rig_model.Rig.step."""
+    th = RigTheta.from_spec(spec)
+    x0, Ta1, Ta2 = np.array([53.0, 51.0, 49.0, 13.0]), 24.3, 22.8
+    for d in ({"heater": 0.7, "pump_1": 0.6, "chiller": 0.3, "pump_2": 0.6},
+              {"heater": 0.0, "pump_1": 0.0, "chiller": 0.0, "pump_2": 0.6},
+              {"heater": 1.0, "pump_1": 0.9, "chiller": 1.0, "pump_2": 0.6}):
+        with _rig(spec, th, Ta1, Ta2) as rig:
+            rig.T, rig.T_cold = list(x0[:3][::-1]), x0[3]
+            for _ in range(300):
+                rig.step(0.0, 1.0, d)
+            truth = np.array([*reversed(rig.T), rig.T_cold])
+        dm = discrete_model(spec, th, spec.flow_max_hot * d["pump_1"], Ta2 - x0[3], 300)
+        pred = dm.A @ x0 + dm.B @ np.array([spec.P_heater * d["heater"], spec.P_peltier * d["chiller"], Ta1, Ta2]) + dm.c
+        assert np.abs(pred[:3] - truth[:3]).max() < 1e-6, (d, pred - truth)  # hot tank: exact (affine)
+        # cold: Peltier efficiency linearised at the starting lift; full power for 300 s moves the
+        # lift by ~2 K, hence 0.07 K at most
+        assert abs(pred[3] - truth[3]) < 0.1, (d, pred - truth)
+    assert rig_module().ambient("site1", 0.0) == 24.0  # rig_model's ambient restored after the evaluation
 
 
 def test_model_tracks_the_stack_rig_open_loop(spec):
@@ -49,7 +82,7 @@ def test_model_tracks_the_stack_rig_open_loop(spec):
                 tank_cold="tank_cold_1", pump_2="pump_2", meter="meter_out_1")
     rig = Rig(RigParams.from_index(machine_index(load_site(CONTRACT_DIR / "site.example.json")), **real))
     rig.settle(T0, {"heater": .72, "pump_1": .6, "chiller": .2, "pump_2": .6})
-    x = np.array([rig.T[2], rig.T[1], rig.T[0], rig.T_cold])
+    x = np.array([*reversed(rig.T), rig.T_cold])
     err = drv = 0.0
     t = T0
     for k in range(int(2 * 3600 / 5)):
@@ -59,15 +92,17 @@ def test_model_tracks_the_stack_rig_open_loop(spec):
         dm = discrete_model(spec, th, 2.0 * d["pump_1"], Ta2 - x[3], 5)
         u = np.array([0.0 if rig.ksd301_open else 300 * d["heater"], 60 * d["chiller"], Ta1, Ta2])
         for s in range(5):
+            top_before = rig.T[-1]  # Rig.step reports T_drive for the top at the start of the step
             last = rig.step(t + s, 1.0, d)
         t += 5
-        x = dm.A @ x + dm.B @ u
-        truth = np.array([rig.T[2], rig.T[1], rig.T[0], rig.T_cold])
+        x = dm.A @ x + dm.B @ u + dm.c
+        truth = np.array([*reversed(rig.T), rig.T_cold])
         err = max(err, float(np.abs(x - truth).max()))
         lc = loop_coeffs(spec, th, 2.0 * d["pump_1"])
-        drv = max(drv, abs(affine(lc.T_drive, truth[0], ambient("site1", t - 1), ambient("site2", t - 1)) - last["T_drive"]))
-    assert err < 0.5, err
-    assert drv < 0.1, drv
+        drv = max(drv, abs(affine(lc.T_drive, top_before, ambient("site1", t - 1), ambient("site2", t - 1))
+                           + lc.c0 - last["T_drive"]))
+    assert err < 0.1, err   # only ambient drift within 5 s and the Peltier linearisation differ
+    assert drv < 1e-6, drv  # T_drive is rig_model.Rig.loop itself (affine in T_top and the ambients)
 
 
 def _plant(seed=3):
@@ -91,10 +126,10 @@ def test_stage2_identifies_rig_parameters_from_plantsim(spec):
         vals = plant.window(t + 5)
         t += 5
         planner.ingest(vals, t)
-    th = planner.est.theta
-    truth = {"UA_hot": 0.5, "UA_leg": 0.19, "UA_drive": 6.5, "UA_cold_eff": 0.5, "eta0": 0.7}
-    for k, v in truth.items():
-        assert abs(getattr(th, k) - v) / v < 0.10, (k, getattr(th, k))
+    th, truth = planner.est.theta, RigTheta.from_spec(spec)  # PlantSim runs rig_model with these values
+    for k in ("UA_hot", "UA_leg", "UA_drive", "UA_cold_eff", "eta0"):
+        v = getattr(truth, k)
+        assert abs(getattr(th, k) - v) / v < 0.10, (k, getattr(th, k), v)
 
 
 def _mpc(spec, **over):
@@ -117,6 +152,26 @@ def test_mpc_no_chiller_below_drive_threshold_and_duties_in_range(spec):
     assert set(plan.duties) == {"heater_1", "pump_1", "chiller_1", "pump_2"}
     assert all(0.0 <= v <= 1.0 for v in plan.duties.values())
     assert plan.duties["pump_2"] == 0.6
+
+
+def test_hot_ceiling_is_hard_T_max_mpc(spec):
+    """Contract v3 has no T_max_mpc: the 55 degC fallback applies, as a hard constraint."""
+    cfg = load_json(CONFIG_DIR / "planner.json")
+    b = Bands.from_config(spec, cfg)
+    assert spec.T_max_mpc is None and b.hot_hi == 55.0 and b.hot_ceiling_plan == 55.0 - cfg["ceiling_margin_K"]
+    # cheap night price, warm tank, cold tank asking for heat: the plan may not go past the ceiling
+    mpc = _mpc(spec, horizon_s=3600 * 3, pump1_candidates=[0.3, 0.6])
+    plan = mpc.solve(np.array([54.0, 53.5, 52.0, 12.5]), RigTheta.from_spec(spec), T0 + 2 * 3600, 24.0, 23.0,
+                     50.0, False)
+    assert plan.ok and plan.T_pred[0, 1:].max() <= b.hot_ceiling_plan + 1e-6, plan.T_pred[0].max()
+    assert not plan.rules["above_ceiling_heater_off"]
+
+
+def test_above_the_ceiling_heater_off(spec):
+    """Already above the plan ceiling with no flow (cools slowly): heater exactly 0 until under it."""
+    plan = _mpc(spec, horizon_s=3600, pump1_candidates=[0.0]).solve(
+        np.array([56.5, 55.0, 53.0, 11.0]), RigTheta.from_spec(spec), T0, 24.0, 23.0, 50.0, False)
+    assert plan.ok and plan.duties["heater_1"] == 0.0 and plan.rules["above_ceiling_heater_off"]
 
 
 def test_mpc_bad_state_sends_nothing(spec):
@@ -151,6 +206,8 @@ def test_harness_short_run_fixed_and_mpc():
         assert m["time_s"] == 1800 and m["decisions"] == 6 and m["decision_failures"] == 0
         assert m["in_band_s"]["both"] == 1800, m["max_violation_K"]
         assert m["energy_Wh"]["total"] > 0 and m["cost"]["flat"] > 0
+        if pol == "mpc":
+            assert m["T_top_max"] <= 55.0 and m["above_T_max_mpc_s"] == 0
 
 
 def test_nats_helpers():
@@ -177,3 +234,16 @@ def test_gru_forecaster_refused_without_checkpoint():
     assert make_forecaster("persistence").name == "persistence"
     with pytest.raises(RuntimeError):
         make_forecaster("gru")
+
+
+def test_mpc_starts_reheating_now_not_next_block(spec):
+    """Regression (24 h PlantSim run, 2026-11-16): with move-blocking the plan always put the
+    reheat in the next block and the receding horizon postponed it forever (cold tank at 22.5
+    degC). From that stuck state the MPC must start heating at step 0."""
+    mpc = _mpc(spec)
+    x0 = np.array([40.3, 40.0, 39.6, 16.6])
+    lc = loop_coeffs(spec, RigTheta.from_spec(spec), spec.flow_max_hot * 0.3)
+    plan = mpc.solve(x0, RigTheta.from_spec(spec), T0 + 16 * 3600, 24.0, 23.0,
+                     affine(lc.T_drive, 40.3, 24.0, 23.0), False)
+    assert plan.ok and plan.duties["heater_1"] > 0.45, plan.duties
+    assert plan.T_pred[0, 2] >= mpc.bands.gate_T_drive  # hot enough for the chiller within 10 min

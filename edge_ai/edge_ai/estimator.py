@@ -1,8 +1,9 @@
 """Stages 1-2 for the stack's rig: Kalman filter on the tank temperatures and RLS on the
-parameters that are identifiable from verified telemetry (notes/MISMATCH_PLAN.md).
+parameters that are identifiable from verified telemetry (docs/edge-ai/MISMATCH_PLAN.md).
 
-Stage 1  x = [T_top, T_mid, T_bot, T_cold], inputs = measured P_heater, P_peltier,
-         pump_1 flow (meter_out_1.flow, the shared sensor) and both ambients.
+Stage 1  x = [hot-tank layers top -> bottom (as many as the contract has), T_cold],
+         model = rig_model.Rig (edge_ai.rig.discrete_model), inputs = measured P_heater,
+         P_peltier, pump_1 flow (meter_out_1.flow, the shared sensor) and both ambients.
 Stage 2  RLS with forgetting (Haffouz's ``rls.RLS`` core) on 60 s window means:
          - UA_hot:   P_heat - C_hot dT_mean/dt - Q_sent = UA_hot (T_mean - T_amb1),
                      Q_sent = G (T_supply - T_return) at meter_out_1
@@ -10,8 +11,8 @@ Stage 2  RLS with forgetting (Haffouz's ``rls.RLS`` core) on 60 s window means:
          - UA_leg:   supply leg, T_s2 - T_amb1 = exp(-UA_leg / G) (T_s1 - T_amb1)
          - cold:     C_cold dT_c/dt = UA_cold_eff lift - eta0 P_pelt + slope lift P_pelt
          COP is NOT estimated: the ESP32 derives Q_cold from COP_used, so that regression
-         would only give the constant back (mismatch 2). K_mix and the heater split stay
-         at their priors (not identifiable without more sensors).
+         would only give the constant back (mismatch 2). rig_model's K_MIX and
+         HEATER_TO_TOP are used as they are (not identifiable without more sensors).
 Every estimate is clipped to [0.25, 4] x its prior (guard against poorly excited data).
 """
 
@@ -68,7 +69,9 @@ class RigEstimator:
         self.window_s = window_s
         self.q, self.r = q_temp, r_temp
         self.x: Optional[np.ndarray] = None
-        self.P = np.eye(4) * P0
+        self.n = spec.n_layers + 1
+        self.ic = spec.ix_cold
+        self.P = np.eye(self.n) * P0
         self.t = math.nan
         self.last: dict[str, float] = {}
         self.cutoff: Optional[bool] = None
@@ -118,29 +121,29 @@ class RigEstimator:
                 return None
             self.x = np.where(np.isnan(y), np.nanmean(y), y)
             self.t = t
-            return EstStep(t, self.x.copy(), np.full(4, np.nan), math.nan, int((~np.isnan(y)).sum()), self.theta,
-                           tuple(held))
+            return EstStep(t, self.x.copy(), np.full(self.n, np.nan), math.nan, int((~np.isnan(y)).sum()),
+                           self.theta, tuple(held))
         dt = t - self.t
         if dt <= 0:
             return None
         self.t = t
         # ---- Stage 1: predict with the inputs of this window, correct with its temperatures
-        lift = u["Ta2"] - self.x[3]
+        lift = u["Ta2"] - self.x[self.ic]
         dm = discrete_model(self.spec, self.theta, u["flow"], lift, dt)
         uu = np.array([u["P_heat"], u["P_pelt"], u["Ta1"], u["Ta2"]])
-        x_prior = dm.A @ self.x + dm.B @ uu
-        P_prior = dm.A @ self.P @ dm.A.T + np.eye(4) * self.q * dt
+        x_prior = dm.A @ self.x + dm.B @ uu + dm.c
+        P_prior = dm.A @ self.P @ dm.A.T + np.eye(self.n) * self.q * dt
         ok = ~np.isnan(y)
-        innov = np.full(4, np.nan)
+        innov = np.full(self.n, np.nan)
         nis = math.nan
         if ok.any():
-            H = np.eye(4)[ok]
+            H = np.eye(self.n)[ok]
             R = np.eye(int(ok.sum())) * self.r
             S = H @ P_prior @ H.T + R
             K = np.linalg.solve(S, H @ P_prior).T
             nu = y[ok] - H @ x_prior
             self.x = x_prior + K @ nu
-            IKH = np.eye(4) - K @ H
+            IKH = np.eye(self.n) - K @ H
             self.P = IKH @ P_prior @ IKH.T + K @ R @ K.T
             innov[ok] = nu
             nis = float(nu @ np.linalg.solve(S, nu))
@@ -148,8 +151,9 @@ class RigEstimator:
             self.x, self.P = x_prior, P_prior
         self.P = 0.5 * (self.P + self.P.T)
         # ---- Stage 2: window means, then one RLS step per completed window
-        Tm = float(np.nanmean(y[:3])) if ok[:3].any() else math.nan
-        self.acc.add(t, Tm=Tm, Tc=y[3], **{k: v for k, v in u.items()})
+        nl = self.ic
+        Tm = float(np.nanmean(y[:nl])) if ok[:nl].all() else math.nan  # all layers: C_hot dT_mean is the stored heat
+        self.acc.add(t, Tm=Tm, Tc=y[nl], **{k: v for k, v in u.items()})
         if t - self.acc.t0 >= self.window_s:
             self._rls_step(t)
             self.acc = _Acc()

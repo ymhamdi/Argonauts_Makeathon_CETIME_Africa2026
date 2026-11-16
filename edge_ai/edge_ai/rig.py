@@ -1,23 +1,21 @@
-"""The live stack's rig, as the planner sees it: names from contract v3, physics as in
-``security/tools/rig_model.py`` (docs/models.md section 2), parameters from the contract
-plus labelled priors (edge_ai/settings/priors.json).
+"""The live stack's rig, as the planner sees it.
 
-Nothing here imports the simulator: the planner must work on the physical rig too.
+* Names and parameters come from the contract (``contract/site.example.json``) through the
+  stack's own parser (``argosec.siteconfig``): no hand-copied machine ids or values.
+* The plant model IS ``security/tools/rig_model.py`` (Mayssam's energy-balanced rig, the
+  physics the simulator runs): its ``Rig.step`` and ``Rig.loop`` are evaluated around an
+  operating point to get the planner's linear model, so there is no second set of
+  equations or constants to keep in sync. The only values the planner changes are the
+  ones Stage 2 estimates (UA_hot, UA_leg, UA_drive, UA_cold + K_back, Peltier eta0 and
+  slope); they are passed to rig_model through its ``RigParams`` and, for the Peltier
+  constants, by a temporary patch of its module constants during the evaluation.
 
-State  x = [T_top, T_mid, T_bot, T_cold]  (hot tank top -> bottom, then the cold tank)
-Inputs u = [P_heat (W), P_pelt (W), T_amb1, T_amb2]; pump_1 flow is a parameter of the
-linear model (fixed per solve / per Kalman step), so the model is linear in (x, u).
-
-Hot loop (rig_model.py:110-158): pump_1 draws from the top layer, pipe_12 supply leg
-loses heat to site1's ambient, node 2's drive exchanger gives Q_drive = UA_drive *
-(T_drive - T_amb2) to the room (the absorption chiller's generator stand-in), the water
-comes back through the return leg into the bottom layer. For a given flow every one of
-these temperatures is affine in T_top, so T_drive is affine in T_top.
-
-Cold tank: C_c dT_c/dt = UA_cold_eff (T_amb2 - T_c) - eta(lift) * P_pelt with
-lift = T_amb2 - T_c, eta = eta0 - slope * lift (linearised at the current lift) and
-UA_cold_eff = UA_cold + K_back. The emulated Q_cold (COP x Q_drive, signed by node 2's
-ESP32) is NOT a model input: it cools nothing (rig_model.py:15-18).
+State  x = [hot-tank layers top -> bottom (N = the contract's layer variables), T_cold]
+Inputs u = [P_heat (W), P_pelt (W), T_amb1, T_amb2]; the pump_1 duty is a parameter of the
+linear model (fixed per solve / per Kalman step). The rig is affine in (x, u) for a given
+pump duty, except the Peltier term (bilinear in T_cold and duty: linearised at the
+current lift) and the KSD301 (the operating point stays below it). The discrete model is
+the exact composition of rig_model's own 1 s Euler steps.
 """
 
 from __future__ import annotations
@@ -25,17 +23,19 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
 import numpy as np
-from scipy.linalg import expm
 
 EDGE_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = EDGE_ROOT.parent
 CONFIG_DIR = EDGE_ROOT / "settings"
-IX_TOP, IX_MID, IX_BOT, IX_COLD = range(4)
+IX_TOP = 0  # the cold tank is the last state: index spec.n_layers
 U_PH, U_PP, U_TA1, U_TA2 = range(4)
 
 
@@ -49,12 +49,27 @@ def load_json(path: Path | str) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+_RM = None
+
+
+def rig_module():
+    """security/tools/rig_model.py, imported from the repo (the stack's plant model)."""
+    global _RM
+    if _RM is None:
+        for p in (REPO_ROOT / "security", REPO_ROOT / "security" / "tools"):
+            if str(p) not in sys.path:
+                sys.path.insert(0, str(p))
+        import rig_model  # noqa: E402
+
+        _RM = rig_model
+    return _RM
+
+
 # ---------------------------------------------------------------------------- contract
 @dataclass(frozen=True)
 class RigSpec:
     """Machine roles, variable names and contract parameters (no hand-copied names)."""
 
-    # roles -> machine ids
     heater: str
     tank_hot: str
     pump_hot: str
@@ -66,22 +81,18 @@ class RigSpec:
     ambient_hot: str
     ambient_cold: str
     site_of: Mapping[str, str]
-    hot_layers: tuple[str, str, str]  # contract variable names, top -> bottom
+    hot_layers: tuple[str, ...]  # contract variable names, top -> bottom (N >= 2)
     cold_var: str
-    # contract parameters
     P_heater: float
     T_max_hot: float
+    T_max_mpc: Optional[float]  # planner's hard ceiling, from the contract when it has one
     T_in_min: float
-    C_hot: float
-    UA_hot: float
     flow_max_hot: float
     P_pump_hot: float
     P_pump_cold: float
     P_peltier: float
     T_drive_min: float
     T_cold_nominal: float
-    C_cold: float
-    UA_cold: float
     T_min_cold: float
     COP_nominal: float
     rho: float  # kg/L
@@ -89,10 +100,42 @@ class RigSpec:
     decision_period_s: float
     setpoint_request_stale_s: float
     names: Mapping[str, tuple[str, str]]  # semantic role -> (machine, contract variable)
+    index: Mapping[str, Any]  # argosec machine_index (what rig_model.RigParams.from_index reads)
 
     @property
     def actuators(self) -> tuple[str, ...]:
         return (self.heater, self.pump_hot, self.chiller, self.pump_cold)
+
+    @property
+    def n_layers(self) -> int:
+        return len(self.hot_layers)
+
+    @property
+    def ix_cold(self) -> int:
+        return len(self.hot_layers)
+
+    @cached_property
+    def rig_params(self):
+        """rig_model.RigParams from the contract, exactly as the simulator builds them."""
+        return rig_module().RigParams.from_index(
+            self.index, heater=self.heater, tank_hot=self.tank_hot, pump_1=self.pump_hot, chiller=self.chiller,
+            tank_cold=self.tank_cold, pump_2=self.pump_cold, meter=self.meter_out)
+
+    @property
+    def C_hot(self) -> float:
+        return self.rig_params.C_hot
+
+    @property
+    def C_cold(self) -> float:
+        return self.rig_params.C_cold
+
+    @property
+    def site_hot(self) -> str:
+        return self.site_of[self.heater]
+
+    @property
+    def site_cold(self) -> str:
+        return self.site_of[self.chiller]
 
     @classmethod
     def from_contract(cls, path: Path | str | None = None) -> "RigSpec":
@@ -119,13 +162,17 @@ class RigSpec:
         meter_in = one(lambda i: i["type"] == "pipe_meter" and i["site"] == s_cold, "pipe meter on the cold site")
         amb_hot = one(lambda i: i["type"] == "ambient" and i["site"] == s_hot, "ambient on the hot site")
         amb_cold = one(lambda i: i["type"] == "ambient" and i["site"] == s_cold, "ambient on the cold site")
-        layers = tuple(real[tank_hot]["var_specs"])  # contract order: top, mid, bottom
-        if len(layers) != 3:
-            raise ValueError(f"contract: hot tank has {len(layers)} layer variables, the planner model needs 3")
+        layers = tuple(real[tank_hot]["var_specs"])  # contract order: top ... bottom
+        if len(layers) < 2:
+            raise ValueError(f"contract: hot tank has {len(layers)} layer variables, the planner needs >= 2")
         (cold_var,) = tuple(real[tank_cold]["var_specs"])
         p = lambda m, k: float(real[m]["params"][k])  # noqa: E731
         rho, c_p = p(meter_out, "rho"), p(meter_out, "c_p")
         ctl = site["control"]
+        t_max_mpc = next((float(real[m]["params"]["T_max_mpc"]) for m in (tank_hot, heater, chiller)
+                          if "T_max_mpc" in real[m]["params"]), None)
+        if t_max_mpc is None and "T_max_mpc" in ctl:
+            t_max_mpc = float(ctl["T_max_mpc"])
 
         def var(m: str, unit: str, kind: str | None = None, has: str = "") -> tuple[str, str]:
             """The one variable of machine m with this unit (and kind / name fragment)."""
@@ -157,16 +204,14 @@ class RigSpec:
             ambient_cold=amb_cold, site_of={m: i["site"] for m, i in idx.items()},
             hot_layers=layers, cold_var=cold_var,
             P_heater=p(heater, "P_nominal"), T_max_hot=min(p(heater, "T_max"), p(tank_hot, "T_max")),
-            T_in_min=p(tank_hot, "T_in_min"), C_hot=p(tank_hot, "volume_m3") * 1000 * rho * c_p,
-            UA_hot=p(tank_hot, "UA_loss"), flow_max_hot=p(pump_hot, "flow_max"),
+            T_max_mpc=t_max_mpc, T_in_min=p(tank_hot, "T_in_min"), flow_max_hot=p(pump_hot, "flow_max"),
             P_pump_hot=p(pump_hot, "P_nominal"), P_pump_cold=p(pump_cold, "P_nominal"),
             P_peltier=p(chiller, "P_nominal"), T_drive_min=p(chiller, "T_drive_min"),
-            T_cold_nominal=p(chiller, "T_cold_nominal"), C_cold=p(tank_cold, "volume_m3") * 1000 * rho * c_p,
-            UA_cold=p(tank_cold, "UA_loss"), T_min_cold=p(tank_cold, "T_min"),
+            T_cold_nominal=p(chiller, "T_cold_nominal"), T_min_cold=p(tank_cold, "T_min"),
             COP_nominal=p(chiller, "COP_nominal"), rho=rho, c_p=c_p,
             decision_period_s=float(ctl["decision_period_s"]),
             setpoint_request_stale_s=float(ctl["setpoint_request_stale_s"]),
-            names=names,
+            names=names, index=idx,
         )
 
     def get(self, vals: Mapping[str, Mapping[str, Any]], role: str) -> float:
@@ -181,7 +226,7 @@ class RigSpec:
             return math.nan
 
     def layers(self, vals: Mapping[str, Mapping[str, Any]]) -> np.ndarray:
-        """[T_top, T_mid, T_bot, T_cold] from a window, nan where missing."""
+        """[hot layers top -> bottom..., T_cold] from a window, nan where missing."""
         hot = vals.get(self.tank_hot, {})
         cold = vals.get(self.tank_cold, {})
         f = lambda d, k: float(d[k]) if isinstance(d.get(k), (int, float)) and not isinstance(d.get(k), bool) else math.nan  # noqa: E731
@@ -192,125 +237,125 @@ class RigSpec:
         return max(flow_lpm, 0.0) / 60.0 * self.rho * self.c_p
 
 
-# ---------------------------------------------------------------------------- parameters
+# ---------------------------------------------------------------------------- estimated parameters
 @dataclass(frozen=True)
 class RigTheta:
-    """Parameters of the planner's model. Contract values + priors, refined by Stage 2."""
+    """The parameters Stage 2 estimates. Starting values = rig_model / contract values."""
 
     UA_hot: float
     UA_leg: float
     UA_drive: float
-    K_mix: float
-    heater_to_top: float
     eta0: float
     eta_slope: float
     UA_cold_eff: float  # UA_cold + K_back (only their sum is identifiable from the cold tank)
 
     @classmethod
-    def from_spec(cls, spec: RigSpec, priors: Mapping[str, Any] | None = None, scale: float = 1.0) -> "RigTheta":
-        """``scale`` multiplies every *estimated* parameter (wrong-prior runs, e.g. 1.3)."""
-        pr = priors if priors is not None else load_json(CONFIG_DIR / "priors.json")
-        v = lambda k: float(pr[k]["value"])  # noqa: E731
-        return cls(UA_hot=spec.UA_hot * scale, UA_leg=v("UA_leg") * scale, UA_drive=v("UA_drive") * scale,
-                   K_mix=v("K_mix"), heater_to_top=v("heater_to_top"), eta0=v("peltier_eta0") * scale,
-                   eta_slope=v("peltier_eta_slope"), UA_cold_eff=(spec.UA_cold + v("K_back")) * scale)
+    def from_spec(cls, spec: RigSpec, scale: float = 1.0) -> "RigTheta":
+        """``scale`` multiplies every estimated parameter (wrong-prior runs, e.g. 1.3)."""
+        RM, bp = rig_module(), spec.rig_params
+        return cls(UA_hot=bp.UA_hot * scale, UA_leg=bp.UA_leg * scale, UA_drive=bp.UA_drive * scale,
+                   eta0=RM.PELT_ETA0 * scale, eta_slope=RM.PELT_ETA_SLOPE, UA_cold_eff=(bp.UA_cold + RM.K_BACK) * scale)
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
-# ---------------------------------------------------------------------------- loop algebra
-@dataclass(frozen=True)
-class LoopCoeffs:
-    """Affine maps of the hot loop for one flow: T = c_top*T_top + c_a1*T_amb1 + c_a2*T_amb2."""
-
-    G: float
-    T_s2: tuple[float, float, float]
-    T_r2: tuple[float, float, float]
-    T_r1: tuple[float, float, float]
-    T_drive: tuple[float, float, float]
-    Q_drive: tuple[float, float, float]
+def with_theta(th: RigTheta, **kw) -> RigTheta:
+    return replace(th, **kw)
 
 
-def loop_coeffs(spec: RigSpec, th: RigTheta, flow_lpm: float) -> LoopCoeffs:
-    G = spec.flow_W_per_K(flow_lpm)
-    if G <= 0:  # no flow: no advection; the drive side sits at its room temperature
-        z = (0.0, 0.0, 0.0)
-        return LoopCoeffs(0.0, (0.0, 0.0, 1.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), z)
-    a = math.exp(-th.UA_leg / G)
-    b = th.UA_drive / (1.0 + th.UA_drive / (2.0 * G)) / G  # Q_drive / G per K of (T_s2 - T_amb2)
-    s2 = np.array([a, 1.0 - a, 0.0])
-    amb2 = np.array([0.0, 0.0, 1.0])
-    amb1 = np.array([0.0, 1.0, 0.0])
-    r2 = (1.0 - b) * s2 + b * amb2
-    r1 = a * r2 + (1.0 - a) * amb1
-    drive = 0.5 * (s2 + r2)
-    q = G * (s2 - r2)
-    t = lambda v: tuple(float(x) for x in v)  # noqa: E731
-    return LoopCoeffs(G, t(s2), t(r2), t(r1), t(drive), t(q))
+@contextmanager
+def _rig(spec: RigSpec, th: RigTheta, Ta1: float, Ta2: float):
+    """A rig_model.Rig with the estimated parameters and the given ambients (temporary
+    patch of rig_model's ``ambient`` and Peltier constants, restored on exit)."""
+    RM = rig_module()
+    params = replace(spec.rig_params, UA_hot=th.UA_hot, UA_leg=th.UA_leg, UA_drive=th.UA_drive,
+                     UA_cold=max(th.UA_cold_eff - RM.K_BACK, 0.0))
+    saved = (RM.ambient, RM.PELT_ETA0, RM.PELT_ETA_SLOPE)
+    RM.ambient = lambda site, t: Ta1 if site == spec.site_hot else Ta2
+    RM.PELT_ETA0, RM.PELT_ETA_SLOPE = th.eta0, th.eta_slope
+    try:
+        rig = RM.Rig(params)
+        if len(rig.T) != spec.n_layers:
+            raise ValueError(f"rig_model has {len(rig.T)} hot-tank layers, the contract {spec.n_layers} "
+                             f"({spec.hot_layers}): they must agree")
+        yield rig
+    finally:
+        RM.ambient, RM.PELT_ETA0, RM.PELT_ETA_SLOPE = saved
 
 
-def affine(c: tuple[float, float, float], T_top, T_a1, T_a2):
-    return c[0] * T_top + c[1] * T_a1 + c[2] * T_a2
+def _step1(rig, spec: RigSpec, x: np.ndarray, duty: Mapping[str, float]) -> np.ndarray:
+    """One rig_model.Rig.step of 1 s from state x (top -> bottom, cold), KSD301 closed."""
+    n = spec.n_layers
+    rig.T = [float(v) for v in x[:n][::-1]]  # rig_model order is bottom -> top
+    rig.T_cold = float(x[n])
+    rig.ksd301_open = False
+    rig.step(0.0, 1.0, duty, site_hot=spec.site_hot, site_cold=spec.site_cold)
+    return np.array(rig.T[::-1] + [rig.T_cold], float)
 
 
 # ---------------------------------------------------------------------------- linear model
 @dataclass
 class LinearModel:
-    A: np.ndarray  # (4, 4)
-    B: np.ndarray  # (4, 4) columns: P_heat, P_pelt, T_amb1, T_amb2
-
-    def discretize(self, dt: float) -> "LinearModel":
-        n, m = self.B.shape
-        M = np.zeros((n + m, n + m))
-        M[:n, :n], M[:n, n:] = self.A, self.B
-        E = expm(M * dt)
-        return LinearModel(E[:n, :n], E[:n, n:])
+    A: np.ndarray  # (N+1, N+1)
+    B: np.ndarray  # (N+1, 4) columns: P_heat (W), P_pelt (W), T_amb1, T_amb2
+    c: np.ndarray  # (N+1,) affine remainder (about 0: the rig is affine around the point)
 
 
-def continuous_model(spec: RigSpec, th: RigTheta, flow_lpm: float, lift_lin: float) -> LinearModel:
-    """dx/dt = A x + B u for a fixed pump_1 flow, Peltier efficiency linearised at ``lift_lin``."""
-    A = np.zeros((4, 4))
-    B = np.zeros((4, 4))
-    C3 = spec.C_hot / 3.0
-    ua = th.UA_hot / 3.0
-    K = th.K_mix
-    lc = loop_coeffs(spec, th, flow_lpm)
-    G = lc.G
-    t, m, b, c = IX_TOP, IX_MID, IX_BOT, IX_COLD
-    # top: G (T_mid - T_top) - K (T_top - T_mid) - ua (T_top - Ta1) + f_top P
-    A[t, t] += -G - K - ua
-    A[t, m] += G + K
-    B[t, U_TA1] += ua
-    B[t, U_PH] += th.heater_to_top
-    # mid: G (T_bot - T_mid) + K (T_top - T_mid) - K (T_mid - T_bot) - ua (T_mid - Ta1) + f_mid P
-    A[m, m] += -G - 2 * K - ua
-    A[m, b] += G + K
-    A[m, t] += K
-    B[m, U_TA1] += ua
-    B[m, U_PH] += 1.0 - th.heater_to_top
-    # bottom: G (T_r1 - T_bot) + K (T_mid - T_bot) - ua (T_bot - Ta1); T_r1 affine in T_top
-    A[b, b] += -G - K - ua
-    A[b, m] += K
-    A[b, t] += G * lc.T_r1[0]
-    B[b, U_TA1] += ua + G * lc.T_r1[1]
-    B[b, U_TA2] += G * lc.T_r1[2]
-    A[:3] /= C3
-    B[:3] /= C3
-    # cold tank: UA_eff (Ta2 - Tc) - eta(lift) P_pelt
-    eta = max(0.0, th.eta0 - th.eta_slope * lift_lin)
-    A[c, c] = -th.UA_cold_eff / spec.C_cold
-    B[c, U_TA2] = th.UA_cold_eff / spec.C_cold
-    B[c, U_PP] = -eta / spec.C_cold
-    return LinearModel(A, B)
+def discrete_model(spec: RigSpec, th: RigTheta, flow_lpm: float, lift_lin: float, dt: float,
+                   pump2_duty: float = 0.6) -> LinearModel:
+    """x_{k+1} = A x_k + B u_k + c over dt seconds (dt whole seconds of rig_model steps),
+    for pump_1 flow ``flow_lpm`` and the Peltier linearised at ``lift_lin`` = T_amb2 - T_cold."""
+    n = spec.n_layers
+    p1 = max(flow_lpm, 0.0) / spec.flow_max_hot if spec.flow_max_hot > 0 else 0.0  # rig: flow = flow_max * duty
+    Ta1, Ta2 = 24.0, 23.0  # linearisation point only: the rig is affine in the ambients
+    xb = np.array([50.0] * n + [Ta2 - lift_lin])  # below the KSD301, at the current lift
+    off = {"heater": 0.0, "pump_1": p1, "chiller": 0.0, "pump_2": pump2_duty}
+    with _rig(spec, th, Ta1, Ta2) as rig:
+        f0 = _step1(rig, spec, xb, off)
+        F = np.column_stack([_step1(rig, spec, xb + np.eye(n + 1)[j], off) - f0 for j in range(n + 1)])
+        bh = (_step1(rig, spec, xb, {**off, "heater": 1.0}) - f0) / rig.p.P_heater
+        bp = (_step1(rig, spec, xb, {**off, "chiller": 1.0}) - f0) / rig.p.P_peltier
+    with _rig(spec, th, Ta1 + 1.0, Ta2) as rig:
+        b1 = _step1(rig, spec, xb, off) - f0
+    with _rig(spec, th, Ta1, Ta2 + 1.0) as rig:
+        b2 = _step1(rig, spec, xb, off) - f0
+    B = np.column_stack([bh, bp, b1, b2])
+    c = f0 - F @ xb - B @ np.array([0.0, 0.0, Ta1, Ta2])
+    # compose dt Euler steps: A = F^dt, input map = (sum_{i<dt} F^i) B, exactly what dt calls of Rig.step do
+    steps = max(int(round(dt)), 1)
+    m = n + 1
+    M = np.block([[F, np.eye(m)], [np.zeros((m, m)), np.eye(m)]])
+    P = np.linalg.matrix_power(M, steps)
+    A, S = P[:m, :m], P[:m, m:]
+    return LinearModel(A, S @ B, S @ c)
 
 
-def discrete_model(spec: RigSpec, th: RigTheta, flow_lpm: float, lift_lin: float, dt: float) -> LinearModel:
-    return continuous_model(spec, th, flow_lpm, lift_lin).discretize(dt)
+@dataclass(frozen=True)
+class LoopCoeffs:
+    """pipe_12 + node 2 drive exchanger for one flow (rig_model.Rig.loop):
+    T_drive = c_top*T_top + c_a1*T_amb1 + c_a2*T_amb2 (+ c0, about 0)."""
+
+    G: float
+    T_drive: tuple[float, float, float]
+    c0: float
 
 
-def with_theta(th: RigTheta, **kw) -> RigTheta:
-    return replace(th, **kw)
+def loop_coeffs(spec: RigSpec, th: RigTheta, flow_lpm: float) -> LoopCoeffs:
+    with _rig(spec, th, 24.0, 23.0) as rig:
+        def drive(Tt, a1, a2):
+            d = rig.loop(max(flow_lpm, 0.0), Tt, a1, a2)
+            return 0.5 * (d["T_s2"] + d["T_r2"]), d["G"]
+
+        base, G = drive(50.0, 24.0, 23.0)
+        ct = drive(51.0, 24.0, 23.0)[0] - base
+        c1 = drive(50.0, 25.0, 23.0)[0] - base
+        c2 = drive(50.0, 24.0, 24.0)[0] - base
+    return LoopCoeffs(G, (ct, c1, c2), base - (ct * 50.0 + c1 * 24.0 + c2 * 23.0))
+
+
+def affine(c: tuple[float, float, float], T_top, T_a1, T_a2):
+    return c[0] * T_top + c[1] * T_a1 + c[2] * T_a2
 
 
 def clamp01(v: Optional[float]) -> float:

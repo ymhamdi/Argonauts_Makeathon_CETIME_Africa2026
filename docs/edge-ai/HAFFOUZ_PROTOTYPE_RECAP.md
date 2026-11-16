@@ -1,5 +1,7 @@
 # Edge-AI module: recap of the work
 
+> **Note (2026-11-16, moved here from `edge_ai/RECAP.md`):** the modules this recap describes (`config.py`, `thermal.py`, `kalman.py`, `state.py`, `mpc.py`, `sim.py`, `examples/closed_loop.py` and their tests) were removed from `edge_ai/` on `mhamdi/edge-ai` so the package has one plant model, `security/tools/rig_model.py`. They are unchanged on branch `haffouz/edge-ai` (`f9b7574`). `rls.py` (the RLS core) and `gru.py` remain in the package.
+
 *Branch `haffouz/edge-ai`, commit `c173e6e` (local, not pushed). 15 Nov 2026.*
 
 ## 1. Branch setup

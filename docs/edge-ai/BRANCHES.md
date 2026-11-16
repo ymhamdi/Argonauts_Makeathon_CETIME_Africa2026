@@ -128,4 +128,4 @@ Actuators (keeper-accepted): `heater_1`, `pump_1` (site1), `chiller_1`, `pump_2`
 ## Update 2026-11-16 17:53
 
 - `nouvelle-version` (Ons, `d845e05`, 17:26, "ya mayssem hani pushit"): new branch with no common history. It holds `argonauts_aas_v3/`, Ons's AAS / OPC UA / dashboard tool rebuilt on **Mayssam's contract v3**: its `contract/site.json` is JSON-identical to `contract/site.example.json`, plus `contract_v3.py` and a NATS feed (`nats_feed.py`). It supersedes `ons` (`6a2de6a`, `argonauts_aas/` with its own 4-layer `site.json`).
-- Decision (Youssef): Mayssam's contract v3 is the single source, so the hot tank has 3 layers. See `notes/CONTRACT_ALIGNMENT.md`.
+- Decision (Youssef): Mayssam's contract v3 is the single source, so the hot tank has 3 layers. See `docs/edge-ai/CONTRACT_ALIGNMENT.md`.
