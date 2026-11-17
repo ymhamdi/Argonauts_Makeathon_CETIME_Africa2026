@@ -5,6 +5,8 @@
 #   test_window   firmware/esp32/node/main/window.c: the 5 s window on fixed cases, Q_cold example
 #   test_control  firmware/stm32/node/app/control.c: modes, interlocks, clipping, ack statuses
 #   check_window  window.c against security/argosec/window.py on random windows (Python)
+#   check_fake_stm32  firmware/tools/fake_stm32.py (bring-up STM32 stand-in): doc frames, gateway checks,
+#                 the C window vs the simulator, setpoint loop (Python)
 #   uart_vectors.h up to date with docs/uart.md (Python)
 #
 #   Linux / macOS / WSL:  sh firmware/tests/host/build.sh                 (CC=cc by default)
@@ -49,5 +51,6 @@ fail=0
 "$OUT/test_esp32_app$EXE" || fail=1
 $PY "$HERE/gen_uart_vectors.py" --check || fail=1
 $PY "$HERE/check_window.py" "$OUT/host_window$EXE" --windows 600 || fail=1
+$PY "$HERE/check_fake_stm32.py" "$OUT/host_window$EXE" || fail=1
 if [ "$fail" -eq 0 ]; then echo "ALL HOST TESTS PASS"; else echo "HOST TESTS FAILED"; fi
 exit "$fail"
