@@ -1,0 +1,3 @@
+dependencies:
+  idf: ">=5.4"
+  espressif/libsodium: "^1.0.20"   # same as components/argonauts_sign/idf_component.yml (sodium.h for the test seeds)
