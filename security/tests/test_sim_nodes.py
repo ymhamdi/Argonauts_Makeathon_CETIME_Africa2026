@@ -34,8 +34,8 @@ def test_every_declared_variable_is_simulated_with_its_unit():
     for vals in windows(sim(), 120):
         assert set(vals) == set(IDX)
         for mid, info in IDX.items():
-            sent = [n for n, s in info["var_specs"].items()
-                    if not s.get("shared") and (mid, n) != ("pump_2", "flow_rate")]   # no flowmeter
+            sent = [n for n, s in info["var_specs"].items()           # pump_2: no flowmeter, no ADXL345
+                    if not s.get("shared") and (mid, n) not in {("pump_2", "flow_rate"), ("pump_2", "vib_rms")}]
             # ESP32-computed values are in every window (chiller Q_drive, COP_used, Q_cold)
             assert all(vals[mid][n] is not None for n, s in info["var_specs"].items() if s["agg"] == "formula")
             assert list(vals[mid]) == sent, mid
@@ -81,12 +81,14 @@ def _published_balance(ws, step=5):
     heat in (heater) vs stored in the hot tank + lost through UA_loss + sent (meter_out_1)."""
     tank, meter = IDX["tank_hot_1"]["params"], IDX["meter_out_1"]["params"]
     C = tank["volume_m3"] * 1000 * meter["rho"] * meter["c_p"]
-    layers = lambda w: w["tank_hot_1"]["T_top"] + w["tank_hot_1"]["T_mid"] + w["tank_hot_1"]["T_bot"]  # noqa: E731
+    names = list(IDX["tank_hot_1"]["variables"])                      # 4 layers (site.json v4)
+    n = len(names)
+    layers = lambda w: sum(w["tank_hot_1"][x] for x in names)  # noqa: E731
     heat_in = sum(w["heater_1"]["P_heater"] for w in ws) * step
-    lost = sum(tank["UA_loss"] / 3 * (layers(w) - 3 * w["ambient_1"]["T_amb"]) for w in ws) * step
+    lost = sum(tank["UA_loss"] / n * (layers(w) - n * w["ambient_1"]["T_amb"]) for w in ws) * step
     q = lambda m: [w[m]["flow"] / 60 * meter["rho"] * meter["c_p"] * (w[m]["T_supply"] - w[m]["T_return"])  # noqa: E731
                    for w in ws]
-    stored = C / 3 * (layers(ws[-1]) - layers(ws[0]))
+    stored = C / n * (layers(ws[-1]) - layers(ws[0]))
     return heat_in, stored, lost, sum(q("meter_out_1")) * step, sum(q("meter_in_2")) * step
 
 
@@ -121,14 +123,21 @@ def test_steady_state_numbers_are_those_of_the_rig():
         assert 170 < ch["Q_drive"] < 250 < w["heater_1"]["P_heater"] + 40
         assert ch["Q_drive"] < w["heater_1"]["P_heater"] - 10            # minus tank + pipe losses
         assert ch["Q_cold"] == pytest.approx(0.7 * ch["Q_drive"], abs=1e-3)
-        assert ch["P_peltier"] == pytest.approx(60 * ch["duty"], abs=1.5)
-        assert 50 < w["tank_hot_1"]["T_top"] < 56 and w["tank_hot_1"]["T_bot"] < w["tank_hot_1"]["T_top"]
-        assert 9 < w["tank_cold_1"]["T_cold"] < 14 and 45 < ch["T_drive"] < 60
+        assert ch["P_peltier"] == pytest.approx(60 * ch["duty"], abs=1e-3)     # estimated: P_nominal * duty
+        h = w["tank_hot_1"]
+        # stratified: heat enters at the top; the return water (~51.5) enters at the bottom, so
+        # the two lower layers sit within a few tenths of each other
+        assert 50 < h["T_top"] < 55 and h["T_top"] > h["T_upper"] > max(h["T_lower"], h["T_bot"])
+        assert abs(h["T_lower"] - h["T_bot"]) < 0.3
+        # T_drive is the pipe inlet probe (shared_sensor): signed once, as meter_in_2.T_supply
+        assert "T_drive" not in ch and 45 < w["meter_in_2"]["T_supply"] < 60
+        assert 9 < w["tank_cold_1"]["T_cold"] < 14
+        assert 1 < w["pump_1"]["vib_rms"] < 2 and 0 < w["teg_1"]["V_teg"] < 1.5   # optional, logged only
 
 
 def test_heater_full_on_never_reaches_the_cutoff():
-    """Plan asks for 100 % heater for 2 h: the STM32 cuts it 1 K below T_max, the KSD301
-    (60 degC) never opens, the tank heats at a rate its 2 L allow (< P / C)."""
+    """Plan asks for 100 % heater for 2 h: the STM32 clamps it at T_clamp (59 degC), the
+    KSD301 (T_max 60 degC) never opens, the tank heats at a rate its 2 L allow (< P / C)."""
     s = sim(plan={**DEMO_PLAN, "heater_1": 1.0}, seed=4)
     ws = windows(s, 1440)
     tops = [w["tank_hot_1"]["T_top"] for w in ws]
@@ -148,7 +157,7 @@ def test_tanks_and_ambient_change_at_realistic_rates():
     assert hot[0] - hot[-1] > 10 and max(a - b for a, b in zip(hot, hot[1:])) < 0.5     # cools, no jumps
     assert max(amb) - min(amb) < 1.5                                                      # T_amb drifts slowly
     # Peltier stops below T_drive_min (the emulated chiller cannot run without drive heat)
-    assert ws[-1]["chiller_1"]["T_drive"] < 45 and ws[-1]["chiller_1"]["duty"] == 0.0
+    assert ws[-1]["meter_in_2"]["T_supply"] < 45 and ws[-1]["chiller_1"]["duty"] == 0.0
     s = sim(seed=6)                                                     # Peltier at full power for 1 h
     s.plan = {**DEMO_PLAN, "chiller_1": 1.0}
     cold = [w["tank_cold_1"]["T_cold"] for w in windows(s, 720)]
@@ -183,7 +192,7 @@ def test_cutoff_forces_heater_duty_0_in_every_mode():
     s = sim()
     s.window(START)
     s.rig.ksd301_open = True
-    s.rig.T[2] = 59.95                                                 # thermostat just opened
+    s.rig.T[-1] = 59.95                                                # thermostat just opened
     w = s.window(START + 5)
     assert w["heater_1"]["cutoff_tripped"] is True and w["heater_1"]["duty"] == 0.0
     assert w["heater_1"]["P_heater"] < 5
@@ -318,3 +327,27 @@ def test_clean_shutdown_continues_the_sequence(tmp_path):
     assert s2.next() == 4                                    # continuous after a clean stop
     s3 = SeqStore(tmp_path / "k.seq")                        # s2 "crashed" without close()
     assert s3.next() == 4 + SeqStore.BLOCK                   # never reused
+
+
+def test_a_local_fallback_period_is_metered():
+    """docs/uart.md section 5: fallback pumps 0.6 = 1.2 L/min, inside the YF-S201 range, so a
+    period run on the STM32's fixed schedule settles (ok), never unmetered."""
+    s = sim(plan=None, seed=9)
+    s.window(START)
+    for m in ("heater_1", "pump_1", "chiller_1", "pump_2"):
+        s.setpoint(m, DEMO_PLAN[m], START)                         # one plan, then silence
+    t0 = START + 120                                               # > 60 s later: local_fallback
+    s.window(t0)
+    assert {s.modes()[k] for k in ("esp32-01", "esp32-02")} == {"local_fallback"} and FALLBACK["pump"] == 0.6
+    p = pipes(DEP)[0]
+    kid_of = {m["id"]: m["device"] for _, m in iter_machines(DEP)}
+    sent, recv = [], []
+    for i in range(12):
+        t = t0 + 5 * (i + 1)
+        v = s.window(t)
+        assert v["pump_1"]["duty"] == 0.6 and v["meter_out_1"]["flow"] >= 1.0
+        for meter, rows in ((p.from_meter, sent), (p.to_meter, recv)):
+            rows.append({"seq": i + 1, "ts": t * 1000,
+                         "body": make_body(kid_of[meter], meter, i + 1, t * 1000, v[meter], "measured")})
+    st = build_settlement(p, DEP, t0, 60, sent, recv)
+    assert st["status"] == "ok" and st["sent"]["below_range"] == st["received"]["below_range"] == 0

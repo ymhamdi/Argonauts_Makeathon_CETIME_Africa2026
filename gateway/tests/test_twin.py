@@ -16,7 +16,7 @@ def send(gw, devices, kid, machine, t, values):
 
 def test_divergence_raised_once_on_both_sites_then_cleared(settings, devices):
     gw = Gateway(settings, FakeAnchor(), FakeGraph(), now=T0)
-    hot = {"T_top": 55.0, "T_mid": 52.0, "T_bot": 48.0}
+    hot = {"T_top": 55.0, "T_upper": 53.0, "T_lower": 51.0, "T_bot": 48.0}
     assert alerts(send(gw, devices, "esp32-01", "tank_hot_1", T0, hot)) == []
     assert alerts(send(gw, devices, "esp32-03", "twin_tank_hot_1", T0 + 1, {**hot, "T_top": 56.5})) == []
 
@@ -105,4 +105,4 @@ def test_simulated_twin_stays_within_thresholds_unless_offset():
                 out += tm.observe(m, v[m], ts, ts)
         return sorted((a["twin"], a["variable"]) for a in out if a["state"] == "raised")
     assert raised(0.0) == []
-    assert raised(4.0) == [("twin_tank_hot_1", "T_mid"), ("twin_tank_hot_1", "T_top")]
+    assert raised(4.0) == [("twin_tank_hot_1", "T_top"), ("twin_tank_hot_1", "T_upper")]

@@ -26,7 +26,7 @@ variable (`agg` in site.json: mean / last / any), then the ESP32's own estimates
 their STM32's control mode in every heartbeat. Each node is a separate MQTT/TLS client
 with its OWN credentials and key, exactly like the boards:
 
-  site1  esp32-01  heater_1, tank_hot_1, pump_1, meter_out_1, ambient_1   source "measured"
+  site1  esp32-01  heater_1, tank_hot_1, pump_1, meter_out_1, ambient_1, teg_1  source "measured"
   site2  esp32-02  chiller_1, tank_cold_1, pump_2, meter_in_2, ambient_2  source "measured"
   site3  esp32-03  twin_* + meter_in_3, ambient_3 (ESP32-S3 twin)         source "simulated"
 
@@ -158,7 +158,7 @@ class PlantSim:
     def _duties(self, rig: Rig, role: dict, twin: bool) -> dict[str, float]:
         p = rig.p
         hot, cold = self.stm[self._dev(role, "heater")], self.stm[self._dev(role, "chiller")]
-        d = {"heater": hot.applied(role["heater"], T_top=rig.T[2], T_max=p.T_max_hot, ksd301_open=rig.ksd301_open),
+        d = {"heater": hot.applied(role["heater"], T_top=rig.T[-1], T_clamp=p.T_clamp, ksd301_open=rig.ksd301_open),
              "chiller": cold.applied(role["chiller"], T_drive=rig.last.get("T_drive"), T_drive_min=p.T_drive_min,
                                      T_cold=rig.T_cold, T_min=p.T_min_cold)}
         if twin:   # no pumps on the twin: its model assumes the duty for the mode it predicts
@@ -187,27 +187,40 @@ class PlantSim:
                      REAL["pump_2"]: d["pump_2"], TWIN["heater"]: td["heater"], TWIN["chiller"]: td["chiller"]}
         self.samples.append(self._frame(t, ph, tw, d, td))
 
+    def _power(self, machine: str, true_w: float, sd: float) -> float:
+        """A power variable as the STM32 sends it: its estimate P_nominal * duty (exact) when
+        site.json says `estimated` (the default for P_peltier), a noisy sensor reading
+        (INA226) when an instance switches it to `measured`."""
+        if self.index[machine]["var_specs"]["P_peltier"]["kind"] == "estimated":
+            return true_w
+        return max(0.0, true_w + self.rng.gauss(0, sd))
+
     def _frame(self, t: int, ph: dict, tw: dict, d: dict, td: dict) -> dict[str, dict[str, Any]]:
-        """One STM32 frame per board at t: what the sensors read. pump_1.flow_rate is NOT
-        there (shared_sensor = meter_out_1.flow, the one flowmeter of the pipe outlet),
-        pump_2.flow_rate neither (no flowmeter), P_pump is the STM32's estimate
-        P_nominal * duty (no power sensor on the pumps), and nothing the ESP32 computes."""
+        """One STM32 frame per board at t: what the sensors read (site.json v4). Not there:
+        pump_1.flow_rate (shared_sensor = meter_out_1.flow, the one flowmeter of the pipe
+        outlet), chiller_1.T_drive (shared_sensor = meter_in_2.T_supply, the pipe inlet
+        probe), pump_2.flow_rate (no flowmeter), and nothing the ESP32 computes. P_pump is
+        the STM32's estimate P_nominal * duty; P_peltier too unless switched to measured.
+        pump_1.vib_rms (ADXL345) and teg_1.V_teg are optional, logged only: stand-in laws."""
         g = self.rng.gauss
         T = lambda v, sd=0.03: v + g(0.0, sd)  # noqa: E731 - DS18B20-class noise
         rig, twn = self.rig, self.twin
         Pp = rig.p.P_pump
         over = 1 + self.overclaim_pct / 100.0
         off = self.twin_offset
+        Tb, Tl, Tu, Tt = rig.T
+        wb, wl, wu, wt = twn.T
         return {
             "heater_1": {"P_heater": max(0.0, ph["P_heater"] + g(0, 1.0)), "duty": d["heater"],
                          "cutoff_tripped": rig.ksd301_open},
-            "tank_hot_1": {"T_top": T(rig.T[2]), "T_mid": T(rig.T[1]), "T_bot": T(rig.T[0])},
-            "pump_1": {"P_pump": Pp * d["pump_1"], "duty": d["pump_1"]},
+            "tank_hot_1": {"T_top": T(Tt), "T_upper": T(Tu), "T_lower": T(Tl), "T_bot": T(Tb)},
+            "pump_1": {"P_pump": Pp * d["pump_1"], "duty": d["pump_1"],
+                       "vib_rms": max(0.0, 0.15 + 2.0 * d["pump_1"] + g(0, 0.05))},
             "meter_out_1": {"flow": (ph["flow"] + g(0, 0.01)) * over, "T_supply": T(ph["T_s1"]),
                             "T_return": T(ph["T_r1"])},
             "ambient_1": {"T_amb": T(ph["T_amb1"])},
-            "chiller_1": {"T_drive": T(ph["T_drive"]), "P_peltier": max(0.0, ph["P_peltier"] + g(0, 0.3)),
-                          "duty": d["chiller"]},
+            "teg_1": {"V_teg": max(0.0, 0.025 * (Tt - ph["T_amb1"]) + g(0, 0.005))},
+            "chiller_1": {"P_peltier": self._power("chiller_1", ph["P_peltier"], 0.3), "duty": d["chiller"]},
             "tank_cold_1": {"T_cold": T(rig.T_cold)},
             "pump_2": {"P_pump": Pp * d["pump_2"], "duty": d["pump_2"]},
             "meter_in_2": {"flow": ph["flow"] + g(0, 0.01), "T_supply": T(ph["T_s2"]), "T_return": T(ph["T_r2"])},
@@ -215,9 +228,9 @@ class PlantSim:
             # digital twin: the model's prediction (its own parameters, little noise)
             "twin_heater_1": {"P_heater": tw["P_heater"] + g(0, 0.2), "duty": td["heater"],
                               "cutoff_tripped": twn.ksd301_open},
-            "twin_tank_hot_1": {"T_top": T(twn.T[2] + off, 0.01), "T_mid": T(twn.T[1] + off, 0.01),
-                                "T_bot": T(twn.T[0], 0.01)},
-            "twin_chiller_1": {"T_drive": T(tw["T_drive"], 0.01), "P_peltier": tw["P_peltier"] + g(0, 0.1),
+            "twin_tank_hot_1": {"T_top": T(wt + off, 0.01), "T_upper": T(wu + off, 0.01),
+                                "T_lower": T(wl, 0.01), "T_bot": T(wb, 0.01)},
+            "twin_chiller_1": {"P_peltier": self._power("twin_chiller_1", tw["P_peltier"], 0.1),
                                "duty": td["chiller"]},
             "twin_tank_cold_1": {"T_cold": T(twn.T_cold, 0.01)},
             "meter_in_3": {"flow": tw["flow"] + g(0, 0.005), "T_supply": T(tw["T_s2"], 0.01),

@@ -32,8 +32,13 @@ your MPC / fixed schedule ──setpoint_request──► setpoint keeper ──
   fixed schedule (`local_fallback`). A stale plan is never followed for hours.
 * Do not address the twin (`twin_*`): the keeper mirrors each setpoint to the twin of
   that machine, so the twin runs your plan too.
-* The STM32 always clips and keeps its interlocks (T_max, KSD301, T_drive_min, T_min):
-  a setpoint is a request.
+* The STM32 always clips and keeps its interlocks (heater clamp `T_clamp` 59 °C, KSD301
+  60 °C, Peltier off while `T_drive < T_drive_min` 45 °C, `T_min`): a setpoint is a request.
+* **Your hard bound: `control.T_max_mpc` = 55 °C** on `tank_hot_1.T_top` (`site.json` v4).
+  Plan under it; the STM32 clamp (59) and the KSD301 (60) are the safety net, not the
+  operating limit. `T_drive` (for the Peltier gate) is `meter_in_2.T_supply`.
+* The pipe flowmeters (YF-S201) read from **1.0 L/min**: a `pump_1` duty below 0.5 (2 L/min
+  max) makes the period's settlement `unmetered` (`docs/dashboard-api.md` §7).
 * Python (nats-py, inside an `async def`):
 
 ```python
@@ -76,22 +81,25 @@ Over a simulated hour with plan changes, the signed values balance within 0.1 %
 
 | Part | Model | Parameters |
 |---|---|---|
-| Heater | `P = P_nominal · duty`; 70 % of it into the top layer (plume), 30 % into the middle | `P_nominal` 300 W |
-| Hot tank | 3 layers (bottom, middle, top), each `C/3`; return water enters the bottom, the pipe draws from the top; mixing 2 W/K between layers; loss `UA_loss/3 · (T_layer − T_amb)` | `volume_m3` 0.002 (C = 8.4 kJ/K), `UA_loss` 0.5 W/K |
+| Heater | `P = P_nominal · duty`; 70 % of it into the top layer (plume), 30 % into the upper layer | `P_nominal` 300 W |
+| Hot tank | 4 layers (bottom, lower, upper, top = `T_bot`, `T_lower`, `T_upper`, `T_top`), each `C/4`; return water enters the bottom and rises, the pipe draws from the top; mixing 2 W/K between adjacent layers; loss `UA_loss/4 · (T_layer − T_amb)` | `volume_m3` 0.002 (C = 8.4 kJ/K, to measure), `UA_loss` 0.5 W/K |
 | Pump 1 / pipe flow | `flow = flow_max · duty` | `flow_max` 2 L/min |
 | pipe_12 | supply and return legs, each `T_out = T_amb + (T_in − T_amb)·exp(−UA_leg/ṁc_p)` | `UA_leg` 0.19 W/K: ≈ 5 % loss (`expected_loss_pct`) |
-| Node 2 drive exchanger | `Q_drive = UA_drive · (T_mean − T_amb)` (stands in for the absorption chiller's generator) | `UA_drive` 6.5 W/K |
+| Node 2 drive exchanger | `Q_drive = UA_drive · (T_mean − T_amb)` (stands in for the absorption chiller's generator); `T_drive` = the inlet temperature `meter_in_2.T_supply` | `UA_drive` 6.5 W/K |
 | Peltier | `P_peltier = P_nominal · duty`; real cooling `P · max(0, 0.7 − 0.02·lift) − 0.2·lift` (a few W), hot side on its own heatsink | `P_nominal` 60 W |
-| Cold tank | well mixed, `C dT/dt = UA_loss·(T_amb − T_cold) − Q_pelt` | `volume_m3` 0.001, `UA_loss` 0.3 W/K |
+| Cold tank | small insulated container, well mixed, `C dT/dt = UA_loss·(T_amb − T_cold) − Q_pelt` | `volume_m3` 0.001 (design, to measure), `UA_loss` 0.3 W/K |
 | Ambient | drifts ±0.6 K over 2 h | site1 24 °C, site2 23 °C |
-| KSD301 | opens at 60 °C (top), closes at 50 °C, cuts the heater by itself | |
+| KSD301 | opens at the heater's `T_max` 60 °C (top), closes at 50 °C, cuts the heater by itself | |
+| Optional sensors | `pump_1.vib_rms ≈ 0.15 + 2·duty` m/s², `teg_1.V_teg ≈ 0.025·(T_top − T_amb)` V: stand-in laws, logged only | |
 
 With the demo plan (heater 0.72, pump 0.6, Peltier 0.2) the rig settles at: hot tank
-top 53.8 / middle 52.1 / bottom 51.4 °C, 216 W in, 14 W tank loss, **200 W sent**,
-2.4 K across `pipe_12` at 1.2 L/min, **189 W `Q_drive`** (5.4 % pipe loss), cold tank
-11.7 °C with the Peltier drawing 12 W. `Q_cold` = 0.7 × 189 = 132 W is the **emulated
+top 53.8 / upper 52.1 / lower 51.4 / bottom 51.4 °C, 216 W in, 14 W tank loss, **200 W
+sent**, 2.4 K across `pipe_12` at 1.2 L/min, **189 W `Q_drive`** (5.5 % pipe loss),
+`T_drive` 53.8 °C, cold tank 11.7 °C with the Peltier drawing 12 W (estimated
+`P_nominal × duty`). `Q_cold` = 0.7 × 189 = 132 W is the **emulated
 absorption chiller (software COP law), not the Peltier's real cooling** (≈ 3 W here).
-Heater at 100 % for hours: the STM32 cuts it at 59 °C, the KSD301 never opens.
+Heater at 100 % for hours: the STM32 clamps it at `T_clamp` 59 °C, the KSD301 never
+opens. The MPC should never get there: its bound is `T_max_mpc` 55 °C.
 
 ## 3. STM32 model (same file, `Stm32`)
 
@@ -99,17 +107,18 @@ Heater at 100 % for hours: the STM32 cuts it at 59 °C, the KSD301 never opens.
 |---|---|---|
 | `boot_safe` | after start, before the first setpoint | `duty_boot_safe`: heater 0, pumps 0.3, Peltier 0 |
 | `remote` | a setpoint arrived < 60 s ago | the setpoints (clipped to 0..1) |
-| `local_fallback` | 60 s without one | stand-in fixed schedule: heater 0.6, pumps 0.5, Peltier 0.25 (hot tank ≈ 49 °C) |
+| `local_fallback` | 60 s without one | fixed schedule (`docs/uart.md` §5, as the firmware): heater 0.6, pumps 0.6 (1.2 L/min, inside the YF-S201 range: metered), Peltier 0.25 |
 
-Interlocks in every mode: heater 0 at `T_max − 1` (59 °C, released at 57 °C) and while
-the KSD301 is open; Peltier 0 below `T_drive_min` (45 °C) or at `T_min` (5 °C). The
+Interlocks in every mode: heater 0 at `T_clamp` (59 °C, released at 57 °C) and while
+the KSD301 is open; Peltier 0 while `T_drive < T_drive_min` (45 °C, released at 46 °C;
+`T_drive` = `meter_in_2.T_supply`) or at `T_min` (5 °C). The
 real fixed schedule is Haffouz's firmware (`docs/uart.md` §5.2); the simulator's is a
 conservative placeholder. `python scripts/demo.py netcut` shows the sequence on site2:
 offline, back in `local_fallback`, `remote` again on the next keep-alive.
 
 ## 4. Twin (Ons)
 
-The simulated twin (`site3`) runs the same rig model with its own parameter estimates
+The simulated twin (`site3`) runs the same 4-layer rig model with its own parameter estimates
 (`UA_loss` +10 %, `UA_drive` −3 %), fed with the mirrored setpoints; it has no pumps, so
 it assumes pump duty 0.6 in `remote`. It stays within the divergence thresholds of
 `site3` (2 °C, 25 W, 0.3 L/min, 0.1) unless `demo.py divergence` biases it.

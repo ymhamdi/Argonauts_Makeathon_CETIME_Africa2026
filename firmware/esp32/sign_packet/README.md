@@ -88,8 +88,9 @@ no `Q_cold`):
 float q_drive = flow / 60.0f * RHO * C_P * (t_sup - t_ret);   // W  (RHO 1.0 kg/L, C_P 4186)
 float q_cold  = COP_NOMINAL * q_drive;                         // W  (COP_NOMINAL from site.json, 0.7)
 snprintf(values, sizeof values,
-         "{\"T_drive\":%.2f,\"P_peltier\":%.1f,\"duty\":%.4f,\"Q_drive\":%.1f,\"COP_used\":%.3f,\"Q_cold\":%.1f}",
-         t_drive, p_peltier, duty, q_drive, COP_NOMINAL, q_cold);   // print null, not nan, if an input is missing
+         "{\"P_peltier\":%.1f,\"duty\":%.4f,\"Q_drive\":%.1f,\"COP_used\":%.3f,\"Q_cold\":%.1f}",
+         p_peltier, duty, q_drive, COP_NOMINAL, q_cold);   // print null, not nan, if an input is missing
+// no T_drive: it is the pipe inlet probe, signed once as meter_in_2.T_supply (contract v4 shared_sensor)
 ```
 
 `COP_used` is signed with every window, so a later COP refinement (RLS) changes new
@@ -167,12 +168,22 @@ rebuild every one of them byte for byte:
 
 ```sh
 sh firmware/esp32/sign_packet/host_test/build.sh   # host_sign + host_vectors
-firmware/esp32/sign_packet/host_test/host_vectors  # PASS x9, "9/9 vectors match the Python reference"
+firmware/esp32/sign_packet/host_test/host_vectors  # PASS x11, "11/11 vectors match the Python reference"
 ```
 
+On the Windows demo laptop, in WSL Ubuntu (gcc 13 + libsodium 1.0.18; binaries in `/tmp`, nothing written to the repo):
+
+```powershell
+wsl -u root -e sh -c "apt-get install -y gcc libsodium-dev"     # once
+wsl --cd /mnt/c/Users/USER/smart-provable-trigeneration_IASCHALLENGE_TSYP14/firmware/esp32/sign_packet/host_test -e sh -c "OUT=/tmp/argo_host_sign OUT_VECTORS=/tmp/argo_host_vectors sh ./build.sh && /tmp/argo_host_vectors"
+```
+
+Last run (16 Nov, contract v4 vectors): **11/11 vectors match the Python reference**.
+
 Vectors cover the heater with a `bool` (`cutoff_tripped`), both pipe meters, a sequence
-number above 2³², a heartbeat with the control mode, negative/null values on the chiller, the 3-layer hot tank,
-an ambient sensor, the twin (`simulated`) and C-style float formatting (`3.015e2`,
+number above 2³², a heartbeat with the control mode, null values on the chiller (no `T_drive`: v4
+shared sensor), a negative optional `teg_1.V_teg`, `pump_1.vib_rms`, the 4-layer hot tank (v4),
+an ambient sensor, the twin (`simulated`, 4 layers) and C-style float formatting (`3.015e2`,
 `8.50e-1`: Python would write the body differently, but the **same body bytes give the
 same signature**). Every vector is also a reading the gateway accepts (variable names,
 units and kid binding of `contract/site.example.json`). `security/tests/test_sign_vectors.py` checks the Python side
@@ -180,9 +191,9 @@ and, with `ARGO_HOST_VECTORS=…/host_vectors`, the C side.
 
 ## 8. Tested how? What's left for you
 
-`host_test/` builds this exact `.c` on a PC (zig cc + libsodium 1.0.20, `-Wall -Wextra
--Werror`). The Python verifier accepts every envelope, including after a simulated
-reboot, and all 9 vectors match. It has **not** been compiled with the ESP-IDF toolchain
+`host_test/` builds this exact `.c` on a PC (zig cc + libsodium 1.0.20, or gcc 13 +
+libsodium 1.0.18 in WSL Ubuntu; `-Wall -Wextra -Werror`). The Python verifier accepts every
+envelope, including after a simulated reboot, and all 11 vectors match. It has **not** been compiled with the ESP-IDF toolchain
 yet: please run `idf.py build` on a real project and report any errors. Optional
 on-target check: call `argonauts_build_envelope()` with vector 1's test seed and compare
 the output with `vectors.json` (proves the ESP32 build signs exactly like the PC one).

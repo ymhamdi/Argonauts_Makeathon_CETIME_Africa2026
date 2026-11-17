@@ -1,6 +1,7 @@
-/* host-test stub (single-threaded) */
+/* host-test stub (single-threaded). Inline functions, not comma-expression macros, so an
+   unused result is not "statement with no effect" under gcc -Wall -Werror. */
 #pragma once
 typedef void *SemaphoreHandle_t;
-#define xSemaphoreCreateMutex() ((SemaphoreHandle_t)1)
-#define xSemaphoreTake(s, t) ((void)(s), (void)(t), 1)
-#define xSemaphoreGive(s) ((void)(s), 1)
+static inline SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (SemaphoreHandle_t)1; }
+static inline int xSemaphoreTake(SemaphoreHandle_t s, unsigned long t) { (void)s; (void)t; return 1; }
+static inline int xSemaphoreGive(SemaphoreHandle_t s) { (void)s; return 1; }

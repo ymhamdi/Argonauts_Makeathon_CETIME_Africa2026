@@ -1,0 +1,146 @@
+{
+ "_source": "docs/dashboard-api.md examples (gateway 0.3.0, contract v4); kept exact by gateway/tests/test_dashboard_doc.py",
+ "verified_heater_1": {
+  "v": 1,
+  "kid": "esp32-01",
+  "site": "site1",
+  "machine": "heater_1",
+  "source": "measured",
+  "seq": 21087,
+  "ts": 1794824909346,
+  "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}",
+  "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==",
+  "verified": {
+   "at": 1794824909400,
+   "gateway_version": "0.3.0",
+   "contract_hash": "74f93bfbd93717170503b53a70059f556de1789842b30376ca91b82a11210c5e",
+   "below_range": []
+  }
+ },
+ "record_pump_1": {
+  "record": {
+   "avg": {
+    "P_pump": 3.6,
+    "duty": 0.6,
+    "flow_rate": 1.199417
+   },
+   "device": "esp32-01",
+   "kwh": {
+    "P_pump": 5.5e-05
+   },
+   "machine": "pump_1",
+   "max": {
+    "P_pump": 3.6,
+    "duty": 0.6,
+    "flow_rate": 1.204
+   },
+   "min": {
+    "P_pump": 3.6,
+    "duty": 0.6,
+    "flow_rate": 1.192
+   },
+   "n": 12,
+   "period_end": 1794821940,
+   "period_start": 1794821880,
+   "raw_digest": "d91b811b7c1d6cce1576eda4f1491177867060b2729c28cda3144a0735f8c6d2",
+   "seq_first": 17371,
+   "seq_last": 17481,
+   "shared": {
+    "flow_rate": "meter_out_1.flow"
+   },
+   "estimated": {
+    "P_pump": "P_nominal * duty"
+   },
+   "site": "site1",
+   "v": 3
+  },
+  "leaf": "e37a4bb95e0109b61916165a757542f8504b11b7f63020a7e66ac4c96b641d3c",
+  "batch": "site1:1794821880",
+  "index": 3,
+  "warming_up": false
+ },
+ "proof_batch_anchored": {
+  "kind": "batch",
+  "site": "site1",
+  "batch": "site1:1794821880",
+  "root": "de2cf5cf98ee84ac7ffed5fdc70c54c6572c0552ed8bb195876c0bf9c9578f40",
+  "n": 5,
+  "state": "anchored",
+  "warming_up": false,
+  "hedera": {
+   "topic": "0.0.11444106",
+   "seq": 175,
+   "tx": "0.0.9397741@1794821944.278270959"
+  },
+  "neo4j": "written",
+  "attempts": 1,
+  "ts": 1794821954746
+ },
+ "proof_settlement": {
+  "kind": "settlement",
+  "type": "settlement",
+  "id": "pipe_12:1794821880",
+  "pipe": "pipe_12",
+  "from": "site1",
+  "to": "site2",
+  "status": "ok",
+  "mismatch": false,
+  "unmetered": false,
+  "warming_up": false,
+  "state": "anchored",
+  "sha256": "b2e8633cad362dea5967148b1bf37c6019cd8672d7a8b2a8d4222b71e6d4fdb0",
+  "hedera": {
+   "topic": "0.0.11444106",
+   "seq": 177,
+   "tx": "0.0.9397741@1794821948.740539789"
+  },
+  "neo4j": "pending",
+  "attempts": 1,
+  "ts": 1794821956731
+ },
+ "settlement_pipe_12": {
+  "settlement": {
+   "carrier": "heat",
+   "e_received_kwh": 0.002875,
+   "e_sent_kwh": 0.003043,
+   "expected_loss_pct": 5.0,
+   "id": "pipe_12:1794821880",
+   "kind": "physical",
+   "lambda": null,
+   "loss_pct": 5.5298,
+   "margin_pct": 5.0,
+   "period_end": 1794821940,
+   "period_start": 1794821880,
+   "pipe": "pipe_12",
+   "reason": null,
+   "received": {
+    "below_range": 0,
+    "kwh": 0.002875,
+    "meter": "meter_in_2",
+    "n": 12,
+    "raw_digest": "fbae6c86ef5e6d67c84fc773c1274b4578bfb0ca8845277818d1b0894782d794",
+    "seq_first": 14999,
+    "seq_last": 15109,
+    "site": "site2",
+    "source": "measured"
+   },
+   "sent": {
+    "below_range": 0,
+    "kwh": 0.003043,
+    "meter": "meter_out_1",
+    "n": 12,
+    "raw_digest": "4f8da1f07d82cf380ffdb2de6c301cd125568a048471cc46eaf20aacd7f7fbc3",
+    "seq_first": 17369,
+    "seq_last": 17479,
+    "site": "site1",
+    "source": "measured"
+   },
+   "status": "ok",
+   "tolerance_pct": 10.0,
+   "type": "settlement",
+   "v": 2
+  },
+  "sha256": "b2e8633cad362dea5967148b1bf37c6019cd8672d7a8b2a8d4222b71e6d4fdb0",
+  "state": "pending"
+ }
+}

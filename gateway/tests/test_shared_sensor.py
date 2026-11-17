@@ -42,7 +42,7 @@ def test_shared_reading_is_signed_once_and_marked_shared(settings, devices):
     for part in ("avg", "min", "max"):
         assert pump[part]["flow_rate"] == meter[part]["flow"]
     assert pump["max"]["flow_rate"] == 1.25 and pump["raw_digest"] != meter["raw_digest"]
-    assert pump["v"] == 2
+    assert pump["v"] == 3                                            # v3: + "estimated"
 
 
 def test_machine_cannot_send_a_shared_variable_itself(settings, devices):
@@ -60,7 +60,9 @@ def test_pump_2_without_flowmeter_sends_null(settings, devices, tmp_path):
     recs, rejects = run_period(gw, devices)
     assert rejects == []
     rec = recs["pump_2"]
-    assert "flow_rate" not in rec["avg"] and "P_pump" not in rec["avg"] and "P_pump" not in rec["kwh"]
+    assert "flow_rate" not in rec["avg"]                             # optional, no flowmeter: stays absent
+    # v4 frames carry no P_pump: record v3 estimates it, P_nominal * duty = 6 W * 0.5, and says so
+    assert rec["avg"]["P_pump"] == 3.0 and rec["kwh"]["P_pump"] > 0 and rec["estimated"] == {"P_pump": "P_nominal * duty"}
     assert rec["avg"]["duty"] == 0.5 and rec["shared"] == {}
     # omitting the optional variables entirely is fine too
     settings.db_path = tmp_path / "gw2.db"

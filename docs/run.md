@@ -30,6 +30,8 @@ python scripts\demo.py start                # NATS + Neo4j containers (healthy),
                                             #   setpoint keeper + stand-in planner (demo plan every 5 min)
 python scripts\demo.py start --native-nats  # same, NATS as a Windows process (real ESP32s on the WiFi, §4)
 python scripts\demo.py start --no-planner   # Haffouz's planner sends the setpoint requests instead
+python scripts\demo.py start --planner edge_ai  # Mhamdi's MPC (branch mhamdi/edge-ai) instead of the stand-in:
+                                            #   found here once merged, in a git worktree, or at EDGE_AI_DIR
 python scripts\demo.py sim                  # 3 simulated nodes, one process, one rig (or --nodes site3: only the twin)
 python scripts\demo.py status --links       # processes, containers, STM32 modes, keeper setpoints, batches, outbox, Neo4j
 python scripts\demo.py stop                 # sim + planner + keeper + gateway;  stop --stack: also the containers
@@ -58,6 +60,14 @@ seconds after the last `wsl.exe` exits. `demo.py start` keeps one hidden
 compose by hand, keep a WSL terminal open.
 
 Never run `docker compose config` without `--quiet`: it prints the secrets from `infra/.env`.
+
+### Plug in a real planner / real boards
+
+* **Planner:** `demo.py start --planner standin|edge_ai|none`; `edge_ai` = Mhamdi's MPC (`edge_ai/`, Stage 3 forecaster from `edge_ai/settings/planner.json` `"forecaster"`, or `--forecaster persistence|gru`); `none` = your own process publishes `setpoint_request` as NATS user `planner` (`docs/models.md` §1).
+* **Real boards:** `demo.py start --native-nats --real site1,site2` (saved for `sim`), then `demo.py sim`: only site3 (the twin) is simulated. `sim` refuses to simulate a site whose kid already sends (two signers with one kid = replays).
+* **Mixed:** `--real site1` simulates site2 and site3 next to the real node 1; the sim's rig then has no real counterpart for site1 (pipe energies will not balance across real/sim ends).
+* **Check:** `demo.py status` (machines online, STM32 modes, keeper setpoints, the planner's last plan), `demo.py opcua` (what Ons's OPC UA server shows).
+* **Back to simulation:** `demo.py start --real ""` (clears the saved list), then `demo.py sim`.
 
 ## 3. Neo4j: local or AuraDB
 

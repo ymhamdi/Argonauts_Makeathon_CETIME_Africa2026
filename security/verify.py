@@ -137,7 +137,7 @@ class BatchResult:
     n: int = 0
     proof_ok: bool | None = None
     kind: str = "batch"          # batch | settlement | settlement_sim
-    flagged: bool = False        # settlement mismatch: never anchored, nothing to compare
+    flagged: bool = False        # settlement mismatch or unmetered: never anchored, nothing to compare
     summary: str = ""
 
     def fail(self, why: str) -> None:
@@ -223,7 +223,10 @@ def verify_batch(db: sqlite3.Connection, b, dep, keyring: Keyring, topic: str, f
     if not signed:
         res.fail("no raw readings left for this period")
         return res
-    records = rebuild_period(signed, dep, b["site"], b["period_start"], period_s)
+    first = db.execute("SELECT record FROM records WHERE batch_id=? LIMIT 1", (b["batch_id"],)).fetchone()
+    version = json.loads(first["record"]).get("v", 2) if first else None   # rebuilt in its own format
+    records = rebuild_period(signed, dep, b["site"], b["period_start"], period_s,
+                             **({"version": version} if version else {}))
     leaves = [record_leaf(r) for r in records]
     res.root = merkle_root(leaves).hex()
     res.n = len(records)
@@ -280,14 +283,15 @@ def _meter_rows(rows, meter: str, keyring: Keyring, res: BatchResult) -> list[di
 def verify_settlement(db: sqlite3.Connection, s, dep: dict, keyring: Keyring, topic: str, fetch: Fetch,
                       margin_pct: float) -> BatchResult:
     """Recompute a settlement from the signed meter readings and compare its fingerprint
-    with the one anchored on Hedera. A mismatch (never anchored) is reported as flagged."""
+    with the one anchored on Hedera. A mismatch or an unmetered period (never anchored)
+    is reported as flagged."""
     res = BatchResult(s["id"], s["period_start"], s["period_start"], kind=s["type"])
     if s["hedera_seq"] is None:
-        if s["status"] == "mismatch":
+        if s["status"] in ("mismatch", "unmetered", "warming_up"):
             res.flagged = True
             rec = json.loads(s["record"])
             res.end = rec.get("period_end", res.end)
-            res.summary = f"MISMATCH flagged: {rec.get('reason')}"
+            res.summary = f"{s['status'].upper()}: {rec.get('reason')}"
         else:
             res.pending = True
         return res
@@ -310,7 +314,9 @@ def verify_settlement(db: sqlite3.Connection, s, dep: dict, keyring: Keyring, to
     sent = _meter_rows(rows, pipe.from_meter, keyring, res)
     recv = _meter_rows(rows, pipe.to_meter, keyring, res)
     try:
-        rec = build_settlement(pipe, dep, msg["start"], msg["end"] - msg["start"], sent, recv)
+        # rebuilt in the format it was written in (v1 before site.json v4)
+        rec = build_settlement(pipe, dep, msg["start"], msg["end"] - msg["start"], sent, recv,
+                               version=json.loads(s["record"]).get("v", 1))
     except NotRealDataError as e:
         res.fail(f"{e} (simulated data never enters a real settlement)")
         return res
@@ -333,7 +339,8 @@ def verify_settlement(db: sqlite3.Connection, s, dep: dict, keyring: Keyring, to
 def verify_db(db_path: str | Path, *, site: dict, keyring: Keyring, topic: str, fetch: Fetch,
               machine: str | None = None, t_from: int | None = None, t_to: int | None = None,
               margin_pct: float = DEFAULT_MARGIN_PCT) -> Report:
-    """`site` is the deployment config (site.json v3). Batches and settlements."""
+    """`site` is the deployment config in force for the audited periods (site.json v4; older
+    periods: contract/legacy/site.v3.json). Batches and settlements."""
     db = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     try:
@@ -381,7 +388,8 @@ def print_report(rep: Report, machine: str | None, title: str = "") -> None:
             print(f"[PENDING ] {r.batch_id}  {span}  not anchored yet (outbox)")
             continue
         if r.flagged:
-            print(f"[FLAGGED ] {r.kind} {r.batch_id}  {span}  {r.summary} (not anchored)")
+            tag = {"UNMETERED": "[UNMETERD]", "WARMING_UP": "[WARMUP  ]"}.get(r.summary.split(":")[0], "[FLAGGED ]")
+            print(f"{tag} {r.kind} {r.batch_id}  {span}  {r.summary} (not anchored)")
             continue
         tag = "[OK      ]" if r.ok else "[TAMPERED]"
         if r.kind == "batch":
@@ -450,7 +458,9 @@ def tamper_copy(src: Path, dst: Path, machine: str | None, site: dict) -> str:
                    (row["period_start"], row["site"])).fetchone()
     rows = db.execute("SELECT * FROM readings WHERE period_start=? AND site=? AND source='measured'",
                       (row["period_start"], b["site"])).fetchall()
-    recs = rebuild_period(rows, site, b["site"], b["period_start"], b["period_end"] - b["period_start"])
+    first = db.execute("SELECT record FROM records WHERE batch_id=? LIMIT 1", (b["batch_id"],)).fetchone()
+    recs = rebuild_period(rows, site, b["site"], b["period_start"], b["period_end"] - b["period_start"],
+                          version=json.loads(first["record"]).get("v", 2))
     for i, rec in enumerate(recs):
         db.execute("UPDATE records SET record=?, leaf=? WHERE batch_id=? AND machine=?",
                    (record_bytes(rec).decode(), record_leaf(rec).hex(), b["batch_id"], rec["machine"]))

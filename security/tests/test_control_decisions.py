@@ -36,7 +36,7 @@ def test_q_cold_is_cop_times_the_heat_received_by_meter_in_2(dep):
 
 def test_esp32_estimates_from_the_signed_meter_window():
     idx = machine_index(load_site(VALID))
-    window = {"chiller_1": {"T_drive": 53.0, "P_peltier": 57.6, "duty": 0.96},
+    window = {"chiller_1": {"P_peltier": 57.6, "duty": 0.96},       # T_drive: shared meter_in_2.T_supply
               "meter_in_2": {"flow": 1.2, "T_supply": 54.2, "T_return": 44.5}}
     est = window_estimates("chiller_1", idx, window)
     q_drive = 1.2 / 60 * 1.0 * 4186 * (54.2 - 44.5)            # m_dot * c_p * dT = 812.1 W
@@ -107,7 +107,7 @@ def test_window_aggregation_is_decided_per_variable(dep):
         elif unit == "bool":
             assert a == "any", (m, v)                      # cutoff_tripped: true if true at any sample
         elif a != "formula":
-            assert unit in ("degC", "W", "L/min") and a == "mean", (m, v)
+            assert unit in ("degC", "W", "L/min", "m/s2", "V") and a == "mean", (m, v)
         else:
             assert kind == "estimated" and m.endswith("chiller_1"), (m, v)
 
@@ -136,7 +136,8 @@ def test_agg_rules(dep):
 # ----------------------------------------------------------------------------- setpoints / mode
 def test_control_timings_and_boot_safe_duties(dep):
     assert {k: v for k, v in dep["control"].items() if k != "description"} == \
-        {"decision_period_s": 300, "setpoint_keepalive_s": 10, "setpoint_timeout_s": 60, "setpoint_request_stale_s": 900}
+        {"decision_period_s": 300, "setpoint_keepalive_s": 10, "setpoint_timeout_s": 60, "setpoint_request_stale_s": 900,
+         "T_max_mpc": 55}
     idx = machine_index(dep)
     boot = {m: i["params"]["duty_boot_safe"] for m, i in idx.items() if "duty_boot_safe" in i["params"]}
     assert {m: d for m, d in boot.items() if not m.startswith("twin_")} == \

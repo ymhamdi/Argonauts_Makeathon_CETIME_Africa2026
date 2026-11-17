@@ -7,11 +7,12 @@ handover ("Final decisions") wins over anything older.
 
 | File | What |
 |---|---|
-| `site.example.json` | The 3-node Makeathon deployment (**v3**): machine types (variables + parameters, with units), sites, machines, the ESP32 that signs each machine, pipes. **Passes** the config check. The single canonical format. |
+| `site.example.json` | The 3-node Makeathon deployment (**v4**, 16 Nov: Haffouz's hardware review): machine types (variables + parameters, with units), sites, machines, the ESP32 that signs each machine, pipes. **Passes** the config check. The single canonical format. |
 | `site.invalid.example.json` | Demo 5: `chiller_1` needs a 75 °C drive (`T_drive_min`) but `pipe_12` delivers 55 °C from `tank_hot_1`. **Fails**. |
 | `site.invalid-pipe.example.json` | Virtual `pipe_13` carries heat into a *cold* port of site3 (`site3.in_cold`). **Fails** (carrier mismatch). |
 | `site.invalid-units.example.json` | `tank_hot_1.volume_m3` given in `L/min`. **Fails** (units are part of the contract). |
 | `site.schema.json` | JSON Schema (structure). Semantic rules: `security/argosec/siteconfig.py`. |
+| `legacy/site.v3.json` | The v3 contract as anchored until 16 Nov (hash `cc233aa5…`), kept only to audit older periods: `python security/verify.py --site contract/legacy/site.v3.json --to <v4 start>`. Never run a gateway on it. |
 | `envelope.schema.json` | Signed message envelope + body. |
 
 The exact JSON the dashboard receives, with examples: [`docs/dashboard-api.md`](../docs/dashboard-api.md).
@@ -22,7 +23,7 @@ Every variable per machine, with unit, measured/estimated, producer and users:
 
 | Site | Source | Hardware | Device (kid) | Machines |
 |---|---|---|---|---|
-| `site1` | `measured` | STM32 + ESP32 | `esp32-01` | `heater_1`, `tank_hot_1`, `pump_1`, `meter_out_1` (pipe outlet meter), `ambient_1` |
+| `site1` | `measured` | STM32 + ESP32 | `esp32-01` | `heater_1`, `tank_hot_1`, `pump_1`, `meter_out_1` (pipe outlet meter), `ambient_1`, `teg_1` (logged only) |
 | `site2` | `measured` | STM32 + ESP32 | `esp32-02` | `chiller_1` (Peltier emulating an absorption chiller), `tank_cold_1`, `pump_2`, `meter_in_2` (pipe inlet meter), `ambient_2` |
 | `site3` | `simulated` | ESP32-S3, wireless only, no pipe | `esp32-03` | `twin_heater_1`, `twin_tank_hot_1`, `twin_chiller_1`, `twin_tank_cold_1`, `meter_in_3` (each `twin_of` a real machine), `ambient_3` |
 
@@ -43,7 +44,7 @@ sites, anything touching a simulated site is `virtual`; `twin_of` only inside si
 sites, pointing at a measured machine of the **same type and variant**; plus the machine
 type rules of §1b.
 
-## 1b. Machine types, variables, units (v3)
+## 1b. Machine types, variables, units (v4)
 
 `machine_types` holds one **template** per kind of machine; a machine instance only says
 which type (and variant) it is, which board signs it, and its parameter values:
@@ -55,24 +56,27 @@ which type (and variant) it is, which board signs it, and its parameter values:
        "inputs": [{"carrier": "heat", "T_in_min": "T_in_min"}], "outputs": [{"carrier": "heat", "T_out": "T_out_nominal"}],
        "params": {"T_in_min": {"unit": "degC"}, "T_out_nominal": {"unit": "degC"}, "T_max": {"unit": "degC"}},
        "rules": [["T_in_min", "<", "T_max"], ["T_out_nominal", "<=", "T_max"]],
-       "variables": [{"name": "T_top", "unit": "degC", "kind": "measured"}, {"name": "T_mid", ...}, {"name": "T_bot", ...}]}}}},
+       "variables": [{"name": "T_top", "unit": "degC", "kind": "measured"}, {"name": "T_upper", ...},
+                     {"name": "T_lower", ...}, {"name": "T_bot", ...}]}}}},
 "sites": [{"machines": [{"id": "tank_hot_1", "type": "tank", "variant": "hot_stratified", "device": "esp32-01",
-   "params": {"volume_m3": {"value": 0.002, "unit": "m3", "source": "datasheet"},
+   "params": {"volume_m3": {"value": 0.002, "unit": "m3", "source": "datasheet", "to_measure": true},
               "UA_loss": {"value": 0.5, "unit": "W/K", "estimated_by": "rls"}, ...}}]}]
 ```
 
 | Type | Variables (live, signed) | Parameters (not live) |
 |---|---|---|
-| `heater` | `P_heater` W, `duty` 0..1, `cutoff_tripped` bool (**status**: GPIO after the KSD301; the thermostat itself is the interlock) | `P_nominal` W, `T_out_nominal` °C, `T_max` °C, `duty_boot_safe` 0 |
-| `tank` / `hot_stratified` | `T_top`, `T_mid`, `T_bot` °C | `volume_m3` m³, `UA_loss` W/K, `T_in_min`, `T_out_nominal`, `T_max` °C |
+| `heater` | `P_heater` W (INA226), `duty` 0..1, `cutoff_tripped` bool (**status**: GPIO after the KSD301; the thermostat itself is the interlock) | `P_nominal` W, `T_out_nominal` °C, `T_max` °C (KSD301 cutoff, 60), `T_clamp` °C (STM32 clamp, 59), `duty_boot_safe` 0 |
+| `tank` / `hot_stratified` | `T_top`, `T_upper`, `T_lower`, `T_bot` °C | `volume_m3` m³, `UA_loss` W/K, `T_in_min`, `T_out_nominal`, `T_max` °C |
 | `tank` / `cold_mixed` | `T_cold` °C | `volume_m3` m³, `UA_loss` W/K, `T_in_max`, `T_min` °C |
-| `pump` | `flow_rate` L/min, `P_pump` W (**estimated, optional**: `P_nominal * duty`, no power sensor yet), `duty` 0..1 | `flow_max` L/min, `P_nominal` W, `duty_boot_safe` 0.3 |
-| `chiller` (Peltier) | `T_drive` °C, `P_peltier` W, `duty` 0..1, and computed by node 2's ESP32 (**estimated**): `Q_drive` W = ṁ·c_p·ΔT of the pipe meter on its port (`meter_in_2`), `COP_used` = `COP_nominal`, `Q_cold` W = `COP_used * Q_drive` | `COP_nominal` ratio, `T_drive_min` °C, `T_cold_nominal` °C, `P_nominal` W, `T_max` °C, `duty_boot_safe` 0 |
-| `pipe_meter` | `flow` L/min, `T_supply`, `T_return` °C | `c_p` J/(kg*K), `rho` kg/L |
+| `pump` | `flow_rate` L/min, `P_pump` W (**estimated, optional**: `P_nominal * duty`, no power sensor yet), `duty` 0..1, `vib_rms` m/s² (**optional**, ADXL345 on pump_1, logged only) | `flow_max` L/min, `P_nominal` W, `duty_boot_safe` 0.3 |
+| `chiller` (Peltier) | `T_drive` °C (on the rig: shared `meter_in_2.T_supply`), `P_peltier` W (**estimated** `P_nominal * duty` by default), `duty` 0..1, and computed by node 2's ESP32 (**estimated**): `Q_drive` W = ṁ·c_p·ΔT of the pipe meter on its port (`meter_in_2`), `COP_used` = `COP_nominal`, `Q_cold` W = `COP_used * Q_drive` | `COP_nominal` ratio, `T_drive_min` °C, `T_cold_nominal` °C, `P_nominal` W, `T_max` °C, `duty_boot_safe` 0 |
+| `pipe_meter` | `flow` L/min, `T_supply`, `T_return` °C | `c_p` J/(kg*K), `rho` kg/L, `flow_range_min` L/min (optional; YF-S201 1.0: below it a reading is `below_range` and its settlement period `unmetered`) |
 | `ambient` (one per site) | `T_amb` °C | – |
+| `teg` | `V_teg` V (**optional**, logged only) | – |
 
 * **Units** are a closed list (schema `$defs/unit`): `degC` (shown °C), `W`, `L/min`,
-  `ratio` (duty 0..1, COP), `bool` (JSON `true`/`false`), `m3`, `W/K`, `J/(kg*K)`, `kg/L`.
+  `ratio` (duty 0..1, COP), `bool` (JSON `true`/`false`), `m3`, `W/K`, `J/(kg*K)`, `kg/L`,
+  `m/s2` (vibration), `V`.
   Every variable and parameter declares one; an instance parameter must repeat its
   type's unit (`site.invalid-units.example.json` fails on that).
 * **Variable `kind`**: `measured` (a sensor), `estimated` (computed; needs a `formula`)
@@ -91,8 +95,10 @@ which type (and variant) it is, which board signs it, and its parameter values:
   setpoint keeper republishes every actuator's current setpoint), `setpoint_timeout_s` 60
   (the STM32 then runs its local schedule), `setpoint_request_stale_s` 900 (the keeper
   stops republishing a machine 15 min after its last `setpoint_request`, so a dead planner
-  leads to `local_fallback` on purpose). With `duty_boot_safe` per actuator, this is the
-  setpoint contract of `docs/uart.md` §5 and `docs/dashboard-api.md` §10.
+  leads to `local_fallback` on purpose), `T_max_mpc` 55 °C (the MPC's hard bound on the
+  hot tank top; checked `T_max_mpc < T_clamp < T_max` of every heater: 55 < 59 < 60).
+  With `duty_boot_safe` per actuator, this is the setpoint contract of `docs/uart.md` §5
+  and `docs/dashboard-api.md` §10.
 * **Per-instance sensors** (only `site.json` changes when the rig changes, no code):
   * `"variable_overrides": {"flow_rate": {"kind": "estimated", "optional": true, "formula": "flow_max * duty"}}`
     on `pump_2` (no flowmeter). Name and unit stay the type's.
@@ -104,8 +110,14 @@ which type (and variant) it is, which board signs it, and its parameter values:
     non-optional, non-shared variable of another machine, and **a pipe meter never shares**
     (its `flow`/`T_supply`/`T_return` stay measured and required: settlement compares the
     two ends, each needs its own sensor).
+  * `"shared_sensor": {"T_drive": "meter_in_2.T_supply"}` on `chiller_1` (v4): the drive
+    temperature is the pipe inlet probe on the same board (twin: `meter_in_3.T_supply`).
+  * `"variable_overrides": {"P_peltier": {"kind": "measured"}}` switches the Peltier
+    power from its default estimate to a sensor (INA226), per instance.
 * **Parameter provenance**: exactly one of `source` (`datasheet` | `design` | `constant`)
-  or `estimated_by` (`rls`: the value is the prior, refined online by edge-ai).
+  or `estimated_by` (`rls`: the value is the prior, refined online by edge-ai). Optional
+  `"to_measure": true` = a placeholder still to be measured on the rig (both tanks'
+  `volume_m3` in v4).
 * **Plausibility** (Ons's step-5 compatibility rules, now part of this one type-check):
   required parameters present, no unknown parameter, `exclusive_min`/`min`/`max`, and
   order `rules` between parameters of the same unit (`T_out_nominal <= T_max`, ...).

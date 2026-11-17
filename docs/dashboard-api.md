@@ -71,9 +71,10 @@ Raw `argonauts.<site>.<machine>.telemetry` (what the boards send, before any che
 
 ## 3. Verified telemetry and heartbeat
 
-`argonauts.site1.heater_1.verified` (captured on 16 Nov from the running stack)
+`argonauts.site1.heater_1.verified` (captured on 16 Nov from the running stack; `verified` block as
+published by gateway 0.3.0 with contract v4)
 ```json
-{"v": 1, "kid": "esp32-01", "site": "site1", "machine": "heater_1", "source": "measured", "seq": 21087, "ts": 1794824909346, "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==", "verified": {"at": 1794824909400, "gateway_version": "0.2.0", "contract_hash": "cc233aa55be54595610297e09202b13962883cf0bfb82e8949cd0be3004dc789"}}
+{"v": 1, "kid": "esp32-01", "site": "site1", "machine": "heater_1", "source": "measured", "seq": 21087, "ts": 1794824909346, "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==", "verified": {"at": 1794824909400, "gateway_version": "0.3.0", "contract_hash": "74f93bfbd93717170503b53a70059f556de1789842b30376ca91b82a11210c5e", "below_range": []}}
 ```
 
 `argonauts.site1.heater_1.heartbeat`
@@ -87,7 +88,11 @@ Raw `argonauts.<site>.<machine>.telemetry` (what the boards send, before any che
   replayed, period still open. Forged, altered, replayed or wrong-machine packets never
   appear here; they go to `security.reject` (§9). `body` and `sig` are exactly what the
   board signed (re-check them for audit: `docs/aas-feed.md`); `verified.at` = when the
-  gateway accepted it (ms), `contract_hash` = the `site.json` it was checked against.
+  gateway accepted it (ms), `contract_hash` = the `site.json` it was checked against,
+  `below_range` = the variables read under their sensor's range: `["flow"]` when a pipe
+  meter's flow is below its YF-S201 minimum (`flow_range_min` 1.0 L/min, 0 included),
+  else `[]`. Such a reading is valid; show it as "below meter range", and its settlement
+  period will be `unmetered` (§7).
 * `body` is a **string**: `JSON.parse(msg.body)` to get `{device, machine, seq, ts, source, values}`.
 * `ts` = Unix **milliseconds**. `values` = variable → number, `true`/`false` (unit `bool`,
   e.g. `cutoff_tripped`) or `null` (sensor missing). A machine may send a subset of its
@@ -101,15 +106,20 @@ Raw `argonauts.<site>.<machine>.telemetry` (what the boards send, before any che
   never as sensors.
 * **`Q_cold` = emulated absorption chiller (software COP law), not the Peltier's real
   cooling.** Show it next to the Peltier's own electrical power `chiller_1.P_peltier`
-  (measured), both labelled, e.g. "emulated chiller: Q_cold 132 W (from Q_drive 189 W,
-  COP 0.7)" and "Peltier module: 12 W electric". The Peltier really removes only a few
+  (**estimated** `P_nominal × duty` by default, measured once a sensor is fitted: check
+  its kind in `site.json`), both labelled, e.g. "emulated chiller: Q_cold 132 W (from
+  Q_drive 189 W, COP 0.7)" and "Peltier module: 12 W electric (est.)". The Peltier really removes only a few
   watts from the cold tank: never plot one as produced by the other, never divide them.
-* `P_pump` is **estimated and optional** (no power sensor on the pumps: `P_nominal × duty` or `null`).
+* `P_pump` is **estimated**: the v4 boards do not send it (no power sensor on the pumps); live it is
+  absent, and the gateway fills it in records as `P_nominal × duty`, listed under `estimated` (§5).
   `heater_1.cutoff_tripped` is a **status** bit (thermostat open), not a measurement.
-* **Shared flowmeter:** `pump_1` never sends `flow_rate`: its flowmeter *is*
-  `meter_out_1.flow` (`shared_sensor` in `site.json`). Live, show `meter_out_1.flow` as
-  pump_1's flow; in records it is filled for you and marked `"shared"`. `pump_2` has no
+* **Shared sensors:** `pump_1` never sends `flow_rate`: its flowmeter *is*
+  `meter_out_1.flow`; `chiller_1` never sends `T_drive`: it *is* the pipe inlet probe
+  `meter_in_2.T_supply` (`shared_sensor` in `site.json`). Live, show the source value
+  for both; in records they are filled for you and marked `"shared"`. `pump_2` has no
   flowmeter: `flow_rate` is absent or `null` (optional).
+* **Contract v4:** the hot tank has 4 layers (`T_top`, `T_upper`, `T_lower`, `T_bot`);
+  optional, logged-only `pump_1.vib_rms` (m/s²) and `teg_1.V_teg` (V) may be absent.
 * **Heartbeat** (the raw signed packet, shown above) `values`: `{"mode": "remote"}` on the
   real nodes: the STM32's control mode (§4); `{}` on the twin. Use it for the mode
   badge; the gateway's verdict on liveness and mode is `.status` (§4).
@@ -159,12 +169,14 @@ Published when a period closes (15 min; 1 min in dev mode), one per machine.
     "seq_first": 17371,
     "seq_last": 17481,
     "shared": {"flow_rate": "meter_out_1.flow"},
+    "estimated": {"P_pump": "P_nominal * duty"},
     "site": "site1",
-    "v": 2
+    "v": 3
   },
   "leaf": "e37a4bb95e0109b61916165a757542f8504b11b7f63020a7e66ac4c96b641d3c",
   "batch": "site1:1794821880",
-  "index": 3
+  "index": 3,
+  "warming_up": false
 }
 ```
 * `period_start` / `period_end` in **seconds**. `kwh` has one entry per `W` variable:
@@ -173,6 +185,13 @@ Published when a period closes (15 min; 1 min in dev mode), one per machine.
   ambient sensors have none.
 * A `bool` variable is averaged as 0/1: `avg.cutoff_tripped = 0.25` means the cutoff was
   open for a quarter of the samples.
+* `estimated` (record v3): power variables the board does not send (the v4 UART frames
+  carry no `P_pump`), computed by the gateway per reading from the signed values and the
+  contract formula, e.g. `"P_pump": "P_nominal * duty"` (6 W × 0.6 = 3.6 W). Label them
+  "estimated", never "measured"; `{}` when the board sent the value itself.
+* `warming_up` (next to `record`, not inside it): a board of that site was in `boot_safe`
+  in this period (no setpoint yet, e.g. right after start). Show the period as
+  "warming up", not as a metering problem.
 * `shared` (record v2): variables copied from another machine's physical sensor. Here
   `pump_1.flow_rate` = the signed readings of `meter_out_1.flow` (one flowmeter). Show it
   as "from meter_out_1", never as a second, independent measurement; `{}` otherwise.
@@ -193,6 +212,7 @@ Published when a period closes (15 min; 1 min in dev mode), one per machine.
   "root": "de2cf5cf98ee84ac7ffed5fdc70c54c6572c0552ed8bb195876c0bf9c9578f40",
   "n": 5,
   "state": "anchored",
+  "warming_up": false,
   "hedera": {"topic": "0.0.11444106", "seq": 175, "tx": "0.0.9397741@1794821944.278270959"},
   "neo4j": "written",
   "attempts": 1,
@@ -212,6 +232,8 @@ Just after closing, the same batch arrives with `"state": "pending"`, `"hedera":
   "to": "site2",
   "status": "ok",
   "mismatch": false,
+  "unmetered": false,
+  "warming_up": false,
   "state": "anchored",
   "sha256": "b2e8633cad362dea5967148b1bf37c6019cd8672d7a8b2a8d4222b71e6d4fdb0",
   "hedera": {"topic": "0.0.11444106", "seq": 177, "tx": "0.0.9397741@1794821948.740539789"},
@@ -221,6 +243,11 @@ Just after closing, the same batch arrives with `"state": "pending"`, `"hedera":
 }
 ```
 A mismatch: `"status": "mismatch", "mismatch": true, "state": "flagged", "hedera": null`.
+Unmetered (a pipe meter read below its flowmeter range in the period): `"status":
+"unmetered", "unmetered": true, "state": "unmetered", "hedera": null`. Warming up (a board
+of either end in `boot_safe` in the period, before the first setpoint): `"status":
+"warming_up", "warming_up": true, "state": "warming_up", "hedera": null`. A batch
+proof carries `"warming_up"` too (its records are anchored as usual).
 
 | `state` | Meaning | Suggested UI |
 |---|---|---|
@@ -228,6 +255,8 @@ A mismatch: `"status": "mismatch", "mismatch": true, "state": "flagged", "hedera
 | `retrying` | Hedera unreachable, queued in the outbox (nothing is lost) | amber |
 | `anchored` | fingerprint on Hedera | green + link |
 | `flagged` | settlement mismatch: **never anchored** as a settlement | red |
+| `unmetered` | flow below the YF-S201 range in the period: energy not trusted, **never anchored**, not a mismatch (no alert) | grey, "unmetered" |
+| `warming_up` | a board was in `boot_safe` (just started, no setpoint yet): not a metering result, **never anchored**, no alert | grey, "warming up" |
 
 `neo4j`: `pending` | `written` (cloud logbook). Same message key (`batch` or `id`) → update in place.
 
@@ -254,12 +283,12 @@ returns its `consensus_timestamp`; then `https://hashscan.io/testnet/transaction
     "period_start": 1794821880,
     "pipe": "pipe_12",
     "reason": null,
-    "received": {"kwh": 0.002875, "meter": "meter_in_2", "n": 12, "raw_digest": "fbae6c86ef5e6d67c84fc773c1274b4578bfb0ca8845277818d1b0894782d794", "seq_first": 14999, "seq_last": 15109, "site": "site2", "source": "measured"},
-    "sent": {"kwh": 0.003043, "meter": "meter_out_1", "n": 12, "raw_digest": "4f8da1f07d82cf380ffdb2de6c301cd125568a048471cc46eaf20aacd7f7fbc3", "seq_first": 17369, "seq_last": 17479, "site": "site1", "source": "measured"},
+    "received": {"below_range": 0, "kwh": 0.002875, "meter": "meter_in_2", "n": 12, "raw_digest": "fbae6c86ef5e6d67c84fc773c1274b4578bfb0ca8845277818d1b0894782d794", "seq_first": 14999, "seq_last": 15109, "site": "site2", "source": "measured"},
+    "sent": {"below_range": 0, "kwh": 0.003043, "meter": "meter_out_1", "n": 12, "raw_digest": "4f8da1f07d82cf380ffdb2de6c301cd125568a048471cc46eaf20aacd7f7fbc3", "seq_first": 17369, "seq_last": 17479, "site": "site1", "source": "measured"},
     "status": "ok",
     "tolerance_pct": 10.0,
     "type": "settlement",
-    "v": 1
+    "v": 2
   },
   "sha256": "b2e8633cad362dea5967148b1bf37c6019cd8672d7a8b2a8d4222b71e6d4fdb0",
   "state": "pending"
@@ -270,6 +299,14 @@ returns its `consensus_timestamp`; then `https://hashscan.io/testnet/transaction
 * `status: "ok"` if `−margin_pct ≤ loss_pct ≤ tolerance_pct`, else `"mismatch"` with a
   `reason`, e.g. site1 over-claiming:
   `"e_sent_kwh": 0.003752, "e_received_kwh": 0.002865, "loss_pct": 23.655268, "status": "mismatch", "reason": "loss 23.7 % outside [-5.0, 10.0] %"` and `"state": "flagged"`.
+* `status: "unmetered"` (settlement v2, contract v4) if either meter signed a reading
+  below its flowmeter's range (`flow_range_min`, YF-S201 1.0 L/min: pump off or duty
+  below 0.5): `sent.below_range` / `received.below_range` count them, `reason` says
+  which, `loss_pct` is informative only, `"state": "unmetered"`. Not compared, not
+  anchored, no alert: show the period as "unmetered", never as ok or mismatch.
+* `status: "warming_up"`: a board of either end was in `boot_safe` in the period (start-up,
+  before the first setpoint). Takes precedence over `unmetered`/`mismatch`: boot-safe
+  pumps (0.3 = 0.6 L/min) are below the flowmeter range by design. Never anchored.
 * `lambda`: ADMM price, `null` until ADMM runs.
 * **Twin**: `argonauts.site3.settlement_sim` carries the same JSON with
   `"type": "settlement_sim"`, `"kind": "virtual"`, `"pipe": "pipe_13"`,

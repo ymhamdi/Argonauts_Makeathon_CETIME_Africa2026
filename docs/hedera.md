@@ -60,5 +60,17 @@ without `ambient_N`) stay on the topic as history and are superseded by #13–#1
 Message #12 (consensus `1794760976.628624146`) anchors the hash of the v3 `site.json`:
 `{"type":"config","kind":"site","sha256":"26be0fa3e50818a9a9459f32f62c7d09ddf8803c0c478cbfa76b1da78ea7ea80"}`.
 
+## Contract v4 (2026-11-16)
+
+`site.json` v4 (Haffouz's hardware review: 4 hot-tank layers, `teg_1`, YF-S201 range,
+55/59/60 °C limits) anchored once, by the gateway at start-up:
+message **#282** (consensus `1794851148.741098461`,
+[HashScan](https://hashscan.io/testnet/transaction/1794851148.741098461))
+`{"type":"config","kind":"site","sha256":"74f93bfbd93717170503b53a70059f556de1789842b30376ca91b82a11210c5e"}`.
+`esp32-01`'s key entry was re-published as **#283** because its machine list gained
+`teg_1` (key unchanged; supersedes #13): `verify.py --keys` → `ALL KEYS REGISTERED`.
+Periods before it were checked against v3 (`cc233aa5…`, kept as
+`contract/legacy/site.v3.json` for audits).
+
 These are **dev keys** (Makeathon testnet). Real boards get new keys at commissioning
 (`keytool.py gen --rotate`), which the gateway registers again.

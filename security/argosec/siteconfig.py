@@ -1,4 +1,4 @@
-"""Deployment config (site.json v3) validation, indexes and fingerprint.
+"""Deployment config (site.json v4) validation, indexes and fingerprint.
 
 One file describes the whole deployment: the machine TYPES (templates: variables and
 parameters, each with its unit), several sites (measured nodes and digital twins) whose
@@ -19,7 +19,8 @@ contract/site.schema.json. Semantic rules ("type check", P = (A, L, tau)):
   * 5 s window `agg`: `mean` (numbers), `last`, `any` (bool: true if true at any
     sample), `formula` (estimated, computed by the ESP32 from the window values)
   * `control`: setpoint keep-alive < STM32 timeout, decisions not faster than keep-alive,
-    keeper stale limit >= decision period and > STM32 timeout
+    keeper stale limit >= decision period and > STM32 timeout; the MPC bound
+    T_max_mpc < every heater's STM32 clamp T_clamp (< its KSD301 cutoff T_max: type rule)
   * shared sensors: `shared_sensor` points at a measured, non-shared variable of the
     same unit on ANOTHER machine of the same site and board; pipe meters never share
     and their flow/T_supply/T_return stay measured and required (settlement compares
@@ -60,6 +61,8 @@ RESERVED_IDS = {"proof", "security", "gateway", "settlement", "settlement_sim", 
 SOURCES = ("measured", "simulated")
 METER_TYPE = "pipe_meter"
 METER_VARS = {"flow": "L/min", "T_supply": "degC", "T_return": "degC"}
+FLOW_RANGE_PARAM = "flow_range_min"   # pipe_meter: lowest flow the flowmeter measures (YF-S201: 1.0 L/min)
+CLAMP_PARAM = "T_clamp"               # heater: STM32 software clamp, between control.T_max_mpc and T_max (KSD301)
 AMBIENT_TYPE = "ambient"
 AMBIENT_VARS = {"T_amb": "degC"}
 BOOL_UNIT = "bool"
@@ -203,6 +206,18 @@ def check_values(var_specs: dict[str, dict[str, Any]], values: dict[str, Any]) -
         if lo_hi and not lo_hi[0] <= v <= lo_hi[1]:
             return f"{k}={v} outside [{lo_hi[0]}, {lo_hi[1]}] {spec['unit']}"
     return None
+
+
+def below_range(info: Mapping[str, Any], values: Mapping[str, Any]) -> list[str]:
+    """Variables of one reading below the range of their sensor: a pipe meter's `flow`
+    under its `flow_range_min` (0 included: a YF-S201 cannot tell 0 from 0.9 L/min).
+    Such a reading is valid and signed, but a settlement period containing one is
+    unmetered (docs/dashboard-api.md section 7). `info` = machine_index(dep)[machine]."""
+    lo = info["params"].get(FLOW_RANGE_PARAM)
+    v = values.get("flow")
+    if lo is None or v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
+        return []
+    return ["flow"] if v < lo else []
 
 
 def check_heartbeat_values(values: dict[str, Any]) -> str | None:
@@ -746,6 +761,11 @@ def _check_control(dep) -> list[str]:
                       f"decision_period_s ({c['decision_period_s']}), or the plan goes stale between two decisions")
     if c["setpoint_request_stale_s"] <= c["setpoint_timeout_s"]:
         errors.append("control: setpoint_request_stale_s must be longer than setpoint_timeout_s")
+    for _, m in iter_machines(dep):
+        clamp = m.get("params", {}).get(CLAMP_PARAM, {}).get("value")
+        if isinstance(clamp, (int, float)) and not c["T_max_mpc"] < clamp:
+            errors.append(f"control: T_max_mpc ({c['T_max_mpc']} degC) must be below {m['id']}.{CLAMP_PARAM} "
+                          f"({clamp} degC): the MPC bound sits under the STM32 clamp, itself under the KSD301 cutoff")
     return errors
 
 
