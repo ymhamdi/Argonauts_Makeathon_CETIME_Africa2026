@@ -18,7 +18,7 @@ static const uart_vector *vec(const char *name)
 
 static sp_result parse(const node_info *n, const char *topic_machine, const char *json, up_setpoint *sp)
 {
-    return setpoint_from_json(n, topic_machine, json, strlen(json), sp);
+    return setpoint_from_json(n, topic_machine, json, strlen(json), 0, sp);
 }
 
 static void test_node_map(void)
@@ -92,6 +92,11 @@ static void test_setpoints(void)
         {n1, "heater_1", "not json", SP_BAD_JSON},
         {n1, "heater_1", "{\"v\":1,\"machine\":\"heater_1\",\"var\":\"duty\",\"value\":0.5,\"setpoint_id\":1} trailing", SP_BAD_JSON},
     };
+    /* valid_until already passed on the SNTP clock: refused (clock unknown: not checked) */
+    CHECK_EQ_INT(setpoint_from_json(n1, "heater_1", heater, strlen(heater), 1794822800891LL, &sp), SP_OK);
+    CHECK_EQ_INT(setpoint_from_json(n1, "heater_1", heater, strlen(heater), 1794822800892LL, &sp), SP_EXPIRED);
+    CHECK_EQ_INT(setpoint_from_json(n1, "heater_1", heater, strlen(heater), 0, &sp), SP_OK);
+
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         sp_result r = parse(bad[i].n, bad[i].topic, bad[i].json, &sp);
         if (r != bad[i].want)

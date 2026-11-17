@@ -216,9 +216,9 @@ uint16_t up_crc16(const uint8_t *p, size_t n)
 {
     uint16_t crc = 0xFFFF;
     while (n--) {
-        crc ^= (uint16_t)(*p++) << 8;
+        crc = (uint16_t)(crc ^ (uint16_t)((uint16_t)*p++ << 8));
         for (int i = 0; i < 8; i++)
-            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+            crc = (crc & 0x8000u) ? (uint16_t)((uint16_t)(crc << 1) ^ 0x1021u) : (uint16_t)(crc << 1);
     }
     return crc;
 }

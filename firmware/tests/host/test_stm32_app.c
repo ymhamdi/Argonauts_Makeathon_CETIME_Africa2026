@@ -97,6 +97,11 @@ static void test_doc_frames(void)
     n = node_app_rx(&a, 5000, sp->frame, sp->len, out, sizeof out);
     check_frame("ack", out, n);
     CHECK_EQ_INT(a.tx_seq, 0x2D); /* acks and telemetry share the STM32 -> ESP32 counter */
+    CHECK_EQ_INT(a.acks_dropped, 0);
+    uint8_t tiny[8];
+    CHECK_EQ_INT(node_app_rx(&a, 6000, sp->frame, sp->len, tiny, sizeof tiny), 0); /* 13-byte ack, 8-byte buffer */
+    CHECK_EQ_INT(a.acks_dropped, 1);
+    CHECK_EQ_INT(a.ctl.mode, UP_MODE_REMOTE); /* the setpoint itself was applied */
 
     /* a sensor not answering: the missing marker, never 0 */
     up_tlm_node1 t;

@@ -138,10 +138,11 @@ static jw jw_begin(win_machine *m, const char *machine)
     return j;
 }
 
-/* close the object; keep the machine only if it has at least one variable */
-static size_t jw_end(jw *j)
+/* close the object; keep the machine only if it has at least one variable and fits */
+static size_t jw_end(jw *j, size_t *dropped)
 {
     jw_raw(j, "}");
+    if (j->overflow && dropped) (*dropped)++;
     return (j->vars > 0 && !j->overflow) ? 1 : 0;
 }
 
@@ -154,8 +155,9 @@ static double signed_value(const win_mean *m, const char *fmt)
     return strtod(s, NULL);
 }
 
-size_t win_node1_render(const win_node1 *w, win_machine out[WIN_MAX_MACHINES])
+size_t win_node1_render(const win_node1 *w, win_machine out[WIN_MAX_MACHINES], size_t *dropped)
 {
+    if (dropped) *dropped = 0;
     if (!w->frames) return 0;
     size_t k = 0;
     jw j;
@@ -165,38 +167,40 @@ size_t win_node1_render(const win_node1 *w, win_machine out[WIN_MAX_MACHINES])
     put_last(&j, "duty", &w->heater_duty);
     jw_key(&j, "cutoff_tripped");
     jw_raw(&j, w->cutoff_any ? "true" : "false");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "tank_hot_1");
     put_mean(&j, "T_top", &w->t_top, "%.2f");
     put_mean(&j, "T_upper", &w->t_upper, "%.2f");
     put_mean(&j, "T_lower", &w->t_lower, "%.2f");
     put_mean(&j, "T_bot", &w->t_bot, "%.2f");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "pump_1"); /* flow_rate: shared (meter_out_1.flow); P_pump: no field in v4 */
     put_last(&j, "duty", &w->pump_duty);
     put_mean(&j, "vib_rms", &w->vib_rms, "%.3f");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "meter_out_1");
     put_mean(&j, "flow", &w->flow, "%.3f");
     put_mean(&j, "T_supply", &w->t_supply, "%.2f");
     put_mean(&j, "T_return", &w->t_return, "%.2f");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "ambient_1");
     put_mean(&j, "T_amb", &w->t_amb, "%.2f");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "teg_1"); /* optional: only when the TEG is fitted */
     put_mean(&j, "V_teg", &w->v_teg, "%.3f");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
     return k;
 }
 
-size_t win_node2_render(const win_node2 *w, const win_chiller_params *p, win_machine out[WIN_MAX_MACHINES])
+size_t win_node2_render(const win_node2 *w, const win_chiller_params *p, win_machine out[WIN_MAX_MACHINES],
+                        size_t *dropped)
 {
+    if (dropped) *dropped = 0;
     if (!w->frames) return 0;
     size_t k = 0;
     jw j;
@@ -222,25 +226,25 @@ size_t win_node2_render(const win_node2 *w, const win_chiller_params *p, win_mac
     jw_num(&j, "COP_used", "%.3f", p->cop_nominal);
     if (isfinite(q_cold)) jw_num(&j, "Q_cold", "%.1f", q_cold);
     else jw_null(&j, "Q_cold");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "tank_cold_1");
     put_mean(&j, "T_cold", &w->t_cold, "%.2f");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "pump_2"); /* no flowmeter, no ADXL345, no power sensor: duty only */
     put_last(&j, "duty", &w->pump_duty);
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "meter_in_2");
     put_mean(&j, "flow", &w->flow, "%.3f");
     put_mean(&j, "T_supply", &w->t_supply, "%.2f");
     put_mean(&j, "T_return", &w->t_return, "%.2f");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "ambient_2");
     put_mean(&j, "T_amb", &w->t_amb, "%.2f");
-    k += jw_end(&j);
+    k += jw_end(&j, dropped);
     return k;
 }
 

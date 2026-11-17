@@ -91,6 +91,8 @@ size_t node_app_rx(node_app *a, uint32_t now_ms, const uint8_t *bytes, size_t n,
             if (k) {
                 written += k;
                 a->tx_seq++;
+            } else {
+                a->acks_dropped++;
             }
         }
     }

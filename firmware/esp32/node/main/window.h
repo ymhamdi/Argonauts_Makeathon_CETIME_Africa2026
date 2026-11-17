@@ -28,7 +28,10 @@
 extern "C" {
 #endif
 
-#define WIN_JSON_MAX 192 /* one machine's values object */
+#ifndef WIN_JSON_MAX
+#define WIN_JSON_MAX 192 /* one machine's values object; the worst case (every field at its widest)
+                          * is tested to fit (test_window.c) */
+#endif
 #define WIN_MAX_MACHINES 6
 
 typedef struct {
@@ -76,9 +79,12 @@ void win_node2_add(win_node2 *w, const up_tlm_node2 *t);
 
 /* Values per machine for the window (machines in site.json order, only those with at least
  * one variable). Returns the number of machines written to out, 0 if the window has no frame
- * (then nothing is published: the gateway shows the node offline). */
-size_t win_node1_render(const win_node1 *w, win_machine out[WIN_MAX_MACHINES]);
-size_t win_node2_render(const win_node2 *w, const win_chiller_params *p, win_machine out[WIN_MAX_MACHINES]);
+ * (then nothing is published: the gateway shows the node offline). A machine whose JSON does
+ * not fit WIN_JSON_MAX is left out and counted in *dropped (may be NULL): log it; a truncated
+ * object is never published. */
+size_t win_node1_render(const win_node1 *w, win_machine out[WIN_MAX_MACHINES], size_t *dropped);
+size_t win_node2_render(const win_node2 *w, const win_chiller_params *p, win_machine out[WIN_MAX_MACHINES],
+                        size_t *dropped);
 
 /* The heartbeat values of every machine of the node: {"mode":"remote"} (mode of the last
  * frame). Returns false if there was no frame in the window. */

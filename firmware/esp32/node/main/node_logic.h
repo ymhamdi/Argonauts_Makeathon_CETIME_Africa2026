@@ -49,15 +49,18 @@ typedef enum {
     SP_BAD_VALUE,     /* value missing, not a number, or outside 0..1 */
     SP_MIRROR,        /* mirror_of set: a twin setpoint, never for a real board */
     SP_BAD_ID,        /* setpoint_id missing or not a non-negative integer */
+    SP_EXPIRED,       /* valid_until (Unix ms) already passed on the SNTP clock */
 } sp_result;
 
 #define SP_FRAME_TTL_S 60 /* control.setpoint_timeout_s: the ttl_s of every setpoint frame */
 
 const char *sp_result_name(sp_result r);
 /* topic_machine = the <machine> of the topic the message came on. setpoint_id is carried
- * modulo 65536 (16-bit field of the frame; it is only echoed in the ack). */
+ * modulo 65536 (16-bit field of the frame; it is only echoed in the ack). now_unix_ms = the
+ * SNTP clock: a message whose valid_until is earlier is refused (0 = clock unknown, not
+ * checked). The keeper already stops sending at valid_until: belt and braces. */
 sp_result setpoint_from_json(const node_info *n, const char *topic_machine, const char *json, size_t len,
-                             up_setpoint *out);
+                             int64_t now_unix_ms, up_setpoint *out);
 
 /* ---------------------------------------------------------------- publish gate */
 #define LINK_TIMEOUT_MS 3000

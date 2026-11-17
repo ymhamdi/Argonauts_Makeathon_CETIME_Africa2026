@@ -30,15 +30,15 @@ static void on_frame(const up_frame *f, void *ctx)
 static void flush(void)
 {
     win_machine m[WIN_MAX_MACHINES];
-    size_t n = 0;
+    size_t n = 0, dropped = 0;
     uint16_t frames = 0;
     uint8_t mode = 0;
     if (w1.frames) {
-        n = win_node1_render(&w1, m);
+        n = win_node1_render(&w1, m, &dropped);
         frames = w1.frames;
         mode = w1.mode;
     } else if (w2.frames) {
-        n = win_node2_render(&w2, &CHILLER, m);
+        n = win_node2_render(&w2, &CHILLER, m, &dropped);
         frames = w2.frames;
         mode = w2.mode;
     }
@@ -47,6 +47,7 @@ static void flush(void)
     char hb[48];
     if (win_heartbeat_json(frames, mode, hb, sizeof hb)) printf("%s\"heartbeat\":%s", n ? "," : "", hb);
     printf("}\n");
+    if (dropped) fprintf(stderr, "window: %zu machine(s) did not fit WIN_JSON_MAX\n", dropped);
     win_node1_reset(&w1);
     win_node2_reset(&w2);
 }

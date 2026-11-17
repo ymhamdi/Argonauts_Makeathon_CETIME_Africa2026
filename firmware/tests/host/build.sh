@@ -33,6 +33,7 @@ case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe" ;; esac
 
 $CC $FLAGS "$HERE/test_uart.c" "$UP" -o "$OUT/test_uart$EXE" -lm
 $CC $FLAGS "$HERE/test_window.c" "$UP" "$WIN" -o "$OUT/test_window$EXE" -lm
+$CC $FLAGS -DWIN_JSON_MAX=40 "$HERE/test_window.c" "$UP" "$WIN" -o "$OUT/test_window_small$EXE" -lm
 $CC $FLAGS "$HERE/test_control.c" "$UP" "$CTL" -o "$OUT/test_control$EXE" -lm
 $CC $FLAGS "$HERE/test_stm32_app.c" "$UP" "$CTL" "$APP" "$SENS" -o "$OUT/test_stm32_app$EXE" -lm
 $CC $FLAGS "$HERE/test_esp32_app.c" "$UP" "$LOGIC" -o "$OUT/test_esp32_app$EXE" -lm
@@ -42,6 +43,7 @@ echo "built in $OUT"
 fail=0
 "$OUT/test_uart$EXE" || fail=1
 "$OUT/test_window$EXE" || fail=1
+"$OUT/test_window_small$EXE" || fail=1
 "$OUT/test_control$EXE" || fail=1
 "$OUT/test_stm32_app$EXE" || fail=1
 "$OUT/test_esp32_app$EXE" || fail=1

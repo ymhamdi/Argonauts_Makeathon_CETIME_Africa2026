@@ -47,6 +47,7 @@ typedef struct {
     ctl_state ctl;
     uint8_t tx_seq;  /* next STM32 -> ESP32 frame seq */
     up_decoder rx;   /* ESP32 -> STM32 */
+    uint32_t acks_dropped; /* setpoint applied but its ack did not fit in the output buffer */
 } node_app;
 
 void node_app_init(node_app *a, const ctl_config *cfg);
@@ -57,7 +58,8 @@ size_t node_app_tick_node1(node_app *a, uint32_t now_ms, const node1_meas *m, ui
 size_t node_app_tick_node2(node_app *a, uint32_t now_ms, const node2_meas *m, uint8_t *out, size_t cap);
 
 /* bytes received from the ESP32: every valid setpoint frame is applied and answered; the ack
- * frames are written to out. Other frame types are ignored. Returns the bytes written. */
+ * frames are written to out. Other frame types are ignored. Returns the bytes written. A
+ * setpoint is applied even when its ack does not fit (counted in acks_dropped). */
 size_t node_app_rx(node_app *a, uint32_t now_ms, const uint8_t *bytes, size_t n, uint8_t *out, size_t cap);
 
 /* the payload builders on their own (used by tick) */

@@ -156,19 +156,19 @@ static const jpair *get(const jpair *pairs, int n, const char *key)
 const char *sp_result_name(sp_result r)
 {
     static const char *names[] = {"ok", "bad_json", "bad_version", "wrong_machine", "not_an_actuator",
-                                  "bad_var", "bad_value", "mirror", "bad_id"};
+                                  "bad_var", "bad_value", "mirror", "bad_id", "expired"};
     return (unsigned)r < sizeof names / sizeof names[0] ? names[r] : "?";
 }
 
 sp_result setpoint_from_json(const node_info *n, const char *topic_machine, const char *json, size_t len,
-                             up_setpoint *out)
+                             int64_t now_unix_ms, up_setpoint *out)
 {
     jpair pairs[JMAX];
     int np = parse_flat(json, len, pairs, JMAX);
     if (np < 0) return SP_BAD_JSON;
     const jpair *v = get(pairs, np, "v"), *mach = get(pairs, np, "machine"), *var = get(pairs, np, "var"),
                 *val = get(pairs, np, "value"), *id = get(pairs, np, "setpoint_id"),
-                *mirror = get(pairs, np, "mirror_of");
+                *mirror = get(pairs, np, "mirror_of"), *until = get(pairs, np, "valid_until");
     if (!v || v->type != JV_NUMBER || v->num != 1.0) return SP_BAD_VERSION;
     if (!mach || mach->type != JV_STRING || !topic_machine || strcmp(mach->str, topic_machine)) return SP_WRONG_MACHINE;
     if (!node_is_actuator(n, mach->str)) return SP_NOT_ACTUATOR;
@@ -176,6 +176,8 @@ sp_result setpoint_from_json(const node_info *n, const char *topic_machine, cons
     if (!var || var->type != JV_STRING || strcmp(var->str, "duty")) return SP_BAD_VAR;
     if (!val || val->type != JV_NUMBER || val->num < 0.0 || val->num > 1.0) return SP_BAD_VALUE;
     if (!id || id->type != JV_NUMBER || !id->is_int || id->num < 0.0) return SP_BAD_ID;
+    if (now_unix_ms > 0 && until && until->type == JV_NUMBER && (double)now_unix_ms > until->num)
+        return SP_EXPIRED;
     out->setpoint_id = (uint16_t)fmod(id->num, 65536.0);
     out->machine_idx = (uint8_t)node_machine_idx(n, mach->str);
     out->var = UP_VAR_DUTY;
