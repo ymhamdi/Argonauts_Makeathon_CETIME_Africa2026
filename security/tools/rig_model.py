@@ -210,7 +210,8 @@ class Stm32:
         v = min(1.0, max(0.0, float(value)))
         self.setpoints[machine] = v
         self.last_valid = t
-        self.ttl_s = float(ttl_s) if ttl_s else self.timeout_s
+        # the frame's ttl_s may shorten the timeout, never lengthen it (as the firmware's control.c)
+        self.ttl_s = min(float(ttl_s), self.timeout_s) if ttl_s else self.timeout_s
         self.mode = "remote"
         return (0 if v == value else 1), v
 

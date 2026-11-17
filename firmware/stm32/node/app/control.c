@@ -121,7 +121,10 @@ up_ack ctl_on_setpoint(ctl_state *s, uint32_t now_ms, const up_setpoint *sp)
     s->has_sp[a] = true;
     s->mode = UP_MODE_REMOTE; /* the 60 s timer restarts on every valid setpoint */
     s->last_valid_ms = now_ms;
-    s->ttl_ms = sp->ttl_s ? (uint32_t)sp->ttl_s * 1000u : s->cfg.timeout_ms;
+    /* the frame's ttl_s may shorten the timeout, never lengthen it: a bad or forged frame cannot
+     * keep the board in remote past control.setpoint_timeout_s (60 s) */
+    uint32_t ttl = (uint32_t)sp->ttl_s * 1000u;
+    s->ttl_ms = (ttl && ttl < s->cfg.timeout_ms) ? ttl : s->cfg.timeout_ms;
     update_interlock(s);
     apply(s);
 

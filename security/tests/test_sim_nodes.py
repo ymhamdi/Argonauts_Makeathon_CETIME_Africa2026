@@ -166,6 +166,17 @@ def test_tanks_and_ambient_change_at_realistic_rates():
 
 
 # ----------------------------------------------------------------------------- STM32 modes
+def test_stm32_setpoint_ttl_can_shorten_never_lengthen_the_timeout():
+    """As the firmware (firmware/stm32/node/app/control.c): a frame's ttl_s above
+    control.setpoint_timeout_s (60 s) is capped, so no frame keeps a board in remote longer."""
+    from rig_model import Stm32
+    stm = Stm32({"heater_1": {"type": "heater", "boot": 0.0}}, timeout_s=60.0)
+    stm.setpoint("heater_1", 0.5, 0.0, ttl_s=3600)
+    assert stm.update(59.9) == "remote" and stm.update(60.0) == "local_fallback"
+    stm.setpoint("heater_1", 0.5, 100.0, ttl_s=30)                  # shorter: allowed
+    assert stm.update(129.9) == "remote" and stm.update(130.0) == "local_fallback"
+
+
 def test_stm32_modes_boot_safe_remote_local_fallback():
     s = sim(plan=None)
     w = s.window(START)

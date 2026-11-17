@@ -79,6 +79,13 @@ static void test_node1_modes(void)
     ctl_step(&s, 130000, &ok);
     CHECK_EQ_INT(s.mode, UP_MODE_LOCAL_FALLBACK);
 
+    /* a frame cannot lengthen the timeout: ttl_s 3600 still falls back 60 s after it */
+    a = ctl_on_setpoint(&s, 200000, &(up_setpoint){14, UP_IDX_PUMP, UP_VAR_DUTY, 6000, 3600});
+    ctl_step(&s, 259999, &ok);
+    CHECK_EQ_INT(s.mode, UP_MODE_REMOTE);
+    ctl_step(&s, 260000, &ok);
+    CHECK_EQ_INT(s.mode, UP_MODE_LOCAL_FALLBACK);
+
     /* uptime wrap (49.7 days) does not break the timer */
     ctl_on_setpoint(&s, 0xFFFFF000u, &(up_setpoint){13, UP_IDX_PUMP, UP_VAR_DUTY, 6000, 60});
     ctl_step(&s, 0x00001000u, &ok); /* 8.2 s later, across the wrap */

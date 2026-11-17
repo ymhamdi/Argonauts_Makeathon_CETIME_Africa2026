@@ -6,7 +6,8 @@
  * Modes (section 5.2):
  *   boot_safe       after reset, until the first valid setpoint: duty_boot_safe
  *                   (heater 0 / Peltier 0, pumps 0.3)
- *   remote          a valid setpoint less than ttl_s (60 s) ago: the setpoints; an actuator
+ *   remote          a valid setpoint less than ttl_s ago (capped at setpoint_timeout_s, 60 s:
+ *                   a frame can shorten the timeout, never lengthen it): the setpoints; an actuator
  *                   without one yet keeps its boot-safe duty
  *   local_fallback  no valid setpoint for ttl_s: the local fixed schedule
  *                   (heater 0.6 / Peltier 0.25, pumps 0.6). The next valid setpoint -> remote.
