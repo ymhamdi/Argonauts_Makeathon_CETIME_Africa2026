@@ -138,6 +138,20 @@ def test_cli_tamper_demo(anchored_db, capsys, monkeypatch):
     assert "RESULT: UNTOUCHED" in out and "RESULT: TAMPERED" in out and "DEMO PASSED" in out
 
 
+def test_cli_tamper_demo_json_for_the_dashboard(anchored_db, tmp_path, capsys):
+    db, anchor, ring = anchored_db
+    devices = Path(db).parent / "devices.json"
+    out = tmp_path / "tamper.json"
+    rc = verify.main(["--db", str(db), "--topic", anchor.topic, "--devices", str(devices),
+                      "--machine", "heater_1", "--tamper-demo", "--json", str(out)],
+                     fetch=lambda topic, seq: anchor.by_seq(seq))
+    capsys.readouterr()
+    j = json.loads(out.read_text(encoding="utf-8"))
+    assert rc == 0 and j["passed"] is True
+    assert (j["original"], j["tampered"]) == ("UNTOUCHED", "TAMPERED")
+    assert "heater_1" in j["changed"] and j["failing"] and j["failing"][0]["kind"] == "batch"
+
+
 def test_cli_exit_codes(anchored_db, capsys):
     db, anchor, ring = anchored_db
     devices = str(Path(db).parent / "devices.json")

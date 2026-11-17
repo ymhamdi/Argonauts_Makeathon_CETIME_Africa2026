@@ -13,6 +13,7 @@
     python scripts/demo.py divergence   # the twin drifts -> twin_divergence raised, then cleared
     python scripts/demo.py badconfig    # invalid site.json (chiller needs 75 degC) -> rejected with reason
     python scripts/demo.py status       # what is running, last proofs, outbox, devices
+    python scripts/demo.py dashboard [start|stop]   # the web dashboard (http://localhost:8080), also started by start
     python scripts/demo.py stop [--stack]   # stop sims + gateway (+ NATS/Neo4j containers)
     python scripts/demo.py all          # dry run: every step above in order, with timings
 
@@ -22,7 +23,7 @@ standin|edge_ai|none (stand-in fixed plan, Mhamdi's MPC in edge_ai/, or none: an
 planner sends the setpoint requests; --forecaster persistence|gru overrides
 edge_ai/settings/planner.json); start/sim --real site1,site2 (those sites are real boards:
 not simulated; sim refuses to simulate a site whose kid is already sending); start
---no-opcua (no OPC UA server); sim --nodes site3 (only the twin, when
+--no-opcua (no OPC UA server); start --no-dashboard; sim --nodes site3 (only the twin, when
 the real boards are on). Logs: gateway/data/demo/*.log. Guide: docs/demo-checklist.md.
 """
 from __future__ import annotations
@@ -43,11 +44,22 @@ PY = str(L.VENV_PY if L.VENV_PY.exists() else sys.executable)
 SITES = ("site1", "site2", "site3")
 REAL_SITES = ("site1", "site2")
 KID = {"site1": "esp32-01", "site2": "esp32-02", "site3": "esp32-03"}
-SERVICES = ("gateway", "keeper", "planner", "opcua", "sim")
+SERVICES = ("gateway", "keeper", "planner", "opcua", "sim", "dashboard")
 DEV_ENV = {"ARGONAUTS_DEV": "1", "PYTHONUNBUFFERED": "1"}
 DEV_PERIOD_S = 60          # gateway --dev
 EDGE_AI_WAIT_S = 150       # edge_ai planner: 30 s warm-up + 3 MILP solves before its first requests
 OPCUA_ENDPOINT = "opc.tcp://0.0.0.0:4840/argonauts"     # UAExpert: opc.tcp://<laptop>:4840/argonauts
+DASH_PORT = int(os.environ.get("ARGONAUTS_DASH_PORT", "8080"))
+DASH_URL = f"http://localhost:{DASH_PORT}"
+EVENTS = L.STATE / "events.jsonl"      # demo steps + offline results, read by the dashboard
+
+
+def _event(kind: str, **kw) -> None:
+    """One line in gateway/data/demo/events.jsonl: what the dashboard cannot see on NATS
+    (badconfig and the tamper check on a DB copy are offline) and which demo is running."""
+    L.STATE.mkdir(parents=True, exist_ok=True)
+    with EVENTS.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": int(time.time() * 1000), "kind": kind, **kw}, separators=(",", ":")) + "\n")
 
 
 def _gateway_cmd() -> list[str]:
@@ -180,6 +192,9 @@ def cmd_start(a, R: L.Results) -> None:
                 "heater 0.72, pumps 0.6, Peltier 0.2, every 5 min" if ok else " | ".join(L.log_tail("planner", 4)))
     if not getattr(a, "no_opcua", False):
         _start_opcua(R)
+    if not getattr(a, "no_dashboard", False):
+        _start_dashboard(R)
+    _event("start", detail=f"planner {kind}")
     if L.pid_of("sim") or any(_kid_sending(KID[s]) for s in REAL_SITES):
         _wait_ready(R)
     else:
@@ -201,6 +216,26 @@ def _start_opcua(R: L.Results) -> None:
     R.check(ok, "OPC UA server (Ons's aas/, user aas, verified feed only)",
             "opc.tcp://<laptop>:4840/argonauts, log gateway/data/demo/opcua.log" if ok
             else " | ".join(L.log_tail("opcua", 4)))
+
+
+def _start_dashboard(R: L.Results) -> None:
+    """The web dashboard (dashboard/, read-only NATS user dashboard): docs/run.md section 2."""
+    if L.pid_of("dashboard"):
+        R.check(True, "dashboard already running", f"{DASH_URL}  (pid {L.pid_of('dashboard')})")
+        return
+    since = L.log_size("dashboard")
+    L.spawn("dashboard", [PY, "dashboard/serve.py", "--port", str(DASH_PORT)], DEV_ENV)
+    ok = L.wait_log("dashboard", "dashboard on http", 20, since)
+    R.check(ok, "dashboard (read-only, NATS user dashboard)",
+            f"open {DASH_URL}  (F11: full screen)" if ok else " | ".join(L.log_tail("dashboard", 4)))
+
+
+def cmd_dashboard(a, R: L.Results) -> None:
+    if a.action == "stop":
+        L.kill("dashboard")
+        R.check(not L.pid_of("dashboard"), "dashboard stopped")
+        return
+    _start_dashboard(R)
 
 
 def _edge_ai_root() -> Path | None:
@@ -358,6 +393,7 @@ def cmd_sim(a, R: L.Results) -> None:
         if not sites:
             return
     L.control(overclaim=0, twin_offset=0, stop=[], cut=[])
+    _event("sim", detail=", ".join(sites))
     obs = L.Observer()
     mark = obs.mark()
     first_period = int(time.time()) // DEV_PERIOD_S * DEV_PERIOD_S   # the batch must hold THIS run's data
@@ -451,9 +487,15 @@ def cmd_tamper(a, R: L.Results) -> None:
         R.check(False, "database tamper check", "no anchored batch yet: run `demo.py sim` and wait 1-2 min")
         return
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 240))
-    r = subprocess.run([PY, "security/verify.py", "--tamper-demo", "--from", since], cwd=L.ROOT,
+    out = L.STATE / "tamper.json"
+    out.unlink(missing_ok=True)
+    r = subprocess.run([PY, "security/verify.py", "--tamper-demo", "--from", since, "--json", str(out)], cwd=L.ROOT,
                        capture_output=True, text=True, timeout=300)
     changed = next((ln for ln in r.stdout.splitlines() if ln.startswith("changed ")), "")
+    try:
+        _event("tamper", **json.loads(out.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        _event("tamper", original=None, tampered=None, changed=changed or "verify.py failed")
     R.check(r.returncode == 0 and "DEMO PASSED" in r.stdout,
             "edited value in a DB copy detected against the Hedera root", changed or r.stdout.strip()[-200:])
 
@@ -469,9 +511,11 @@ def cmd_overclaim(a, R: L.Results) -> None:
     obs = L.Observer()
     mark = obs.mark()
     L.control(overclaim=a.pct)
+    _event("overclaim", phase="début", detail=f"meter_out_1 annonce +{a.pct:g} %")
     R.info(f"site1's pipe outlet meter now claims +{a.pct:g} % (waiting for the period to close, <= 2 min)")
     m = _settlement_alert(obs, mark, 150)
     L.control(overclaim=0)
+    _event("overclaim", phase="fin", detail="surdéclaration arrêtée")
     if not R.check(m is not None, "settlement MISMATCH on pipe_12", "" if m else "no settlement_mismatch alert in 150 s"):
         obs.close()
         return
@@ -506,6 +550,7 @@ def cmd_netcut(a, R: L.Results) -> None:
     mode_before = _modes(obs, 0, [site]).get(site)
     t0 = time.time()
     L.control(cut=[site])
+    _event("netcut", phase="coupure", detail=f"{site} hors réseau {a.down:g} s")
     time.sleep(6)
     before = seqs(0)
     R.check(bool(before), f"{site} ({kid}) cut off the network", f"last seq {max(before) if before else '?'} before the cut"
@@ -519,6 +564,7 @@ def cmd_netcut(a, R: L.Results) -> None:
     time.sleep(max(0.0, a.down - (time.time() - t0)))
     mark = obs.mark()
     L.control(cut=[])
+    _event("netcut", phase="retour", detail=f"{site} reconnecté")
     on = obs.wait(lambda s, d: s.endswith(".status") and isinstance(d, dict) and d.get("machine") in machines
                   and d.get("online"), 30, mark)
     R.check(on is not None, "back ONLINE after resync", f"{time.time() - t0:.0f} s after the cut")
@@ -552,6 +598,7 @@ def cmd_divergence(a, R: L.Results) -> None:
     obs = L.Observer()
     mark = obs.mark()
     L.control(twin_offset=a.offset)
+    _event("divergence", phase="début", detail=f"jumeau biaisé de +{a.offset:g} °C")
     R.info(f"twin model biased by +{a.offset:g} degC on the hot tank")
     up = obs.wait(lambda s, d: s.endswith(".alert") and isinstance(d, dict) and d.get("type") == "twin_divergence"
                   and d.get("state") == "raised", 40, mark)
@@ -561,6 +608,7 @@ def cmd_divergence(a, R: L.Results) -> None:
                f"(threshold {d['threshold']} {d['unit']})")
     mark = obs.mark()
     L.control(twin_offset=0)
+    _event("divergence", phase="fin", detail="biais retiré")
     down = obs.wait(lambda s, d: s.endswith(".alert") and isinstance(d, dict) and d.get("type") == "twin_divergence"
                     and d.get("state") == "cleared", 40, mark)
     R.check(down is not None, "twin back in line: divergence CLEARED", "")
@@ -572,6 +620,7 @@ def cmd_badconfig(a, R: L.Results) -> None:
     path = a.file or "contract/site.invalid.example.json"
     r = subprocess.run([PY, "-m", "argogw.config_check", path], cwd=L.ROOT, capture_output=True, text=True, timeout=120)
     reasons = [ln.strip()[2:] for ln in r.stdout.splitlines() if ln.strip().startswith("x ")]
+    _event("badconfig", file=path, accepted=r.returncode == 0, reasons=reasons)
     R.check(r.returncode == 1 and bool(reasons) and "nothing anchored" in r.stdout,
             f"{path} REJECTED by the type-check, nothing anchored", "")
     for x in reasons:
@@ -671,10 +720,10 @@ def cmd_stop(a, R: L.Results) -> None:
         if not L.pid_of("sim"):
             break
         time.sleep(0.5)
-    for name in ("sim", *(f"sim-{s}" for s in SITES), "opcua", "planner", "keeper", "gateway"):   # sim-site*: older
+    for name in ("sim", *(f"sim-{s}" for s in SITES), "opcua", "dashboard", "planner", "keeper", "gateway"):
         L.kill(name)
     L.control(stop=[])
-    R.check(not any(L.pid_of(n) for n in SERVICES), "simulated nodes, OPC UA server, planner, keeper and gateway stopped")
+    R.check(not any(L.pid_of(n) for n in SERVICES), "simulated nodes, OPC UA server, dashboard, planner, keeper and gateway stopped")
     if a.stack:
         r = L.compose("stop")
         L.kill("wsl-keepalive")
@@ -701,7 +750,7 @@ def cmd_all(a, R: L.Results) -> None:
 def Results_for(step: str, a) -> L.Results:
     sub = L.Results()
     defaults = dict(native_nats=a.native_nats, no_planner=False, planner=getattr(a, "planner", "standin"),
-                    forecaster=None, real=getattr(a, "real", None), no_opcua=False, nodes=None, pct=30.0,
+                    forecaster=None, real=getattr(a, "real", None), no_opcua=False, no_dashboard=False, nodes=None, pct=30.0,
                     site="site2", down=75.0,
                     offset=4.0, file=None, links=False, stack=False)
     COMMANDS[step](argparse.Namespace(**defaults), sub)
@@ -710,7 +759,8 @@ def Results_for(step: str, a) -> L.Results:
 
 COMMANDS = {"start": cmd_start, "sim": cmd_sim, "tamper": cmd_tamper, "overclaim": cmd_overclaim,
             "netcut": cmd_netcut, "divergence": cmd_divergence, "badconfig": cmd_badconfig,
-            "status": cmd_status, "stop": cmd_stop, "all": cmd_all, "aas": cmd_aas, "opcua": cmd_opcua}
+            "status": cmd_status, "stop": cmd_stop, "all": cmd_all, "aas": cmd_aas, "opcua": cmd_opcua,
+            "dashboard": cmd_dashboard}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -727,6 +777,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--real", metavar="SITES", default=None,
                    help="comma list of sites whose real boards send (e.g. site1,site2): never simulated")
     p.add_argument("--no-opcua", action="store_true", help="do not start Ons's OPC UA server")
+    p.add_argument("--no-dashboard", action="store_true", help="do not start the web dashboard")
     p = sp.add_parser("sim")
     p.add_argument("--nodes", help="comma list of sites (default site1,site2,site3)")
     p.add_argument("--real", metavar="SITES", default=None,
@@ -747,6 +798,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--real", metavar="SITES", default=None)
     sp.add_parser("aas")
     sp.add_parser("opcua")
+    sp.add_parser("dashboard").add_argument("action", nargs="?", choices=("start", "stop"), default="start")
     return ap
 
 
