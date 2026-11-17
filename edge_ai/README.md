@@ -9,10 +9,13 @@ There is **one plant model**: `security/tools/rig_model.py`, the rig the simulat
 | `edge_ai/rig.py` | `RigSpec.from_contract()`: machine roles, variable names and parameters from the contract, with no hand-copied machine ids. Any number of hot-tank layers (from the contract's tank variables). `RigTheta`: the parameters Stage 2 estimates, starting at rig_model's and the contract's values. `discrete_model()`: the linear model **evaluated from `rig_model.Rig.step`** around an operating point and composed over the decision period. It equals 300 one-second rig steps to 1e-6 K on the hot tank, and within 0.07 K on the cold tank (Peltier efficiency linearised at the current lift). `loop_coeffs()`: T_drive from `rig_model.Rig.loop` (the pipe inlet, contract v4) |
 | `edge_ai/estimator.py` | Stage 1: Kalman filter on [hot layers top → bottom, T_cold], with the model above. Stage 2: RLS with forgetting (Haffouz's `rls.RLS` core) on UA_hot, the pipe-leg UA, the drive-exchanger UA, cold-tank UA (+K_back) and the Peltier η. COP is **not** estimated (circular, see `docs/edge-ai/MISMATCH_PLAN.md`). Only window pairs with steady inputs update the RLS |
 | `edge_ai/rig_mpc.py` | MILP (HiGHS) in duties, one solve per pump_1 duty in `{0, 0.6, 0.9}`, the cheapest kept (contract v4: a duty that moves water stays ≥ 0.55 so pipe_12 is inside the YF-S201 range, `flow_range_min` 1.0 L/min; checked at start-up). 5-min steps, 3 h horizon, every step its own decision (no move-blocking: with blocks the receding horizon kept postponing the reheat, see `results/2026-11-16_rejected_block3/`). The candidates are solved in parallel, stopping at a 1 % MIP gap: median 0.55 s per decision over 24 h |
-| `edge_ai/gru.py` | Stage 3 forecaster interface, persistence baseline, optional GRU (PyTorch, lazy import). The planner runs on persistence; it refuses `gru` until a trained checkpoint exists |
+| `edge_ai/forecast.py` | Stage 3 for the planner's exogenous inputs, the two room temperatures: `persistence` (default), `seasonal_naive`, `seasonal_damped` (period `forecaster_period_s`: 24 h for a real room; PlantSim's room has a 2 h cycle). Persistence until one period of history exists. Also a time-split benchmark and a labelled **synthetic** heat / cold demand (the rig has none) to benchmark demand forecasters. Concepts from Haffouz's branch (seasonal-naive baseline, time-based evaluation); the code is new |
+| `edge_ai/bench_forecast.py` | Writes the Stage 3 benchmark (`results/2026-11-17_forecast/`) |
+| `edge_ai/gru.py` | GRU forecaster (PyTorch, lazy import) for tank temperatures, trained on simulator data (`train_gru.py`). The planner refuses `gru` until a checkpoint for its input exists |
+| `edge_ai/health.py` | Descaling alert on the drive exchanger: cleanliness factor UA / baseline from Stage 2's raw regression pairs in 30 min bins, raised at ≤ 0.85 (2 bins), trend + linear prognosis reported. The planner logs it; `--publish-alerts` also publishes it on `argonauts.<site>.alert` once the planner user has that NATS permission |
 | `edge_ai/planner_core.py` | Transport-free planner: `ingest(window, t)`, `decide(t)`, JSON checkpoint |
 | `edge_ai/planner.py` | The NATS service (user `planner`, TLS) |
-| `edge_ai/harness.py` | Validation track 1, "PlantSim in-process": Mayssam's `PlantSim` imported **unmodified**, plus a labelled keeper emulation outside it |
+| `edge_ai/harness.py` | Validation track 1, "PlantSim in-process": Mayssam's `PlantSim` imported **unmodified**, plus a labelled keeper emulation outside it. Options: `--horizon-h`, `--forecaster` / `--forecaster-period-h`, and `--fouling PCT,START_H,RAMP_H` (an **injected** UA_drive drop, for the descaling test) |
 | `settings/planner.json` | Ceiling, bands, gates, horizon, pump candidates, pump_2's fixed duty; each with its source |
 | `settings/tariff.placeholder.json` | **PLACEHOLDER, not a STEG tariff.** `tariff.flat.json` is the flat reference |
 
@@ -96,12 +99,21 @@ The saving is the same with the flat tariff (−21 %), so it does not come from 
 
 On the live stack, Mayssam ran the planner when reviewing this branch on 2026-11-16: MPC solved in 3.8 s, the keeper accepted all 4 setpoints, the boards switched to remote with the planner's duties, and the twin mirrored them. **No result here comes from the live NATS stack.**
 
+### 17 Nov: horizon, descaling alert, Stage 3
+
+| Folder | Question | Answer |
+|---|---|---|
+| `results/2026-11-17_H24/` | Does the sheet's 24 h horizon (N = 288) beat the deployed 3 h? | No. Same heater plan to 1e-11 Wh, 10× the solve time (6.2 s vs 0.6 s per decision). The 2 L tank stores ~18 Wh in its usable band (~7 min of load), so nothing beyond 3 h changes the first action. **3 h stays** |
+| `results/2026-11-17_descaling/` | Does the descaling alert catch a fouled exchanger, and only then? | 30 % fouling injected: raised at a true drop of 18 % (estimated 15.7 %), trend decreasing. No alert without fault (MPC, 24 h). Under the same fouling, the fixed plan spends 85 225 s above 55 °C (max 59 °C) and the MPC 0 s (max 54.6 °C) |
+| `results/2026-11-17_forecast/` | Stage 3 benchmark (time-based split) | Synthetic demand, 24 h ahead: seasonal naive 7.9 W vs persistence 18.3 W (−57 %), the bar for a learned model. PlantSim's room is a perfect 2 h cycle (0.002 K vs 0.61 K: a simulator artefact). Closed loop: same KPIs as persistence |
+
 ## Open questions
 
 - **Youssef:** the official STEG tariff. Every cost here uses the placeholder; compare with the flat-tariff column.
 - **Mayssam:**
   - whether pump_2 matters thermally on the physical rig;
-  - a demand profile, if objective (b) is ever wanted.
+  - a demand profile, if objective (b) is ever wanted (the Stage 3 benchmark uses a synthetic one);
+  - a NATS permission for the planner user on `argonauts.site2.alert` (descaling alert, `--publish-alerts`).
 - **Haffouz:**
   - agreement to drop the COP regression;
   - the STM32's real local fixed schedule (the simulator's `FALLBACK` is a stand-in);

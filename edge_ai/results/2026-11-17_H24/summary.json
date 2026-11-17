@@ -1,0 +1,139 @@
+{
+  "provenance": {
+    "track": "PlantSim in-process",
+    "stack_ref": "origin/mayssam/integration",
+    "stack_commit": "28183cc1f41eb128521352504b671f1041fc190f",
+    "head_commit": "4a05b0d6ff68cf8fa57cf8d1b11ab013ac4bc7fc",
+    "plantsim_files_identical_to_stack": false,
+    "plantsim_files": [
+      "security/tools/sim_nodes.py",
+      "security/tools/rig_model.py"
+    ],
+    "keeper": "EMULATED outside PlantSim (edge_ai.harness.KeeperEmulation)"
+  },
+  "hours": 24.0,
+  "seed": 7,
+  "t0": 1794787200,
+  "t0_utc": "2026-11-16T00:00:00Z",
+  "tariff": "PLACEHOLDER - not a STEG tariff",
+  "flat_tariff": "FLAT reference tariff (1 per kWh) - shows how much of a saving comes only from the tariff's shape",
+  "command": "python -m edge_ai.harness --hours 24 --policies mpc --horizon-h 24 --out edge_ai\\results\\2026-11-17_H24",
+  "runs": [
+    {
+      "policy": "mpc",
+      "theta_scale": 1.0,
+      "period_s": 300.0,
+      "metrics": {
+        "time_s": 86400.0,
+        "in_band_s": {
+          "hot": 86400.0,
+          "cold": 86400.0,
+          "both": 86400.0
+        },
+        "max_violation_K": {
+          "hot_hi": 0.0,
+          "hot_lo": 0.0,
+          "cold_hi": 0.0,
+          "cold_lo": 0.0
+        },
+        "T_top_max": 54.33114952711131,
+        "above_T_max_mpc_s": 0.0,
+        "energy_Wh": {
+          "heater_1": 3999.300657197837,
+          "pump_1": 86.39949999999392,
+          "chiller_1": 291.1435002880035,
+          "pump_2": 86.39949999999392,
+          "total": 4463.243157485828
+        },
+        "cost": {
+          "tariff": 0.8834238334046963,
+          "flat": 4.463243157486009
+        },
+        "Q_cold_emulated_Wh": 2490.7456805554657,
+        "Q_drive_true_Wh": 3558.4772593423145,
+        "duty_min": {
+          "heater_1": 0.023171156206226978,
+          "pump_1": 0.6,
+          "chiller_1": 0.0,
+          "pump_2": 0.6
+        },
+        "duty_max": {
+          "heater_1": 0.9759059113751584,
+          "pump_1": 0.6,
+          "chiller_1": 1.0,
+          "pump_2": 0.6
+        },
+        "interlock_windows": {
+          "heater_inhibit": 0,
+          "chiller_inhibit": 0,
+          "ksd301_open": 0
+        },
+        "mode_windows": {
+          "esp32-01": {
+            "remote": 17280
+          },
+          "esp32-02": {
+            "remote": 17280
+          },
+          "esp32-03": {
+            "remote": 17280
+          }
+        },
+        "decisions": 288,
+        "decision_failures": 0,
+        "slack_K_max": {
+          "hot_lo": 0.0,
+          "drive_lo": 0.0,
+          "cold_hi": 0.0,
+          "cold_lo": 0.0
+        },
+        "rules": {
+          "cutoff_forced_heater_off": 0,
+          "chiller_gated_step0": 0,
+          "above_ceiling_heater_off": 0
+        },
+        "keeper_rejected": 0,
+        "duty_mean": {
+          "heater_1": 0.5554590716815452,
+          "pump_1": 0.6000000000001947,
+          "chiller_1": 0.20218559325948285,
+          "pump_2": 0.6000000000001947
+        },
+        "solve_time_s": {
+          "median": 6.194092849997105,
+          "p95": 6.96558184500318,
+          "max": 7.784343699997407,
+          "n": 288
+        },
+        "final_theta": {
+          "UA_hot": 0.4988325845506689,
+          "UA_leg": 0.1898060260518764,
+          "UA_drive": 6.257133162524723,
+          "eta0": 0.7040640177817057,
+          "eta_slope": 0.020195879830989086,
+          "UA_cold_eff": 0.5019495528815033
+        },
+        "rls_updates": {
+          "UA_hot": 1318,
+          "UA_drive": 1318,
+          "UA_leg": 1318,
+          "cold": 1303
+        }
+      },
+      "bands": {
+        "hot_lo": 40.0,
+        "hot_hi": 55.0,
+        "hot_ceiling_plan": 54.5,
+        "cold_lo": 6.0,
+        "cold_hi": 12.0,
+        "gate_T_drive": 46.5,
+        "gate_T_cold": 6.0,
+        "release_T_drive": 46.0,
+        "hold_T_drive": 45.0,
+        "hold_plan_T_drive": 45.5,
+        "drive_floor": 46.8
+      },
+      "horizon_s": 86400.0
+    }
+  ]
+}

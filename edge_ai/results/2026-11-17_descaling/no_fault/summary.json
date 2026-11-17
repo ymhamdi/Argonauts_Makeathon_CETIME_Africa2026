@@ -1,0 +1,141 @@
+{
+  "provenance": {
+    "track": "PlantSim in-process",
+    "stack_ref": "origin/mayssam/integration",
+    "stack_commit": "28183cc1f41eb128521352504b671f1041fc190f",
+    "head_commit": "94415cedc85fcc5c1070df77539b2744a01b6bb8",
+    "plantsim_files_identical_to_stack": false,
+    "plantsim_files": [
+      "security/tools/sim_nodes.py",
+      "security/tools/rig_model.py"
+    ],
+    "keeper": "EMULATED outside PlantSim (edge_ai.harness.KeeperEmulation)"
+  },
+  "hours": 24.0,
+  "seed": 7,
+  "t0": 1794787200,
+  "t0_utc": "2026-11-16T00:00:00Z",
+  "tariff": "PLACEHOLDER - not a STEG tariff",
+  "flat_tariff": "FLAT reference tariff (1 per kWh) - shows how much of a saving comes only from the tariff's shape",
+  "command": "python -m edge_ai.harness --hours 24 --policies mpc --out edge_ai\\results\\2026-11-17_descaling\\no_fault",
+  "runs": [
+    {
+      "policy": "mpc",
+      "theta_scale": 1.0,
+      "period_s": 300.0,
+      "metrics": {
+        "time_s": 86400.0,
+        "in_band_s": {
+          "hot": 86400.0,
+          "cold": 86400.0,
+          "both": 86400.0
+        },
+        "max_violation_K": {
+          "hot_hi": 0.0,
+          "hot_lo": 0.0,
+          "cold_hi": 0.0,
+          "cold_lo": 0.0
+        },
+        "T_top_max": 54.33114952711131,
+        "above_T_max_mpc_s": 0.0,
+        "energy_Wh": {
+          "heater_1": 3999.300657197847,
+          "pump_1": 86.39949999999392,
+          "chiller_1": 290.7126511264988,
+          "pump_2": 86.39949999999392,
+          "total": 4462.812308324334
+        },
+        "cost": {
+          "tariff": 0.8834530683588935,
+          "flat": 4.462812308324405
+        },
+        "Q_cold_emulated_Wh": 2490.7456805554657,
+        "Q_drive_true_Wh": 3558.4772593423154,
+        "duty_min": {
+          "heater_1": 0.023171156206227648,
+          "pump_1": 0.6,
+          "chiller_1": 0.0,
+          "pump_2": 0.6
+        },
+        "duty_max": {
+          "heater_1": 0.9759059113751584,
+          "pump_1": 0.6,
+          "chiller_1": 1.0,
+          "pump_2": 0.6
+        },
+        "interlock_windows": {
+          "heater_inhibit": 0,
+          "chiller_inhibit": 0,
+          "ksd301_open": 0
+        },
+        "mode_windows": {
+          "esp32-01": {
+            "remote": 17280
+          },
+          "esp32-02": {
+            "remote": 17280
+          },
+          "esp32-03": {
+            "remote": 17280
+          }
+        },
+        "decisions": 288,
+        "decision_failures": 0,
+        "slack_K_max": {
+          "hot_lo": 0.0,
+          "drive_lo": 0.0,
+          "cold_hi": 0.0,
+          "cold_lo": 0.0
+        },
+        "rules": {
+          "cutoff_forced_heater_off": 0,
+          "chiller_gated_step0": 0,
+          "above_ceiling_heater_off": 0
+        },
+        "keeper_rejected": 0,
+        "alerts": [],
+        "duty_mean": {
+          "heater_1": 0.5554590716815451,
+          "pump_1": 0.6000000000001947,
+          "chiller_1": 0.20188639245281453,
+          "pump_2": 0.6000000000001947
+        },
+        "solve_time_s": {
+          "median": 0.617827150002995,
+          "p95": 0.6681920399991214,
+          "max": 0.7596893000009004,
+          "n": 288
+        },
+        "final_theta": {
+          "UA_hot": 0.4988325845506689,
+          "UA_leg": 0.1898060260518764,
+          "UA_drive": 6.257133162524723,
+          "eta0": 0.7058776565127898,
+          "eta_slope": 0.02021643434796551,
+          "UA_cold_eff": 0.5033593914523171
+        },
+        "rls_updates": {
+          "UA_hot": 1318,
+          "UA_drive": 1318,
+          "UA_leg": 1318,
+          "cold": 1321
+        }
+      },
+      "bands": {
+        "hot_lo": 40.0,
+        "hot_hi": 55.0,
+        "hot_ceiling_plan": 54.5,
+        "cold_lo": 6.0,
+        "cold_hi": 12.0,
+        "gate_T_drive": 46.5,
+        "gate_T_cold": 6.0,
+        "release_T_drive": 46.0,
+        "hold_T_drive": 45.0,
+        "hold_plan_T_drive": 45.5,
+        "drive_floor": 46.8
+      },
+      "horizon_s": 10800.0,
+      "forecaster": "persistence"
+    }
+  ]
+}
