@@ -34,7 +34,7 @@ Each demo made the dashboard react, checked on screenshots:
   terminal log, planner.log or screenshots committed). A watcher script for the screenshots was written but
   not run. To do it: start, sim, `demo.py all --native-nats --planner edge_ai`, then
   `python dashboard\tools\screenshots.py --out docs\runs\2026-11-17`.
-- **No PR opened yet**, unless the PR link appears below.
+- **PR:** https://github.com/ymhamdi/smart-provable-trigeneration_IASCHALLENGE_TSYP14/pull/5 (not merged).
 
 ## Decisions I took alone
 - **WebSocket server in the standard library:** no new dependency.
