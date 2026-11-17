@@ -18,10 +18,11 @@ from typing import Any, Callable
 
 from argosec.siteconfig import machine_index, site_index
 
-try:                                   # the gateway's CUSUM law (curve = alert logic)
-    from argogw.twin import CUSUM_CLEAR, cusum_step
+try:                                   # the gateway's CUSUM law and pairing (curve = alert logic)
+    from argogw.twin import CUSUM_CLEAR, PAIR_MS, cusum_step
 except ImportError:                    # gateway package not installed: same law, kept in sync by a test
     CUSUM_CLEAR = 0.5
+    PAIR_MS = 2500
 
     def cusum_step(s, residual, margin, threshold, clip=math.inf):
         return min(1.5 * threshold, max(0.0, s + min(abs(residual), clip) - margin))
@@ -30,6 +31,7 @@ HISTORY_S = 900            # history kept per series (s of message time)
 ONLINE_HB_S = 15.0         # no heartbeat for this long: offline (the gateway uses 15 s too)
 STATUS_FRESH_S = 45.0      # `.status` is republished every 30 s
 TWIN_FRESH_MS = 15_000     # twin and real values compared only if at most 15 s apart (gateway: same)
+TWIN_PAIR_MS = min(TWIN_FRESH_MS, PAIR_MS)   # ...and of the same 5 s window (gateway: argogw.twin.PAIR_MS)
 KEEP_BATCHES = 40
 KEEP_SETTLEMENTS = 40
 KEEP_ALERTS = 150
@@ -203,8 +205,8 @@ class DashState:
                  else [(t, machine) for t in self.twins_of.get(machine, [])])
         for twin, real in pairs:
             a, b = self.latest.get(twin), self.latest.get(real)
-            if not a or not b or abs(a["ts"] - b["ts"]) > TWIN_FRESH_MS:
-                continue
+            if not a or not b or abs(a["ts"] - b["ts"]) > TWIN_PAIR_MS:
+                continue                                    # not the same window: wait for the other side
             point = {}
             for var, spec in self.compared[twin].items():
                 va, vb = a["values"].get(var), b["values"].get(var)
@@ -216,8 +218,8 @@ class DashState:
                 self.gaps.setdefault(twin, {})[var] = g
                 point[var] = diff
                 c = spec.get("cusum")
-                if c and machine == twin and var in fresh:      # one step per twin reading, like the gateway
-                    self._cusum_step(twin, var, diff, c, spec["threshold"], g["ts"])
+                if c and var in fresh:      # one step per twin reading at its first comparison, like the gateway
+                    self._cusum_step(twin, var, diff, c, spec["threshold"], a["ts"])
                 if c and var in self.cusum.get(twin, {}):
                     point[f"cusum:{var}"] = self.cusum[twin][var]["s"]
             if point:

@@ -2,12 +2,20 @@
 measured machines it mirrors (`twin_of` in site.json), live, on every verified telemetry.
 
 * **Divergence** (fast): |simulated - measured| > the twin site's threshold for that unit
-  (`divergence_thresholds`, e.g. 2 degC, 25 W, 0.3 L/min), comparing only values that are
-  fresh together (signed timestamps at most `freshness_s` apart).
+  (`divergence_thresholds`, e.g. 2 degC, 25 W, 0.3 L/min), comparing only readings of the
+  same 5 s window: signed timestamps at most half a window apart (`PAIR_MS`, and never more
+  than `freshness_s`). Comparing a new reading with the other side's reading of the PREVIOUS
+  window raised a false divergence at every big plan step (the two readings of a window arrive
+  a few ms apart, in either order: the first one was compared with the other side's old value,
+  raised, then cleared by the second; demo run of 17 Nov, `docs/runs/2026-11-17/README.md`).
+  Whatever the phase between two boards' windows, each window has exactly one pair within
+  half a window, so nothing goes uncompared.
 * **Drift** (slow, CUSUM): a residual that stays under the divergence threshold but above
   the normal twin error accumulates in a one-sided CUSUM per variable,
   S <- min(cap, max(0, S + min(|simulated - measured|, divergence threshold) - margin)), one
-  step per twin reading. The residual is clipped at the divergence threshold: a jump (e.g. the
+  step per twin reading, at its first comparison (whichever side's reading completes the pair:
+  a twin reading that arrives before the real reading of its window is stepped when that one
+  arrives). The residual is clipped at the divergence threshold: a jump (e.g. the
   twin's mirrored setpoint landing one sample after the real one) is the divergence check's
   business, the CUSUM only collects small residuals that persist.
   `twin_drift` is raised when S > threshold and cleared when S < threshold / 2; S is capped
@@ -26,6 +34,8 @@ from argosec.siteconfig import machine_index, site_index
 
 CUSUM_CAP = 1.5          # S is capped at CUSUM_CAP x threshold
 CUSUM_CLEAR = 0.5        # cleared below CUSUM_CLEAR x threshold (hysteresis)
+WINDOW_MS = 5000         # one signed packet per machine per 5 s window (docs/uart.md section 4)
+PAIR_MS = WINDOW_MS // 2  # twin and real readings are a pair only if at most half a window apart
 
 
 def cusum_step(s: float, residual: float, margin: float, threshold: float, clip: float = math.inf) -> float:
@@ -39,6 +49,7 @@ class TwinMonitor:
         idx = machine_index(dep)
         sites = site_index(dep)
         self.freshness_ms = int(freshness_s * 1000)
+        self.pair_ms = min(self.freshness_ms, PAIR_MS)
         self.twin_of: dict[str, str] = {m: i["twin_of"] for m, i in idx.items() if i["twin_of"]}
         self.twins_of: dict[str, list[str]] = {}
         for t, m in self.twin_of.items():
@@ -59,6 +70,7 @@ class TwinMonitor:
         self.last: dict[str, dict[str, tuple[float, int]]] = {}
         self.active: set[tuple[str, str]] = set()
         self.cusum: dict[tuple[str, str], float] = {}
+        self.cusum_ts: dict[tuple[str, str], int] = {}                 # signed ts of the last twin reading stepped
         self.drifting: set[tuple[str, str]] = set()
 
     def observe(self, machine: str, values: dict[str, Any], ts_ms: int, now_ms: int) -> list[dict[str, Any]]:
@@ -78,8 +90,8 @@ class TwinMonitor:
             for var, (unit, thr) in self.compared[twin].items():
                 a = self.last.get(twin, {}).get(var)
                 b = self.last.get(real, {}).get(var)
-                if a is None or b is None or abs(a[1] - b[1]) > self.freshness_ms:
-                    continue
+                if a is None or b is None or abs(a[1] - b[1]) > self.pair_ms:
+                    continue                    # not the same window: wait for the other side's reading
                 diff = a[0] - b[0]
                 key = (twin, var)
                 if abs(diff) > thr and key not in self.active:
@@ -88,8 +100,9 @@ class TwinMonitor:
                 elif abs(diff) <= thr and key in self.active:
                     self.active.discard(key)
                     out.append(self._alert("cleared", twin, real, var, unit, b[0], a[0], diff, thr, now_ms))
-                # CUSUM: one step per twin reading (the real side refreshes the comparison only)
-                if machine == twin and var in fresh_vars and var in self.drift.get(twin, {}):
+                # CUSUM: one step per twin reading, at its first comparison
+                if var in self.drift.get(twin, {}) and a[1] > self.cusum_ts.get(key, -1)                         and var in fresh_vars:
+                    self.cusum_ts[key] = a[1]
                     out += self._drift(twin, real, var, unit, b[0], a[0], diff, thr, now_ms)
         return out
 

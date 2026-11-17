@@ -331,3 +331,14 @@ def test_cusum_curve_follows_the_gateway_law_one_step_per_twin_reading(st):
     assert c["s"] == round(tm.cusum[("twin_tank_hot_1", "T_top")], 4) == 18.0     # 30 x 0.6, at the cap
     assert c["threshold"] == 12.0 and c["margin"] == 1.0 and c["over"] is True
     assert any("cusum:T_top" in v for _, v in st.series["gap:twin_tank_hot_1"])
+
+
+def test_twin_gap_pairs_readings_of_the_same_window_only(st):
+    """Like the gateway (argogw.twin.PAIR_MS): at a big plan step the real reading of the new
+    window is not drawn against the twin's previous one (no 130 W spike on the gap chart)."""
+    for t, real, twin in ((T0, 16.1, 16.7), (T0 + 5000, 146.1, 146.5)):
+        st.handle("argonauts.site1.heater_1.verified", env("heater_1", {"P_heater": real}, t, t))
+        st.handle("argonauts.site3.twin_heater_1.verified",
+                  env("twin_heater_1", {"P_heater": twin}, t, t, "esp32-03", "simulated"))
+    diffs = [v["P_heater"] for _, v in st.series["gap:twin_heater_1"] if "P_heater" in v]
+    assert diffs == [pytest.approx(0.6), pytest.approx(0.4)]
