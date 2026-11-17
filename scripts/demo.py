@@ -227,7 +227,7 @@ def _start_dashboard(R: L.Results) -> None:
         return
     since = L.log_size("dashboard")
     L.spawn("dashboard", [PY, "dashboard/serve.py", "--port", str(DASH_PORT)], DEV_ENV)
-    ok = L.wait_log("dashboard", "dashboard on http", 20, since)
+    ok = L.wait_log("dashboard", "dashboard on http", 45, since)
     R.check(ok, "dashboard (read-only, NATS user dashboard)",
             f"open {DASH_URL}  (F11: full screen)" if ok else " | ".join(L.log_tail("dashboard", 4)))
 
