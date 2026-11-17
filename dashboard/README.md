@@ -2,7 +2,8 @@
 
 What judges, operators and auditors see: the 3 sites, the pipe and its settlement, the proof
 chain up to Hedera, the AI's decisions, the twin, the machines (AAS) and every alert. UI in
-French, dark theme, sized for the laptop (1600×900) and a projector (1920×1080).
+French, light theme by default (projector) with a dark-theme switch, sized for the laptop (1600×900)
+and a projector (1920×1080).
 
 **Credit.** Look, layout rules and components come from the **CASSANDRA dashboard** ("dark
 cockpit": palette, Barlow font, quiet labels, colour only for what is abnormal, uPlot charts)
@@ -18,7 +19,8 @@ python scripts\demo.py dashboard          # start it alone (or again); dashboard
 python dashboard\serve.py                 # same thing by hand: http://localhost:8080  (--port, --host 0.0.0.0 for the LAN)
 ```
 
-Open <http://localhost:8080> (F11: full screen). `?theme=light` for a washed-out projector.
+Open <http://localhost:8080> (F11: full screen). Light theme by default; the header switch (remembered
+in the browser) or `?theme=dark` for the dark one.
 Log: `gateway\data\demo\dashboard.log`. No build step, no internet: uPlot 1.6.32 and the
 Barlow font are vendored in `web/` (licences and SHA-256 in `web/vendor/README.md`), the
 backend is standard-library Python on the stack's venv (`argosec` for the contract,
@@ -61,14 +63,25 @@ reasons and the tamper result, both offline), `gateway/data/aas/aas.json` (`pyth
 
 | # | Screen | Shows | Reacts to |
 |---|---|---|---|
-| a | Vue d'ensemble | site1 / site2 / site3 tiles: online n/m (heartbeats, `.status`), STM32 mode (`boot_safe` / `remote` / `local_fallback`, "injoignable" when offline), hot-tank layers, SOC, heater, KSD301, pump flow, `Q_cold`; pipe_12 flow, supply/return, heat sent/received, last settlement; site3 SIMULÉ with its largest gap; last proof + alerts | `sim`, `netcut` (tile grey, HORS LIGNE), `overclaim` (pipe box red) |
+| a | Vue d'ensemble | chart-first control room, human labels only (ids in the tooltips). **Le réseau**: SVG map, site1/site2 filled squares (hot tank column on a heat scale + top temperature; cold tank on a blue scale), site3 hollow circle (twin), the gateway, Hedera; pipe 1→2 with particles at the flow's speed and "W envoyés · W reçus · L/min"; pipe 1→3 dashed "virtuel"; outline = status (green online, grey offline + "dernière valeur il y a …", amber local mode, red alert); click a node to put its chart forward. **Ce que fait ARGONAUTS**: the last 6 events in plain French (plan applied, period anchored + HashScan, settlement, twin, rejects, board offline / local / back) and the MPC's options ("en attente des données du planificateur" until the planner logs them). **4 charts**, last 10 min, shared time axis and synced hover tooltip: hot tank (4 layers, 55 °C, twin), cold (water, driving temperature, 45 °C, Peltier band), pipe power sent vs received (gap shaded, one chip per settlement period), twin gap (2 °C) + CUSUM. **KPI strip**: SOC hot / cold (indicative), electric power, MPC decisions, last proof INTACT ✓ + HashScan, rejected packets | `tamper` (timeline, gateway red, rejects), `overclaim` (timeline ÉCART, pipe red, red chip), `netcut` (site2 grey, values greyed with their age, timeline), `divergence` (timeline, site3 red, twin chart over 2 °C) |
 | b | Preuve | per period: n records, Merkle root, state, HashScan link, verifier result per batch (UNTOUCHED / TAMPERED: the backend runs `security/verify.py` on the live DB against the mirror node); the tamper demo's result on the DB copy, failing period highlighted; rejected packets with reason and counts | `tamper` |
 | c | Tuyau & règlement | last settlement (sent vs received, loss in its tolerance band, status ok / ÉCART / non mesuré / préchauffage, reason), energy per period with the tolerance band, table with proofs; pipe_13 (twin) apart | `overclaim`, `netcut` |
 | d | Alertes | every alert in one list (settlement_mismatch, twin_divergence, twin_drift, rejects, cutoff_tripped, config refused), the active ones, the demo journal; the newest active alert also runs as a banner on every screen | all |
 | e | IA | planner kind, current plan (requested / applied / measured duty per actuator, accepted / refused), validity, board modes, MPC solve time and active rules (planner.log); hot tank layers with the 55 °C line; measured duties | `sim` (first plan), `netcut` (mode) |
 | f | Jumeau vs réel | per variable: measured vs twin prediction, gap and threshold; CUSUM on \|gap\| with its threshold (Part 2) | `divergence` |
 | g | Machines (AAS) | types → instances from Ons's AAS (`aas.json`): parameters with unit and source / estimated_by / to_measure, the type's variables | `demo.py aas` (rebuilds it) |
-| h | Détail par site | per machine: live values with their tags and a chart (site1, site2, site3) | all |
+| h | Détail par site | the dense site card (all values with their ids, KSD301, SOC with formula, last proof) and the pipe card, then per machine: live values with their tags and a chart (site1, site2, site3) | all |
+
+## Layout rules
+
+CSS grid / flex with min-height and auto rows; no fixed height on a content panel, no
+`overflow: hidden` on a text container, no absolute positioning for layout (only the tooltips).
+Every number is joined to its unit by a non-breaking space; energies under 1 kWh in Wh. Colours:
+heat orange/red, cold blue, AI turquoise, proof violet, ok green, warning amber, alarm red; the
+twin lilac and dashed. One alert = one line in the timeline + a red outline on the element (the
+banner row under the header shows the newest one for 20 s). Checked by
+`pytest dashboard/tests/test_layout.py` (Playwright, `pip install playwright`; it uses the Edge or
+Chrome already installed) with the stack and `demo.py sim` running.
 
 ## Files
 
@@ -78,6 +91,8 @@ reasons and the tamper result, both offline), `gateway/data/aas/aas.json` (`pyth
 | `argodash/state.py` | message handling, no I/O: every subject → state; alerts deduplicated (site1 + site2 copies), raise/clear kept per key, cutoff alerts from verified values, twin gaps, plan acceptance |
 | `argodash/sources.py` | NATS subscriber, SQLite (read-only), log parsers, verifier, AAS reader |
 | `argodash/server.py` | HTTP (static files, `/api/state`) + WebSocket (RFC 6455, standard library) |
-| `web/` | `index.html`, `style.css`, `store.js` (formatting, French wording, SOC, pipe heat: no DOM), `app.js` (screens, charts) |
+| `web/` | `index.html`, `style.css`, `theme.js` (theme before first paint: the CSP forbids inline scripts), `store.js` (formatting with non-breaking spaces, Wh for small energies, French wording and human labels, SOC, pipe heat, colour scales, the timeline: no DOM), `app.js` (screens, map, charts) |
+| `tools/layoutcheck.py` | Playwright layout check of the running dashboard (1920×1080, 1600×900, light + dark): clipped text, overlapping panels / titles / map labels, text < 14 px, key numbers < 28 px, page scroll on the overview, units without a non-breaking space, code ids on the overview. `tests/test_layout.py` runs it (skipped without live data) |
+| `tools/verify_live.py` | launches tamper / overclaim / netcut / divergence and times when each shows in the timeline, on the map and in its chart; screenshots both themes (`docs/runs/2026-11-17/vue/`) |
 | `tools/screenshots.py` | PNG of each screen with headless Edge/Chrome: `python dashboard/tools/screenshots.py --out docs/runs/<date>` |
 | `tests/` | `pytest dashboard/tests` (backend message handling, WebSocket framing, SQLite fallback, log parsers, AAS view) and `store.test.js` (node, run by the same pytest) |

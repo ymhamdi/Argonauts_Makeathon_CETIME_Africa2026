@@ -443,6 +443,15 @@ setpoint frame, `docs/uart.md` §5):
 * `mirror_of`: `null` for a real machine. The twin gets the same setpoint
   (`argonauts.site3.twin_heater_1.setpoint`, `"mirror_of": "heater_1"`): show it in the twin view only.
 
+**Options compared by the MPC (optional, for the overview).** The dashboard reads the planner's log
+(`gateway/data/demo/planner.log`). If, after its `plan ... duties ...` line, the planner logs the
+options it compared with their cost, the overview draws one bar per option, the chosen one
+highlighted ("coût plus bas = meilleur"):
+```
+2026-11-17 10:30:32,415 INFO    edge_ai.planner: options {'pompes 40 %': 1.92, 'pompes 60 %': 1.31} chosen 'pompes 60 %'
+```
+Until then it shows "en attente des données du planificateur" (edge_ai does not log them today).
+
 ## 11. Checklist for the dashboard
 
 - 3 site tiles (`site3` visibly marked as *digital twin*), machines online/offline from `.status`,

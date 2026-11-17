@@ -41,6 +41,7 @@ python scripts\demo.py stop                 # sim + planner + keeper + gateway +
 
 ```powershell
 python scripts\demo.py dashboard            # start (or check) the web dashboard -> http://localhost:8080 (F11: full screen)
+                                             # light theme by default; header switch or ?theme=dark
 python scripts\demo.py dashboard stop       # stop it;  start --no-dashboard: start the stack without it
 python dashboard\serve.py --host 0.0.0.0    # by hand, reachable from another device on the LAN (firewall: TCP 8080)
 ```
