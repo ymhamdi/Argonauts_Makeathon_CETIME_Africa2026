@@ -1,0 +1,44 @@
+#!/usr/bin/env sh
+# Build and run the firmware host tests on a PC (no board, no HAL, no ESP-IDF):
+#   test_uart     firmware/common/uart_proto: CRC, the docs/uart.md example frames byte for byte,
+#                 bad frames dropped and counted, resync
+#   test_window   firmware/esp32/node/main/window.c: the 5 s window on fixed cases, Q_cold example
+#   test_control  firmware/stm32/node/app/control.c: modes, interlocks, clipping, ack statuses
+#   check_window  window.c against security/argosec/window.py on random windows (Python)
+#   uart_vectors.h up to date with docs/uart.md (Python)
+#
+#   Linux / macOS / WSL:  sh firmware/tests/host/build.sh                 (CC=cc by default)
+#   Windows (Git Bash):   CC="python -m ziglang cc" PY=python sh firmware/tests/host/build.sh
+#                         (pip install ziglang; the python of a venv with the stack installed:
+#                          pip install -e "./security[tools]" -e ./gateway)
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+FW=$(cd "$HERE/../.." && pwd)
+CC=${CC:-cc}
+PY=${PY:-python3}
+OUT=${OUT:-$HERE/build}
+mkdir -p "$OUT"
+# gnu11: what the ARM GCC / ESP-IDF builds use; warnings are errors
+FLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -Wshadow -Wconversion -Wno-sign-conversion \
+  -I$FW/common/uart_proto -I$FW/esp32/node/main -I$FW/stm32/node/app -I$HERE"
+UP="$FW/common/uart_proto/uart_proto.c"
+WIN="$FW/esp32/node/main/window.c"
+CTL="$FW/stm32/node/app/control.c"
+EXE=""
+case "$CC" in *zig*) EXE=".exe" ;; esac
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe" ;; esac
+
+$CC $FLAGS "$HERE/test_uart.c" "$UP" -o "$OUT/test_uart$EXE" -lm
+$CC $FLAGS "$HERE/test_window.c" "$UP" "$WIN" -o "$OUT/test_window$EXE" -lm
+$CC $FLAGS "$HERE/test_control.c" "$UP" "$CTL" -o "$OUT/test_control$EXE" -lm
+$CC $FLAGS "$HERE/host_window.c" "$UP" "$WIN" -o "$OUT/host_window$EXE" -lm
+echo "built in $OUT"
+
+fail=0
+"$OUT/test_uart$EXE" || fail=1
+"$OUT/test_window$EXE" || fail=1
+"$OUT/test_control$EXE" || fail=1
+$PY "$HERE/gen_uart_vectors.py" --check || fail=1
+$PY "$HERE/check_window.py" "$OUT/host_window$EXE" --windows 600 || fail=1
+if [ "$fail" -eq 0 ]; then echo "ALL HOST TESTS PASS"; else echo "HOST TESTS FAILED"; fi
+exit "$fail"
