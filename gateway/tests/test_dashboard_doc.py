@@ -36,7 +36,7 @@ def key_of(d):
         return "record"
     if d.get("kind") in ("batch", "settlement"):
         return f"proof:{d['kind']}"
-    if d.get("type") in ("settlement_mismatch", "twin_divergence"):
+    if d.get("type") in ("settlement_mismatch", "twin_divergence", "twin_drift"):
         return d["type"]
     if "body" in d:
         return "envelope"
@@ -87,7 +87,7 @@ def test_every_doc_example_has_exactly_the_published_fields(settings, devices):
             inner = msg["settlement" if "settlement" in msg else "record"]
             real.setdefault(key_of(msg) + ":inner", set(inner))
     examples = doc_examples()
-    assert len(examples) == 13
+    assert len(examples) == 14
     seen = set()
     for ex in examples:
         k = key_of(ex)

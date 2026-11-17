@@ -819,6 +819,12 @@
         "L/min": 0.3,
         "ratio": 0.1
       },
+      "drift_cusum": {
+        "degC": {"margin": 1.0, "threshold": 12.0},
+        "W": {"margin": 12.5, "threshold": 150.0},
+        "L/min": {"margin": 0.15, "threshold": 1.8},
+        "ratio": {"margin": 0.05, "threshold": 0.6}
+      },
       "machines": [
         {
           "id": "twin_heater_1",

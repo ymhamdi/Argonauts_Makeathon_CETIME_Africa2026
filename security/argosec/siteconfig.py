@@ -565,6 +565,16 @@ def _check_machines(dep, carriers, known_kids) -> tuple[list[str], dict[str, tup
         site_ids.add(s["id"])
         if "divergence_thresholds" in s and s["source"] != "simulated":
             errors.append(f"{s['id']}: divergence_thresholds only make sense on a simulated (twin) site")
+        if "drift_cusum" in s and s["source"] != "simulated":
+            errors.append(f"{s['id']}: drift_cusum only makes sense on a simulated (twin) site")
+        for unit, c in (s.get("drift_cusum") or {}).items():
+            thr = (s.get("divergence_thresholds") or {}).get(unit)
+            if thr is None:
+                errors.append(f"{s['id']}: drift_cusum[{unit!r}] without a divergence threshold for that unit "
+                              "(the unit is not compared)")
+            elif c["margin"] >= thr:
+                errors.append(f"{s['id']}: drift_cusum[{unit!r}] margin {c['margin']} must be below the divergence "
+                              f"threshold {thr} (a drift is a residual smaller than a divergence)")
         n_amb = sum(1 for m in s["machines"] if m["type"] == AMBIENT_TYPE)
         if n_amb != 1:
             errors.append(f"{s['id']}: needs exactly one {AMBIENT_TYPE} machine (T_amb per site), has {n_amb}")

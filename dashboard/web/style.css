@@ -930,3 +930,12 @@ a {
   grid-template-columns: 3.5em 9em auto 1fr;
   align-items: center;
 }
+
+.twin-card .cusum-area {
+  flex: 0 0 64px;
+  min-height: 64px;
+  border-top: 1px dashed var(--grid);
+}
+.twin-card.drift {
+  outline: 3px solid var(--caution);
+}

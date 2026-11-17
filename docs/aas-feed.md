@@ -18,9 +18,9 @@ matches the site, values match the contract types, clock within 5 min, sequence 
 not replayed. Forged, altered, replayed or wrong-machine packets never appear on this
 subject. Only the gateway can publish it.
 
-Real message (16 Nov, running stack):
+Real message (16 Nov, running stack; `contract_hash` updated on 17 Nov: v4 + the twin's `drift_cusum`):
 ```json
-{"v": 1, "kid": "esp32-01", "site": "site1", "machine": "heater_1", "source": "measured", "seq": 21087, "ts": 1794824909346, "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==", "verified": {"at": 1794824909400, "gateway_version": "0.3.0", "contract_hash": "74f93bfbd93717170503b53a70059f556de1789842b30376ca91b82a11210c5e", "below_range": []}}
+{"v": 1, "kid": "esp32-01", "site": "site1", "machine": "heater_1", "source": "measured", "seq": 21087, "ts": 1794824909346, "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==", "verified": {"at": 1794824909400, "gateway_version": "0.3.0", "contract_hash": "1a2f4f4cee7094783b3f1e9f6684f3ed435a058102bf24df66202410abd3e9be", "below_range": []}}
 ```
 
 | Field | Meaning |

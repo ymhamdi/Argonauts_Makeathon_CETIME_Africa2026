@@ -153,7 +153,7 @@
       case "twin_drift":
         return a.state === "cleared"
           ? `Dérive du jumeau terminée : ${a.machine}.${a.variable} (CUSUM revenu à ${num(a.cusum, 2)})`
-          : `Dérive lente du jumeau : ${a.machine}.${a.variable}, CUSUM ${num(a.cusum, 2)} > seuil ${num(a.threshold, 1)} ${unit(a.unit)}·échantillons`;
+          : `Dérive lente du jumeau : ${a.machine}.${a.variable}, écart persistant ${num(Math.abs(a.diff), 2)} ${unit(a.unit)} (sous le seuil de divergence), CUSUM ${num(a.cusum, 1)} > ${num(a.threshold, 1)}`;
       case "security_reject":
         return `Paquet rejeté (${a.kid || "clé illisible"}) : ${REJECT_FR[a.reason] || a.reason}`;
       case "cutoff_tripped":

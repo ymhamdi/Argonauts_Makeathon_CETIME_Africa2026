@@ -449,9 +449,9 @@
 
   // ------------------------------------------------------------------ f. twin vs real
   const TWIN_CARDS = [
-    ["twin_tank_hot_1", "T_top"], ["twin_tank_hot_1", "T_upper"], ["twin_tank_hot_1", "T_lower"], ["twin_tank_hot_1", "T_bot"],
-    ["twin_tank_cold_1", "T_cold"], ["twin_heater_1", "P_heater"], ["twin_chiller_1", "Q_cold"], ["twin_chiller_1", "P_peltier"],
-    ["meter_in_3", "flow"], ["meter_in_3", "T_supply"], ["twin_heater_1", "duty"], ["twin_chiller_1", "Q_drive"],
+    ["twin_tank_hot_1", "T_top"], ["twin_tank_hot_1", "T_upper"], ["twin_tank_hot_1", "T_bot"],
+    ["twin_tank_cold_1", "T_cold"], ["twin_heater_1", "P_heater"], ["twin_chiller_1", "Q_cold"],
+    ["meter_in_3", "flow"], ["meter_in_3", "T_supply"], ["twin_heater_1", "duty"],
   ];
   function twinCards() {
     return TWIN_CARDS.filter(([t, v]) => contract.machines[t] && (contract.machines[t].variables || {})[v]);
@@ -466,7 +466,7 @@
     const grid = $("twin-grid");
     const cards = twinCards();
     if (grid.children.length !== cards.length) {
-      grid.innerHTML = cards.map(([t, v]) => `<div class="panel twin-card" id="tc-${t}-${v}"><div class="hd"></div><div class="legend-line"></div><div class="plot-area" id="tp-${t}-${v}"></div></div>`).join("");
+      grid.innerHTML = cards.map(([t, v]) => `<div class="panel twin-card" id="tc-${t}-${v}"><div class="hd"></div><div class="legend-line"></div><div class="plot-area" id="tp-${t}-${v}"></div>${cus ? `<div class="plot-area cusum-area" id="tq-${t}-${v}"></div>` : ""}</div>`).join("");
     }
     for (const [t, v] of cards) {
       const el = $(`tc-${t}-${v}`);
@@ -478,8 +478,9 @@
       const u = unitOf(t, v);
       el.querySelector(".hd").innerHTML = `<span><b>${esc(real)}.${esc(v)}</b> <span class="muted">${esc(S.varLabel(v))}</span></span>
         <span class="gap ${g && Math.abs(g.diff) > g.threshold ? "tone-caution" : ""}">${g ? (g.diff >= 0 ? "+" : "") + esc(S.fmt(g.diff, u, u === "ratio" ? 0 : 2)) : "—"}</span>`;
+      el.classList.toggle("drift", !!(c && c.over));
       el.querySelector(".legend-line").innerHTML = `<span><i style="background:${css("--ink")}"></i>mesuré</span><span><i style="background:${css("--sim")}"></i>jumeau (prédiction)</span>
-        <span>seuil ±${g ? esc(S.fmt(g.threshold, u, 1)) : "—"}</span>${c ? `<span><i style="background:${css("--caution")}"></i>CUSUM ${esc(S.num(c.s, 2))} / ${esc(S.num(c.threshold, 1))}</span>` : ""}`;
+        <span>seuil ±${g ? esc(S.fmt(g.threshold, u, 1)) : "—"}</span>${c ? `<span class="${c.over ? "tone-caution" : ""}"><i style="background:${css("--caution")}"></i>CUSUM ${esc(S.num(c.s, 2))} / seuil ${esc(S.num(c.threshold, 1))} (marge ${esc(S.num(c.margin, u === "L/min" || u === "ratio" ? 2 : 1))})</span>` : ""}`;
     }
   }
 
@@ -613,7 +614,7 @@
           legend: { show: false },
           cursor: { show: false },
           scales: { x: { time: true }, y: spec.y ? { range: () => spec.y } : { auto: true } },
-          axes: [Object.assign(axis(), { values: fmtT, space: 90, grid: { show: false } }),
+          axes: [Object.assign(axis(), { values: fmtT, space: 90, grid: { show: false } }, spec.noX ? { show: false, size: 0 } : {}),
             Object.assign({ size: spec.yFmt ? 70 : 54 }, axis(), spec.yFmt ? { values: (u, sp) => sp.map(spec.yFmt) } : {})],
           series: [{}, ...spec.series.map((s) => Object.assign({ width: 2, points: { show: false }, spanGaps: spec.spanGaps !== false }, s))],
           bands: spec.bands || [],
@@ -717,7 +718,21 @@
           { label: "jumeau", stroke: css("--sim"), width: 2, dash: [6, 4] },
         ];
         draw(`tw-${t}-${v}`, $(`tp-${t}-${v}`), { series, data: [ts, col(rr), col(rt)] });
-        void rg;
+        const cq = $(`tq-${t}-${v}`);
+        const cc = ((state.cusum || {})[t] || {})[v];
+        if (cq && cc) {
+          const sc = S.column(rg, "cusum:" + v);
+          draw(`twq-${t}-${v}`, cq, {
+            series: [
+              { label: "CUSUM", stroke: css("--caution"), width: 2 },
+              { label: "seuil", stroke: css("--warning"), width: 1.5, dash: [8, 6] },
+              { label: "levée", stroke: css("--ink-2"), width: 1, dash: [3, 5] },
+            ],
+            data: [rg.t, sc, constLine(rg.t, cc.threshold), constLine(rg.t, cc.threshold / 2)],
+            y: [0, cc.threshold * 1.6],
+            noX: true,
+          });
+        }
       }
     }
     if (screen === "tuyau") {

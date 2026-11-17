@@ -18,6 +18,14 @@ from typing import Any, Callable
 
 from argosec.siteconfig import machine_index, site_index
 
+try:                                   # the gateway's CUSUM law (curve = alert logic)
+    from argogw.twin import CUSUM_CLEAR, cusum_step
+except ImportError:                    # gateway package not installed: same law, kept in sync by a test
+    CUSUM_CLEAR = 0.5
+
+    def cusum_step(s, residual, margin, threshold, clip=math.inf):
+        return min(1.5 * threshold, max(0.0, s + min(abs(residual), clip) - margin))
+
 HISTORY_S = 900            # history kept per series (s of message time)
 ONLINE_HB_S = 15.0         # no heartbeat for this long: offline (the gateway uses 15 s too)
 STATUS_FRESH_S = 45.0      # `.status` is republished every 30 s
@@ -27,7 +35,6 @@ KEEP_SETTLEMENTS = 40
 KEEP_ALERTS = 150
 KEEP_REJECTS = 150
 KEEP_PLANS = 12
-CUSUM_DEFAULT = None       # filled from the contract when the twin site declares `drift_cusum`
 
 
 def _num(v: Any) -> bool:
@@ -175,7 +182,7 @@ class DashState:
         self._point(machine, ts, values)
         if self.idx[machine]["type"] == "heater" and "cutoff_tripped" in values:
             self._cutoff(site, machine, bool(values["cutoff_tripped"]), ts)
-        self._twin_gap(machine, ts)
+        self._twin_gap(machine, ts, set(values))
         return True
 
     def _cutoff(self, site, machine, tripped: bool, ts: int) -> None:
@@ -190,7 +197,7 @@ class DashState:
             self._alert({"type": "cutoff_tripped", "state": "cleared", "severity": "info", "site": site,
                          "machine": machine, "ts": ts, "source": "verified"}, f"{key}:clear:{ts}")
 
-    def _twin_gap(self, machine: str, ts: int) -> None:
+    def _twin_gap(self, machine: str, ts: int, fresh: set[str] = frozenset()) -> None:
         pairs = ([(machine, self.twin_of[machine])] if machine in self.twin_of
                  else [(t, machine) for t in self.twins_of.get(machine, [])])
         for twin, real in pairs:
@@ -208,20 +215,23 @@ class DashState:
                 self.gaps.setdefault(twin, {})[var] = g
                 point[var] = diff
                 c = spec.get("cusum")
-                if c:
-                    self._cusum_step(twin, var, abs(diff), c, g["ts"])
+                if c and machine == twin and var in fresh:      # one step per twin reading, like the gateway
+                    self._cusum_step(twin, var, diff, c, spec["threshold"], g["ts"])
+                if c and var in self.cusum.get(twin, {}):
                     point[f"cusum:{var}"] = self.cusum[twin][var]["s"]
             if point:
                 self._point(f"gap:{twin}", max(a["ts"], b["ts"]), point)
 
-    def _cusum_step(self, twin: str, var: str, r: float, c: dict, ts: int) -> None:
-        """One-sided CUSUM on |real - twin|, same law as the gateway (argogw.twin): the
-        dashboard draws the curve, the gateway raises the alert."""
-        st = self.cusum.setdefault(twin, {}).setdefault(var, {"s": 0.0, "ts": ts})
-        if ts <= st["ts"] and st.get("n"):
-            return
-        st["s"] = round(max(0.0, st["s"] + r - float(c["margin"])), 4)
-        st.update(ts=ts, n=st.get("n", 0) + 1, margin=float(c["margin"]), threshold=float(c["threshold"]))
+    def _cusum_step(self, twin: str, var: str, r: float, c: dict, div_thr: float, ts: int) -> None:
+        """One-sided CUSUM on |real - twin|, the gateway's law (argogw.twin.cusum_step): the
+        dashboard draws the curve, the gateway raises the twin_drift alert."""
+        st = self.cusum.setdefault(twin, {}).setdefault(var, {"s": 0.0, "ts": ts, "n": 0})
+        if ts <= st["ts"] and st["n"]:
+            return                                         # replayed / buffered twin reading
+        h, k = float(c["threshold"]), float(c["margin"])
+        st["s"] = round(cusum_step(st["s"], r, k, h, div_thr), 4)
+        st["over"] = st["s"] > h or (st.get("over", False) and st["s"] >= CUSUM_CLEAR * h)
+        st.update(ts=ts, n=st["n"] + 1, margin=k, threshold=h)
 
     def _heartbeat(self, site, machine, d, rx) -> bool:
         if machine not in self.idx:

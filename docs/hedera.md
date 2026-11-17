@@ -72,5 +72,12 @@ message **#282** (consensus `1794851148.741098461`,
 Periods before it were checked against v3 (`cc233aa5…`, kept as
 `contract/legacy/site.v3.json` for audits).
 
+**17 Nov: twin drift parameters.** The twin site gained `drift_cusum` (CUSUM margin and
+threshold per unit, `docs/models.md` §4); nothing else changed (records, settlements and keys
+are unaffected, older periods verify with the same file). The gateway anchored the new hash at
+start-up: message **#1683** (consensus `1794880720.335750982`,
+[HashScan](https://hashscan.io/testnet/transaction/1794880720.335750982))
+`{"type":"config","kind":"site","sha256":"1a2f4f4cee7094783b3f1e9f6684f3ed435a058102bf24df66202410abd3e9be"}`.
+
 These are **dev keys** (Makeathon testnet). Real boards get new keys at commissioning
 (`keytool.py gen --rotate`), which the gateway registers again.

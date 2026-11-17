@@ -10,7 +10,9 @@
     python scripts/demo.py overclaim    # site1 over-claims the pipe heat -> settlement MISMATCH, flagged
     python scripts/demo.py netcut       # node 2 off the network 75 s: offline, STM32 local_fallback,
                                         #   back online -> remote, no seq lost
-    python scripts/demo.py divergence   # the twin drifts -> twin_divergence raised, then cleared
+    python scripts/demo.py divergence   # the twin jumps +4 degC -> twin_divergence raised, then cleared
+    python scripts/demo.py drift        # the twin drifts +1.2 degC (under the 2 degC threshold) -> twin_drift
+                                        #   (CUSUM) raised after ~1.5 min, no divergence; then cleared
     python scripts/demo.py badconfig    # invalid site.json (chiller needs 75 degC) -> rejected with reason
     python scripts/demo.py status       # what is running, last proofs, outbox, devices
     python scripts/demo.py dashboard [start|stop]   # the web dashboard (http://localhost:8080), also started by start
@@ -615,6 +617,40 @@ def cmd_divergence(a, R: L.Results) -> None:
     obs.close()
 
 
+# ============================================================================= drift (CUSUM)
+def cmd_drift(a, R: L.Results) -> None:
+    """A slow fault: the twin's hot tank is off by +offset degC, UNDER the 2 degC divergence
+    threshold, so no twin_divergence; the CUSUM on |twin - measured| (site3 drift_cusum in
+    site.json, docs/models.md section 4) accumulates and raises twin_drift, then clears."""
+    if "site3" not in _sim_sites():
+        R.check(False, "twin (site3) running", "start it first: python scripts/demo.py sim")
+        return
+    obs = L.Observer()
+    mark = obs.mark()
+    is_alert = lambda s, d, t, st: (s.endswith(".alert") and isinstance(d, dict)  # noqa: E731
+                                    and d.get("type") == t and d.get("state") == st)
+    t0 = time.time()
+    L.control(twin_offset=a.offset)
+    _event("drift", phase="début", detail=f"jumeau biaisé de +{a.offset:g} °C (sous le seuil de divergence)")
+    R.info(f"twin hot tank biased by +{a.offset:g} degC: under the 2 degC divergence threshold (waiting <= {a.wait:g} s)")
+    up = obs.wait(lambda s, d: is_alert(s, d, "twin_drift", "raised"), a.wait, mark)
+    if R.check(up is not None, "twin_drift RAISED (CUSUM over its threshold)",
+               f"after {time.time() - t0:.0f} s" if up else f"none in {a.wait:g} s"):
+        d = up[2]
+        R.info(f"{d['machine']}.{d['variable']}: residual {d['diff']} {d['unit']}, CUSUM {d['cusum']} > {d['threshold']} "
+               f"(margin {d['margin']})")
+    div = obs.find(lambda s, d: is_alert(s, d, "twin_divergence", "raised"), mark)
+    R.check(not div, "no twin_divergence meanwhile (the residual stayed under 2 degC)",
+            "" if not div else f"{len(div)} divergence alert(s): bias too large for this run, try --offset 1.0")
+    mark = obs.mark()
+    L.control(twin_offset=0)
+    _event("drift", phase="fin", detail="biais retiré")
+    down = obs.wait(lambda s, d: is_alert(s, d, "twin_drift", "cleared"), a.wait, mark)
+    R.check(down is not None, "twin back to its normal error: twin_drift CLEARED",
+            f"{time.time() - t0:.0f} s after the start" if down else f"not cleared in {a.wait:g} s")
+    obs.close()
+
+
 # ============================================================================= badconfig
 def cmd_badconfig(a, R: L.Results) -> None:
     path = a.file or "contract/site.invalid.example.json"
@@ -731,7 +767,7 @@ def cmd_stop(a, R: L.Results) -> None:
         R.check(r.returncode == 0, "NATS + Neo4j containers stopped (data kept in Docker volumes)")
 
 
-STEPS = ["start", "sim", "aas", "opcua", "tamper", "overclaim", "netcut", "divergence", "badconfig", "status"]
+STEPS = ["start", "sim", "aas", "opcua", "tamper", "overclaim", "netcut", "divergence", "drift", "badconfig", "status"]
 
 
 def cmd_all(a, R: L.Results) -> None:
@@ -752,7 +788,8 @@ def Results_for(step: str, a) -> L.Results:
     defaults = dict(native_nats=a.native_nats, no_planner=False, planner=getattr(a, "planner", "standin"),
                     forecaster=None, real=getattr(a, "real", None), no_opcua=False, no_dashboard=False, nodes=None, pct=30.0,
                     site="site2", down=75.0,
-                    offset=4.0, file=None, links=False, stack=False)
+                    offset=1.2 if step == "drift" else 4.0, file=None, links=False, stack=False, action="start",
+                    wait=240.0)
     COMMANDS[step](argparse.Namespace(**defaults), sub)
     return sub
 
@@ -760,7 +797,7 @@ def Results_for(step: str, a) -> L.Results:
 COMMANDS = {"start": cmd_start, "sim": cmd_sim, "tamper": cmd_tamper, "overclaim": cmd_overclaim,
             "netcut": cmd_netcut, "divergence": cmd_divergence, "badconfig": cmd_badconfig,
             "status": cmd_status, "stop": cmd_stop, "all": cmd_all, "aas": cmd_aas, "opcua": cmd_opcua,
-            "dashboard": cmd_dashboard}
+            "dashboard": cmd_dashboard, "drift": cmd_drift}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -789,6 +826,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--down", type=float, default=75.0,
                    help="seconds off the network (>= 15: offline; >= 65: STM32 local_fallback)")
     sp.add_parser("divergence").add_argument("--offset", type=float, default=4.0)
+    p = sp.add_parser("drift")
+    p.add_argument("--offset", type=float, default=1.2, help="degC added to the twin's hot tank (under 2 degC)")
+    p.add_argument("--wait", type=float, default=240.0, help="seconds to wait for raised, then for cleared")
     sp.add_parser("badconfig").add_argument("--file")
     sp.add_parser("status").add_argument("--links", action="store_true", help="look up HashScan links (mirror node)")
     sp.add_parser("stop").add_argument("--stack", action="store_true", help="also stop the NATS/Neo4j containers")

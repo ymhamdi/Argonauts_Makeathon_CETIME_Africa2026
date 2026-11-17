@@ -103,6 +103,80 @@ def test_simulated_twin_stays_within_thresholds_unless_offset():
             ts = int((T0 + 5 * i) * 1000)
             for m in v:
                 out += tm.observe(m, v[m], ts, ts)
-        return sorted((a["twin"], a["variable"]) for a in out if a["state"] == "raised")
-    assert raised(0.0) == []
-    assert raised(4.0) == [("twin_tank_hot_1", "T_top"), ("twin_tank_hot_1", "T_upper")]
+        return sorted((a["type"], a["twin"], a["variable"]) for a in out if a["state"] == "raised")
+    assert raised(0.0) == []            # 5 min of the nominal simulator: no divergence and no drift
+    got = raised(4.0)
+    assert [x for x in got if x[0] == "twin_divergence"] == [("twin_divergence", "twin_tank_hot_1", "T_top"),
+                                                             ("twin_divergence", "twin_tank_hot_1", "T_upper")]
+    assert {x[2] for x in got if x[0] == "twin_drift"} <= {"T_top", "T_upper"}    # sustained 4 degC: drift too
+
+
+# ----------------------------------------------------------------------------- twin drift (CUSUM)
+def test_cusum_step_law():
+    from argogw.twin import cusum_step
+    assert cusum_step(0.0, 0.6, 1.0, 12.0) == 0.0            # normal twin error: nothing accumulates
+    assert cusum_step(3.0, -1.5, 1.0, 12.0) == 3.5           # |residual|, sign does not matter
+    assert cusum_step(17.9, 5.0, 1.0, 12.0) == 18.0          # capped at 1.5 x threshold
+    assert cusum_step(0.0, 115.0, 12.5, 150.0, clip=25.0) == 12.5   # a jump counts as the divergence threshold
+
+
+def test_plan_change_transients_do_not_raise_a_drift():
+    """Measured live (17 Nov): when a new plan arrives the twin's mirrored setpoint lands one
+    sample off the real one, P_heater differs by up to 115 W and duty by 0.38 for 1-2 samples."""
+    tm = TwinMonitor(DEP)
+    out = []
+    for k, (real, twin) in enumerate([(160.0, 45.0), (160.0, 50.0)] + [(160.0, 160.5)] * 10):
+        t = k * 5000
+        tm.observe("heater_1", {"P_heater": real, "duty": 0.55}, t, t)
+        out += tm.observe("twin_heater_1", {"P_heater": twin, "duty": 0.17 if k < 2 else 0.55}, t + 500, t + 500)
+    assert [a["type"] for a in out] == ["twin_divergence", "twin_divergence", "twin_divergence", "twin_divergence"]
+    assert tm.cusum[("twin_heater_1", "P_heater")] == 0.0 and tm.cusum[("twin_heater_1", "duty")] == 0.0
+
+
+def drift_run(tm, twin_top, real_top=50.0, start=0, n=1):
+    """n twin readings 5 s apart against a fresh real reading; returns the alerts."""
+    out = []
+    for k in range(n):
+        t = start + k * 5000
+        tm.observe("tank_hot_1", {"T_top": real_top}, t, t)
+        out += tm.observe("twin_tank_hot_1", {"T_top": twin_top}, t + 1000, t + 1000)
+    return out
+
+
+def test_slow_drift_below_the_divergence_threshold_raises_twin_drift_then_clears():
+    tm = TwinMonitor(DEP)
+    # 1.5 degC: under the 2 degC divergence threshold, above the 1 degC margin -> +0.5 per twin reading
+    got = drift_run(tm, 51.5, n=24)
+    assert got == [] and tm.cusum[("twin_tank_hot_1", "T_top")] == 12.0      # 24 x 0.5: not above 12 yet
+    [a] = drift_run(tm, 51.5, start=24 * 5000, n=1)
+    assert a == {**a, "type": "twin_drift", "state": "raised", "severity": "warning", "machine": "tank_hot_1",
+                 "twin": "twin_tank_hot_1", "variable": "T_top", "unit": "degC", "threshold": 12.0, "margin": 1.0,
+                 "cusum": 12.5, "diff": 1.5}
+    assert not tm.active                                                       # never a divergence
+    # back to the normal twin error (0.3 degC): -0.7 per reading, cleared under 6 after 10 readings
+    assert drift_run(tm, 50.3, start=25 * 5000, n=9) == []
+    [c] = drift_run(tm, 50.3, start=34 * 5000, n=1)
+    assert c["type"] == "twin_drift" and c["state"] == "cleared" and c["severity"] == "info" and c["cusum"] < 6
+
+
+def test_drift_steps_once_per_twin_reading_not_per_real_reading():
+    tm = TwinMonitor(DEP)
+    tm.observe("twin_tank_hot_1", {"T_top": 52.0}, 0, 0)
+    for k in range(5):                                                         # the real side updates 5 times
+        tm.observe("tank_hot_1", {"T_top": 50.5}, 1000 + k, 1000 + k)
+    assert tm.cusum.get(("twin_tank_hot_1", "T_top"), 0.0) == 0.0
+    tm.observe("twin_tank_hot_1", {"T_top": 52.0}, 2000, 2000)
+    assert tm.cusum[("twin_tank_hot_1", "T_top")] == 0.5
+
+
+def test_drift_cusum_only_on_twin_sites_and_margin_below_threshold():
+    import copy
+
+    from argosec.siteconfig import validate_site
+    dep = copy.deepcopy(DEP)
+    dep["sites"][0]["drift_cusum"] = {"degC": {"margin": 1.0, "threshold": 12.0}}
+    assert any("drift_cusum only makes sense" in e for e in validate_site(dep))
+    dep = copy.deepcopy(DEP)
+    twin = next(s for s in dep["sites"] if s["source"] == "simulated")
+    twin["drift_cusum"]["degC"]["margin"] = 2.5
+    assert any("must be below the divergence threshold" in e for e in validate_site(dep))

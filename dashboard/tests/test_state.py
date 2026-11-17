@@ -307,3 +307,19 @@ def test_aas_view_types_and_instances():
     assert {i["name"] for i in heater["instances"]} == {"heater_1", "twin_heater_1"}
     p_nom = next(p for p in heater["instances"][0]["parameters"] if p["name"] == "P_nominal")
     assert p_nom["unit"] == "W" and p_nom.get("source")
+
+
+def test_cusum_curve_follows_the_gateway_law_one_step_per_twin_reading(st):
+    from argogw.twin import TwinMonitor
+    tm = TwinMonitor(DEP)
+    for k in range(30):
+        t = T0 + k * 5000
+        for m, kid, src, v in (("tank_hot_1", "esp32-01", "measured", 50.0),
+                               ("twin_tank_hot_1", "esp32-03", "simulated", 51.6)):
+            st.handle(f"argonauts.x.{m}.verified", env(m, {"T_top": v}, t + (500 if src == "simulated" else 0), k + 1,
+                                                    kid, src))
+            tm.observe(m, {"T_top": v}, t + (500 if src == "simulated" else 0), t)
+    c = st.summary()["cusum"]["twin_tank_hot_1"]["T_top"]
+    assert c["s"] == round(tm.cusum[("twin_tank_hot_1", "T_top")], 4) == 18.0     # 30 x 0.6, at the cap
+    assert c["threshold"] == 12.0 and c["margin"] == 1.0 and c["over"] is True
+    assert any("cusum:T_top" in v for _, v in st.series["gap:twin_tank_hot_1"])
