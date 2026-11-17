@@ -4,6 +4,8 @@
 #                 bad frames dropped and counted, resync
 #   test_window   firmware/esp32/node/main/window.c: the 5 s window on fixed cases, Q_cold example
 #   test_control  firmware/stm32/node/app/control.c: modes, interlocks, clipping, ack statuses
+#   fuzz_setpoint the ESP32 setpoint JSON parser on 300 000 mutated keeper messages (rebuild it
+#                 with -fsanitize=address,undefined to catch memory errors: see its header)
 #   check_window  window.c against security/argosec/window.py on random windows (Python)
 #   uart_vectors.h up to date with docs/uart.md (Python)
 #
@@ -37,6 +39,7 @@ $CC $FLAGS -DWIN_JSON_MAX=40 "$HERE/test_window.c" "$UP" "$WIN" -o "$OUT/test_wi
 $CC $FLAGS "$HERE/test_control.c" "$UP" "$CTL" -o "$OUT/test_control$EXE" -lm
 $CC $FLAGS "$HERE/test_stm32_app.c" "$UP" "$CTL" "$APP" "$SENS" -o "$OUT/test_stm32_app$EXE" -lm
 $CC $FLAGS "$HERE/test_esp32_app.c" "$UP" "$LOGIC" -o "$OUT/test_esp32_app$EXE" -lm
+$CC $FLAGS "$HERE/fuzz_setpoint.c" "$UP" "$LOGIC" -o "$OUT/fuzz_setpoint$EXE" -lm
 $CC $FLAGS "$HERE/host_window.c" "$UP" "$WIN" -o "$OUT/host_window$EXE" -lm
 echo "built in $OUT"
 
@@ -47,6 +50,7 @@ fail=0
 "$OUT/test_control$EXE" || fail=1
 "$OUT/test_stm32_app$EXE" || fail=1
 "$OUT/test_esp32_app$EXE" || fail=1
+"$OUT/fuzz_setpoint$EXE" 300000 || fail=1
 $PY "$HERE/gen_uart_vectors.py" --check || fail=1
 $PY "$HERE/check_window.py" "$OUT/host_window$EXE" --windows 600 || fail=1
 if [ "$fail" -eq 0 ]; then echo "ALL HOST TESTS PASS"; else echo "HOST TESTS FAILED"; fi
