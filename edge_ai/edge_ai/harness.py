@@ -29,7 +29,7 @@ import random
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -115,7 +115,10 @@ def provenance() -> dict:
 
 
 def run(policy: str, hours: float, seed: int, t0: int, tariff: Tariff, flat: Tariff, theta_scale: float = 1.0,
-        cfg_over: Optional[dict] = None, every_csv_s: int = 60) -> dict:
+        cfg_over: Optional[dict] = None, every_csv_s: int = 60, fouling: Optional[dict] = None) -> dict:
+    """fouling = {"pct", "start_h", "ramp_h"}: INJECTED fault for the descaling test, the plant's true
+    UA_drive falls linearly by pct % from start_h over ramp_h (PlantSim's own code is not modified:
+    its frozen RigParams is replaced between windows)."""
     PlantSim, DEMO_PLAN = _import_plantsim()
     spec = RigSpec.from_contract()
     cfg = dict(load_json(CONFIG_DIR / "planner.json"))
@@ -140,6 +143,8 @@ def run(policy: str, hours: float, seed: int, t0: int, tariff: Tariff, flat: Tar
          "interlock_windows": {"heater_inhibit": 0, "chiller_inhibit": 0, "ksd301_open": 0},
          "mode_windows": {}, "decisions": 0, "decision_failures": 0, "solve_s": [], "slack_K_max": {},
          "rules": {"cutoff_forced_heater_off": 0, "chiller_gated_step0": 0, "above_ceiling_heater_off": 0}, "keeper_rejected": 0}
+    m["alerts"] = []
+    ua0 = plant.rig.p.UA_drive
     rows = []
     stm = plant.stm
     dev_hot, dev_cold = plant.board_of[spec.heater], plant.board_of[spec.chiller]
@@ -164,10 +169,17 @@ def run(policy: str, hours: float, seed: int, t0: int, tariff: Tariff, flat: Tar
                 for mach, v in plan.items():
                     keeper.request(mach, float(v), ttl, t)
         keeper.tick(t, plant)
+        if fouling:
+            x = min(max((t - t0 - fouling["start_h"] * 3600) / (fouling["ramp_h"] * 3600), 0.0), 1.0)
+            plant.rig.p = replace(plant.rig.p, UA_drive=ua0 * (1.0 - fouling["pct"] / 100.0 * x))
         e0 = dict(plant.energy)
         vals = plant.window(t + WINDOW_S)
         t += WINDOW_S
         planner.ingest(vals, t)
+        for a in planner.pop_alerts():
+            m["alerts"].append({"h": round((t - t0) / 3600, 2), "state": a["state"], "drop_pct": a["drop_pct"],
+                                "true_drop_pct": round(100 * (1 - plant.rig.p.UA_drive / ua0), 1),
+                                "slope_ci95": a["slope_ci95"]})
         # ---- ground truth from the plant
         e1 = plant.energy
         dJ = lambda k: e1.get(k, 0.0) - e0.get(k, 0.0)  # noqa: E731
@@ -214,7 +226,8 @@ def run(policy: str, hours: float, seed: int, t0: int, tariff: Tariff, flat: Tar
                          **{f"duty_{a}": float(plant.duty.get(a, 0.0)) for a in spec.actuators},
                          "P_heater_W": dJ("P_heater") / WINDOW_S, "P_peltier_W": dJ("P_peltier") / WINDOW_S,
                          "Q_cold_emulated_W": qc, "price": float(tariff.price(mid)),
-                         "mode_hot": plant.modes()[dev_hot], "mode_cold": plant.modes()[dev_cold]})
+                         "mode_hot": plant.modes()[dev_hot], "mode_cold": plant.modes()[dev_cold],
+                         "UA_drive_true": plant.rig.p.UA_drive, "UA_drive_est": planner.est.theta.UA_drive})
     m["keeper_rejected"] = keeper.rejected
     n_win = m["time_s"] / WINDOW_S
     m["duty_mean"] = {a: m["duty_sum"].pop(a) / n_win for a in list(m["duty_sum"])}
@@ -227,16 +240,23 @@ def run(policy: str, hours: float, seed: int, t0: int, tariff: Tariff, flat: Tar
     m["final_theta"] = planner.est.theta.to_dict()
     m["rls_updates"] = planner.est.n_updates
     return {"policy": policy, "theta_scale": theta_scale, "period_s": period, "metrics": m, "series": rows,
-            "bands": bands.__dict__}
+            "bands": bands.__dict__, "horizon_s": float(cfg["horizon_s"]) if policy == "mpc" else None,
+            "forecaster": planner.forecaster.name if policy == "mpc" else None}
 
 
 # ---------------------------------------------------------------------------- report
+def _label(r: dict) -> str:
+    h = f", H {r['horizon_s'] / 3600:g} h" if r.get("horizon_s") else ""
+    h += f", {r['forecaster']}" if r.get("forecaster") not in (None, "persistence") else ""
+    return f"{r['policy']}{h}{'' if r['theta_scale'] == 1.0 else f' (priors x{r['theta_scale']:g})'}"
+
+
 def _fmt_run(r: dict) -> list[str]:
     m = r["metrics"]
     T = m["time_s"]
     e = m["energy_Wh"]
     return [
-        f"| {r['policy']}{'' if r['theta_scale'] == 1.0 else f' (priors x{r['theta_scale']:g})'} "
+        f"| {_label(r)} "
         f"| {e['total']:.0f} | {e.get('heater_1', 0):.0f} / {e.get('pump_1', 0):.0f} / {e.get('chiller_1', 0):.0f} / {e.get('pump_2', 0):.0f} "
         f"| {m['cost']['tariff']:.3f} | {m['cost']['flat']:.3f} "
         f"| {100 * m['in_band_s']['hot'] / T:.1f} % / {100 * m['in_band_s']['cold'] / T:.1f} % "
@@ -256,7 +276,8 @@ def write_report(out: Path, runs: list[dict], args: argparse.Namespace, tariff: 
                "runs": [{k: v for k, v in r.items() if k != "series"} for r in runs]}
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     for r in runs:
-        name = f"series_{r['policy']}{'' if r['theta_scale'] == 1.0 else f'_x{r['theta_scale']:g}'}.csv"
+        h = f"_H{r['horizon_s'] / 3600:g}h" if r.get("horizon_s") and args.horizon_h else ""
+        name = f"series_{r['policy']}{h}{'' if r['theta_scale'] == 1.0 else f'_x{r['theta_scale']:g}'}.csv"
         with (out / name).open("w", newline="", encoding="utf-8") as f:
             if r["series"]:
                 w = csv.DictWriter(f, fieldnames=list(r["series"][0]))
@@ -286,7 +307,7 @@ def write_report(out: Path, runs: list[dict], args: argparse.Namespace, tariff: 
               "node 2's ESP32: a KPI, not optimised, and not cooling.", ""]
     for r in runs:
         mm = r["metrics"]
-        lines += [f"## {r['policy']} (priors x{r['theta_scale']:g})", "",
+        lines += [f"## {_label(r)}", "",
                   f"- Duty mean (min-max): " + ", ".join(
                       f"{a} {mm['duty_mean'][a]:.2f} ({mm['duty_min'][a]:.2f}-{mm['duty_max'][a]:.2f})"
                       for a in mm["duty_mean"]),
@@ -299,7 +320,8 @@ def write_report(out: Path, runs: list[dict], args: argparse.Namespace, tariff: 
                    else "- MPC solve time: n/a (fixed plan, no solver)"),
                   f"- Safety rules triggered (decisions): {mm['rules']}",
                   f"- Planned slack used, max K: {mm['slack_K_max']}",
-                  f"- Stage 2 final estimates: {mm['final_theta']} (updates {mm['rls_updates']})", ""]
+                  f"- Stage 2 final estimates: {mm['final_theta']} (updates {mm['rls_updates']})",
+                  f"- Descaling alerts (edge_ai.health): {mm.get('alerts') or 'none'}", ""]
     (out / "summary.md").write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -313,17 +335,32 @@ def main(argv=None) -> int:
     ap.add_argument("--theta-scale", type=float, action="append", default=None,
                     help="extra MPC runs with every estimated prior multiplied by this (repeatable)")
     ap.add_argument("--tariff", default=str(CONFIG_DIR / "tariff.placeholder.json"))
+    ap.add_argument("--horizon-h", type=float, default=None,
+                    help="MPC horizon in hours for this run (default: planner.json horizon_s)")
+    ap.add_argument("--forecaster", choices=("persistence", "seasonal_naive", "seasonal_damped"), default=None,
+                    help="Stage 3 for the room temperatures (default: planner.json)")
+    ap.add_argument("--forecaster-period-h", type=float, default=None,
+                    help="its period (PlantSim's room cycle is 2 h: rig_model.AMB_PERIOD; a real room: 24 h)")
+    ap.add_argument("--fouling", metavar="PCT,START_H,RAMP_H", default=None,
+                    help="INJECTED fault: the plant's UA_drive falls by PCT %% from START_H over RAMP_H hours")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
+    over = {"horizon_s": a.horizon_h * 3600} if a.horizon_h else {}
+    if a.forecaster:
+        over["forecaster"] = a.forecaster
+    if a.forecaster_period_h:
+        over["forecaster_period_s"] = a.forecaster_period_h * 3600
+    over = over or None
+    foul = dict(zip(("pct", "start_h", "ramp_h"), map(float, a.fouling.split(",")))) if a.fouling else None
     tariff, flat = Tariff.load(a.tariff), Tariff.load(CONFIG_DIR / "tariff.flat.json")
     runs = []
     for pol in a.policies.split(","):
         t_start = time.perf_counter()
-        runs.append(run(pol, a.hours, a.seed, a.t0, tariff, flat))
+        runs.append(run(pol, a.hours, a.seed, a.t0, tariff, flat, cfg_over=over, fouling=foul))
         print(f"{pol}: done in {time.perf_counter() - t_start:.0f} s", flush=True)
     for sc in a.theta_scale or []:
         t_start = time.perf_counter()
-        runs.append(run("mpc", a.hours, a.seed, a.t0, tariff, flat, theta_scale=sc))
+        runs.append(run("mpc", a.hours, a.seed, a.t0, tariff, flat, theta_scale=sc, cfg_over=over, fouling=foul))
         print(f"mpc priors x{sc:g}: done in {time.perf_counter() - t_start:.0f} s", flush=True)
     write_report(Path(a.out), runs, a, tariff, flat)
     print((Path(a.out) / "summary.md").read_text(encoding="utf-8"))

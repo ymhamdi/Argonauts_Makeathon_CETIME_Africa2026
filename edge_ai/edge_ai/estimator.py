@@ -85,6 +85,9 @@ class RigEstimator:
                         max_trace=1e3),
         }
         self.n_updates = {k: 0 for k in self.rls}
+        # the last raw regression pair (t, phi, y) of each scalar RLS: edge_ai.health tests trends on
+        # these (nearly independent), not on the smoothed RLS estimate
+        self.last_obs: dict[str, tuple[float, float, float]] = {}
 
     # ------------------------------------------------------------------ inputs
     def _in(self, name: str, v: float, held: list[str], fallback: float = math.nan) -> float:
@@ -190,6 +193,7 @@ class RigEstimator:
         # drive exchanger at node 2
         if hot_steady and G > 1.0 and fin("Q_drive", "T_drive", "Ta2") and mid["T_drive"] - mid["Ta2"] > 3.0:
             self.rls["UA_drive"].update([mid["T_drive"] - mid["Ta2"]], mid["Q_drive"])
+            self.last_obs["UA_drive"] = (t, mid["T_drive"] - mid["Ta2"], mid["Q_drive"])
             self.n_updates["UA_drive"] += 1
         # supply leg of pipe_12
         if hot_steady and G > 1.0 and fin("T_s1", "T_s2", "Ta1"):

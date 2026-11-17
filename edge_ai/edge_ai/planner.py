@@ -89,8 +89,9 @@ class WindowBuffer:
 # ---------------------------------------------------------------------------- service
 class PlannerService:
     def __init__(self, planner: Planner, env: dict, dry_run: bool = False, once: bool = False,
-                 checkpoint: Path = CHECKPOINT, warmup_s: float = 30.0):
+                 checkpoint: Path = CHECKPOINT, warmup_s: float = 30.0, publish_alerts: bool = False):
         self.p, self.env, self.dry_run, self.once = planner, env, dry_run, once
+        self.publish_alerts = publish_alerts
         self.ckpt, self.warmup_s = checkpoint, warmup_s
         self.buf = WindowBuffer()
         self.modes: dict[str, Optional[str]] = {}
@@ -133,6 +134,15 @@ class PlannerService:
             else:
                 log.warning("  %-10s %.3f REJECTED %s %s", m, v, r.get("reason"), r.get("detail", ""))
 
+    async def _alerts(self, nc) -> None:
+        """Health alerts (edge_ai.health): always logged; published on argonauts.<site>.alert only with
+        --publish-alerts, which needs a NATS permission the planner user does not have yet
+        (infra/gen_auth.py: the planner may publish only setpoint_request)."""
+        for a in self.p.pop_alerts():
+            log.warning("ALERT %s", json.dumps(a))
+            if self.publish_alerts and not self.dry_run:
+                await nc.publish(f"argonauts.{a['site']}.alert", json.dumps(a).encode())
+
     async def run(self) -> None:
         nc = await self._connect()
 
@@ -157,6 +167,7 @@ class PlannerService:
                 w = self.buf.flush()
                 if w:
                     self.p.ingest(*w)
+                    await self._alerts(nc)
                 now = time.time()
                 if now >= next_decision:
                     await self._decide_and_send(nc)
@@ -183,7 +194,11 @@ def main(argv=None) -> int:
     ap.add_argument("--warmup", type=float, default=30.0, help="seconds of telemetry before the first decision")
     ap.add_argument("--checkpoint", type=Path, default=CHECKPOINT)
     ap.add_argument("--restore", action="store_true", help="start from the checkpoint file if it exists")
-    ap.add_argument("--forecaster", choices=("persistence", "gru"), default=None)
+    ap.add_argument("--forecaster", choices=("persistence", "seasonal_naive", "seasonal_damped", "gru"), default=None,
+                    help="Stage 3 for the room temperatures (default: planner.json forecaster)")
+    ap.add_argument("--publish-alerts", action="store_true",
+                    help="also publish health alerts on argonauts.<site>.alert (needs that NATS permission for "
+                         "the planner user; default: logged only)")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
@@ -200,7 +215,8 @@ def main(argv=None) -> int:
     if a.restore and a.checkpoint.exists():
         planner.restore(json.loads(a.checkpoint.read_text(encoding="utf-8")))
         log.info("restored state from %s", a.checkpoint)
-    svc = PlannerService(planner, env, dry_run=a.dry_run, once=a.once, checkpoint=a.checkpoint, warmup_s=a.warmup)
+    svc = PlannerService(planner, env, dry_run=a.dry_run, once=a.once, checkpoint=a.checkpoint, warmup_s=a.warmup,
+                         publish_alerts=a.publish_alerts)
 
     async def amain():
         loop = asyncio.get_running_loop()

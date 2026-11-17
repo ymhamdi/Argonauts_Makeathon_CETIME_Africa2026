@@ -2,6 +2,7 @@
   "_comment": "Planner settings. Plant model and its constants: security/tools/rig_model.py (imported, not copied). Bands come from the contract params named per field. The hot-tank ceiling is HARD; the other band edges are soft (slack + heavy penalty).",
   "decision_period_s": "contract",
   "horizon_s": 10800,
+  "_horizon_comment": "3 h (36 steps) deployed. 24 h (N = 288, the sheet) is a configuration choice (horizon_s 86400, or harness --horizon-h 24): on the 24 h v4 PlantSim run it gave the same heater plan to 1e-11 Wh for 10x the solve time (6.2 s vs 0.6 s per decision) because the 2 L hot tank stores ~18 Wh in its usable band, ~7 min of load (edge_ai/results/2026-11-17_H24).",
   "block_steps": 1,
   "_block_steps_comment": "1 = every 5-min step is its own decision (no move-blocking). With blocks of 3 the 24 h PlantSim run of 2026-11-16 failed: the plan always scheduled the reheat for the next block, the receding horizon postponed it every 5 min, and the cold tank drifted to 22.5 degC (in band 56 %); see edge_ai/results/2026-11-16_rejected_block3/summary.md",
   "pump1_candidates": [
@@ -40,5 +41,23 @@
   "solver_threads": 3,
   "_solver_comment": "HiGHS finds a near-optimal plan in < 1 s and then spends seconds proving optimality to the default 0.01 % gap; stopping at 1 % changes the objective by < 0.5 % and the step-0 duties by < 0.01. The pump_1 candidates are solved in parallel threads. Together: 6.3 s -> 2.7 s per decision on this laptop (2026-11-16, under load).",
   "forecaster": "persistence",
-  "checkpoint_every_s": 900
+  "forecaster_period_s": 86400.0,
+  "forecaster_phi": 0.98,
+  "_forecaster_comment": "Stage 3 for the two room temperatures (edge_ai.forecast): persistence (default), seasonal_naive or seasonal_damped; persistence until one period of history exists. Period 86400 s for a real room; PlantSim's room has a 2 h cycle (rig_model.AMB_PERIOD), so harness runs pass --forecaster-period-h 2. Benchmark: edge_ai/results/2026-11-17_forecast. The room term is ~0.6 W in the hot-tank balance: the choice barely moves the plan on this rig.",
+  "checkpoint_every_s": 900,
+  "descaling": {
+    "enabled": true,
+    "bin_s": 1800.0,
+    "min_obs_per_bin": 5,
+    "warmup_h": 1.0,
+    "baseline_h": 6.0,
+    "level_n": 6,
+    "persist_n": 2,
+    "trend_h": 12.0,
+    "min_trend_bins": 8,
+    "drop_raise": 0.15,
+    "drop_clear": 0.075,
+    "prognosis_drop": 0.3,
+    "_comment": "edge_ai.health: alert when the drive exchanger's UA (Stage 2 regression on verified Q_drive, T_drive, T_amb2; 30 min bins) stays at <= 85 % of its baseline (median of the bins of hours 1-7) for 2 bins, level = median of the last 6 bins (3 h). Trend + linear prognosis reported, not a condition. Demo time scales (hours); on a real plant scale grows over weeks: raise baseline_h / trend_h / persist_n accordingly. Validated on PlantSim with an injected fouling (edge_ai/results/2026-11-17_descaling)."
+  }
 }
