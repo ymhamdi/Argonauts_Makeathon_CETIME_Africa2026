@@ -30,6 +30,21 @@ SIGN_CHECK RESULT: 11/11 vectors match the Python reference (slowest signature â
 
 Send that output (or a `FAIL` with its expected / got lines) to Mayssam.
 
+## Before a board: the same program on a PC
+
+`host/build.sh` builds `main/sign_check.c` and the `argonauts_sign` component, both unchanged, with
+the host C compiler and libsodium (stubs for `esp_timer` and the FreeRTOS delay in `host/stubs/`),
+runs it and fails unless every vector matches:
+
+```sh
+sh firmware/esp32/sign_check/host/build.sh        # Linux / WSL, apt install libsodium-dev
+```
+
+17 Nov 2026, WSL Ubuntu 24.04, gcc 13.3, libsodium 1.0.18: `SIGN_CHECK RESULT: 11/11 vectors match
+the Python reference`. This proves the program and the component; it does not replace the run on
+the chip (Xtensa compiler, ESP-IDF's libsodium port, the chip's printf), which is still the one
+that decides.
+
 ## Status
 
 - **Build:** not run yet (17 Nov 2026): the ESP-IDF v5.5.6 tools were still installing on this
