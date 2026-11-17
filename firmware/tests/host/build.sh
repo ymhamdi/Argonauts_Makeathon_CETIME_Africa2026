@@ -24,6 +24,9 @@ FLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -Wshadow -Wconversion -Wno-sign-conv
 UP="$FW/common/uart_proto/uart_proto.c"
 WIN="$FW/esp32/node/main/window.c"
 CTL="$FW/stm32/node/app/control.c"
+APP="$FW/stm32/node/app/node_app.c"
+SENS="$FW/stm32/node/app/sensors.c"
+LOGIC="$FW/esp32/node/main/node_logic.c"
 EXE=""
 case "$CC" in *zig*) EXE=".exe" ;; esac
 case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe" ;; esac
@@ -31,6 +34,8 @@ case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe" ;; esac
 $CC $FLAGS "$HERE/test_uart.c" "$UP" -o "$OUT/test_uart$EXE" -lm
 $CC $FLAGS "$HERE/test_window.c" "$UP" "$WIN" -o "$OUT/test_window$EXE" -lm
 $CC $FLAGS "$HERE/test_control.c" "$UP" "$CTL" -o "$OUT/test_control$EXE" -lm
+$CC $FLAGS "$HERE/test_stm32_app.c" "$UP" "$CTL" "$APP" "$SENS" -o "$OUT/test_stm32_app$EXE" -lm
+$CC $FLAGS "$HERE/test_esp32_app.c" "$UP" "$LOGIC" -o "$OUT/test_esp32_app$EXE" -lm
 $CC $FLAGS "$HERE/host_window.c" "$UP" "$WIN" -o "$OUT/host_window$EXE" -lm
 echo "built in $OUT"
 
@@ -38,6 +43,8 @@ fail=0
 "$OUT/test_uart$EXE" || fail=1
 "$OUT/test_window$EXE" || fail=1
 "$OUT/test_control$EXE" || fail=1
+"$OUT/test_stm32_app$EXE" || fail=1
+"$OUT/test_esp32_app$EXE" || fail=1
 $PY "$HERE/gen_uart_vectors.py" --check || fail=1
 $PY "$HERE/check_window.py" "$OUT/host_window$EXE" --windows 600 || fail=1
 if [ "$fail" -eq 0 ]; then echo "ALL HOST TESTS PASS"; else echo "HOST TESTS FAILED"; fi
