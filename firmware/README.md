@@ -21,7 +21,7 @@ sensors ─► STM32 (1 Hz read, interlocks, PWM) ─UART 115200─► ESP32 (5 
 | STM32 application core: measurements → control step → telemetry frame (applied duties, missing markers, `present` bits, estimated `P_peltier`); setpoint frames → acks; one STM32 → ESP32 seq counter | `stm32/node/app/node_app.c` | **Done, host-tested**: reproduces the 4 telemetry frames and the ack of `docs/uart.md` byte for byte from the doc's sensor values |
 | STM32 sensor arithmetic: DS18B20 CRC-8 / scratchpad decoding (rejects bad CRC, an absent device, a bus held low, the 85.0 °C power-on value), YF-S201 pulses → L/min (K-factor from the config), INA226 calibration / power / bus voltage, KSD301 GPIO debounce | `stm32/node/app/sensors.c` | **Done, host-tested** |
 | ESP32 decisions: kid → site / machines / actuators; the keeper's setpoint JSON → validated → frame `0x20` (ttl_s 60); publish gate (nothing before SNTP, nothing 3 s after the last valid frame); topics | `esp32/node/main/node_logic.c` | **Done, host-tested**: the doc's setpoint frame from the keeper's JSON byte for byte, 18 invalid setpoints refused |
-| ESP32 signing component | `esp32/sign_packet/` (Mayssam, used unchanged) | Host-tested by Mayssam; **`idf.py build` and the vectors on a real board: `esp32/sign_check/`** |
+| ESP32 signing component | `esp32/sign_packet/` (Mayssam, used unchanged) | Host-tested by Mayssam. **`esp32/sign_check/`**: the first ESP-IDF build and the vectors on a real board (project ready; build pending the ESP-IDF v5.5.6 install, board pending) |
 | STM32 board code (HAL: 1-Wire bit timing, I2C, timer capture, GPIO, PWM, IWDG, USART1 DMA) | `stm32/node/` | To do: **needs the hardware answers** (board, pins, ROM IDs, K-factor, shunt) |
 | ESP32 board code (WiFi, SNTP, MQTT/TLS, UART2 driver, sign + publish, setpoint subscription) | `esp32/node/` | To do: ESP-IDF v5.5.6; needs the board model |
 | Twin node (ESP32-S3) | `esp32/twin/` | Phase 4, optional |
@@ -39,6 +39,8 @@ have no HAL and no malloc; the board code only moves bytes and calls them.
   `T_cold` ≤ 5 °C, released at ≥ 46 °C and ≥ 6 °C.
 - **A sensor an interlock needs that reads "missing" holds that actuator at 0** (heater without
   `T_top`; Peltier without `T_drive` or `T_cold`) until a valid reading releases it.
+- A setpoint frame's `ttl_s` can shorten the 60 s timeout, never lengthen it (capped at
+  `control.setpoint_timeout_s`; the simulated STM32 in `rig_model.py` does the same).
 - Every duty is clipped to 0..1 and to the node's limit; a setpoint is a request. Modes:
   `boot_safe` heater 0 / Peltier 0 / pumps 0.3; `local_fallback` (60 s without a valid setpoint)
   heater 0.6 / Peltier 0.25 / pumps 0.6 (placeholder agreed with Mayssam until Haffouz writes the
@@ -58,7 +60,7 @@ CC="python -m ziglang cc" PY=python sh firmware/tests/host/build.sh
 | Test | Checks |
 |---|---|
 | `test_uart` | CRC check value `0x29B1`; the 6 example frames of `docs/uart.md` (node 1 A/B, node 2 A/B, setpoint, ack) decode field by field and **re-encode byte for byte**; a corrupted byte, garbage, a truncated frame hiding a whole frame, v3 types (even with a correct CRC), an unknown type, a wrong length and a wrong version are dropped and counted, and the decoder resynchronises; seq gaps across the 255 wrap; value conversions saturate and use the missing markers |
-| `test_window` | the doc examples as a window; the `Q_cold` worked example (189.2 W, 0.7, 132.4 W); null vs absent; mean / last / any over several frames |
+| `test_window` | the doc examples as a window; the `Q_cold` worked example (189.2 W, 0.7, 132.4 W); null vs absent; mean / last / any over several frames; every field at its widest still fits (91 of 192 bytes); built again with a tiny `WIN_JSON_MAX`: an object that does not fit is counted (`dropped`), never published truncated |
 | `test_control` | the mode sequence with a fake clock (including the uptime wrap); cutoff forces the heater to 0 in every mode; clipping and the 4 ack statuses; the clamp and gate hysteresis step by step; missing sensors |
 | `test_stm32_app` | `node_app` turns the doc's sensor values into the doc's 4 telemetry frames and answers the doc's setpoint with the doc's ack, byte for byte; a sensor not answering is the missing marker, never 0; DS18B20 CRC-8 (Maxim AN27 vector) and scratchpad rejections; flowmeter; INA226; debounce |
 | `test_esp32_app` | node map; the keeper's setpoint JSON (as `gateway/argogw/keeper.py` publishes it) to frame `0x20`, the doc's setpoint frame byte for byte; 18 invalid setpoints refused (wrong machine, not an actuator, other node, var, value range / type / null, mirror_of, version, id, malformed JSON); publish gate; topics |
@@ -66,8 +68,9 @@ CC="python -m ziglang cc" PY=python sh firmware/tests/host/build.sh
 | `gen_uart_vectors.py --check` | `tests/host/uart_vectors.h` is up to date with `docs/uart.md` (it is generated from the doc with the gateway's reference codec, `gateway/tests/test_uart_doc.py`) |
 
 Last run (17 Nov 2026, Windows, zig 0.17.1 cc): all pass (`test_uart` 72 checks, `test_window`
-36, `test_control` 58, `test_stm32_app` 52, `test_esp32_app` 53, `check_window` 600 windows /
-1800 frames, 0 mismatches).
+41 + 6 (small buffer), `test_control` 60, `test_stm32_app` 56, `test_esp32_app` 56, `check_window`
+600 windows / 1800 frames, 0 mismatches). Reviewed independently on gcc 13 (WSL) at -O0 / -Og /
+-Os / -O2 and under AddressSanitizer + UBSan, with 300 000 fuzzed setpoint messages.
 
 ## Secrets
 

@@ -1,0 +1,2 @@
+# sign_check: Ed25519 signing in app_main (body buffer on the stack in argonauts_build_envelope)
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
