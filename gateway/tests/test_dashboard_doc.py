@@ -52,7 +52,7 @@ def published(settings, devices):
     out = []
     sim = sim_nodes.PlantSim(rng=random.Random(5), t0=T0 - 5, plan=sim_nodes.DEMO_PLAN)
     gw.outbox_step(T0)
-    for period, (over, offset) in enumerate([(0.0, 0.0), (30.0, 4.0)]):
+    for period, (over, offset) in enumerate([(0.0, 0.0), (30.0, 4.0), (0.0, 4.0)]):   # 2 min biased: twin_drift too
         sim.overclaim_pct, sim.twin_offset = over, offset
         for i in range(0, 60, 5):
             t = T0 + 60 * period + i
