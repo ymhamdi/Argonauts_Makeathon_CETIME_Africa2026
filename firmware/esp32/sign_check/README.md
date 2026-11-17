@@ -32,6 +32,9 @@ Send that output (or a `FAIL` with its expected / got lines) to Mayssam.
 
 ## Status
 
-- **Build:** not run yet (17 Nov 2026): the ESP-IDF v5.5.6 tools were still installing on this
-  laptop. The result goes here.
+- **Build: OK** (17 Nov 2026, ESP-IDF v5.5.6, target esp32, Windows): `idf.py build` with the
+  component unchanged, **0 warnings**. App 0x4f5e0 bytes (325 KB, 69 % of the 1 MB partition
+  free). libsodium from the registry: `espressif/libsodium` 1.0.22~1 (pinned in
+  `dependencies.lock`; the host tests used 1.0.20: the on-board vectors are what proves the
+  signatures are byte-identical).
 - **On a board:** waiting for an ESP32 on USB.
