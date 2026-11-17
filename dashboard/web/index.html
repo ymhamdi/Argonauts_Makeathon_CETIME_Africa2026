@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="fr" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>ARGONAUTS supervision</title>
+    <link rel="stylesheet" href="fonts.css" />
+    <link rel="stylesheet" href="vendor/uPlot.min.css" />
+    <link rel="stylesheet" href="style.css" />
+    <script>
+      // ?theme=light for a washed-out projector; dark by default
+      (function () {
+        var t = new URLSearchParams(location.search).get("theme");
+        document.documentElement.dataset.theme = t === "light" ? "light" : "dark";
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <h1>ARGONAUTS</h1>
+        <span class="sub">Trigénération intelligente et prouvable</span>
+      </div>
+      <nav id="nav" class="nav" aria-label="Écrans">
+        <a href="#vue">Vue d'ensemble</a>
+        <a href="#preuve">Preuve</a>
+        <a href="#tuyau">Tuyau &amp; règlement</a>
+        <a href="#alertes">Alertes <span id="nav-alerts" class="count" hidden></span></a>
+        <a href="#ia">IA</a>
+        <a href="#jumeau">Jumeau vs réel</a>
+        <a href="#machines">Machines (AAS)</a>
+        <a href="#site">Détail par site</a>
+      </nav>
+      <div class="status">
+        <span id="feed" class="feed">connexion…</span>
+        <span id="clock" class="clock num">--:--:--</span>
+      </div>
+    </header>
+    <div id="ticker" class="ticker" hidden></div>
+
+    <main id="screens">
+      <!-- a. Vue d'ensemble -->
+      <section id="scr-vue" class="screen" data-screen="vue">
+        <div class="ov">
+          <div class="ov-site" id="tile-site1"></div>
+          <div class="ov-pipe" id="pipe-12"></div>
+          <div class="ov-site" id="tile-site2"></div>
+          <div class="ov-twin" id="tile-site3"></div>
+          <div class="ov-side panel" id="ov-side"></div>
+        </div>
+      </section>
+
+      <!-- b. Preuve -->
+      <section id="scr-preuve" class="screen" data-screen="preuve" hidden>
+        <div class="grid-2-1">
+          <div class="panel scroll">
+            <h2 class="label">Périodes : enregistrements, racine de Merkle, ancrage Hedera, vérification</h2>
+            <div id="proof-verdict" class="verdict"></div>
+            <table class="tbl" id="proof-table"></table>
+          </div>
+          <div class="col">
+            <div class="panel" id="tamper-card"></div>
+            <div class="panel scroll grow">
+              <h2 class="label">Paquets rejetés par la passerelle</h2>
+              <div id="reject-counts" class="chips"></div>
+              <ul id="reject-list" class="list"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- c. Tuyau & règlement -->
+      <section id="scr-tuyau" class="screen" data-screen="tuyau" hidden>
+        <div class="grid-2-1">
+          <div class="col">
+            <div class="panel" id="settle-head"></div>
+            <figure class="panel plot grow">
+              <figcaption>Énergie envoyée (site1) et reçue (site2) par période, kWh — bande : tolérance de perte</figcaption>
+              <div id="plot-settle" class="plot-area"></div>
+            </figure>
+          </div>
+          <div class="panel scroll">
+            <h2 class="label">Règlements pipe_12 (réels)</h2>
+            <table class="tbl" id="settle-table"></table>
+            <h2 class="label gap-top">pipe_13 : tuyau virtuel vers le jumeau (jamais dans les totaux réels)</h2>
+            <table class="tbl" id="settle-sim-table"></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- d. Alertes -->
+      <section id="scr-alertes" class="screen" data-screen="alertes" hidden>
+        <div class="grid-2-1">
+          <div class="panel scroll">
+            <h2 class="label">Toutes les alertes (règlement, jumeau, sécurité, thermostat, contrat)</h2>
+            <ul id="alert-list" class="alerts"></ul>
+          </div>
+          <div class="col">
+            <div class="panel">
+              <h2 class="label">Actives</h2>
+              <ul id="alert-active" class="alerts compact"></ul>
+            </div>
+            <div class="panel scroll grow">
+              <h2 class="label">Journal de démo (scripts/demo.py)</h2>
+              <ul id="demo-events" class="list"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- e. IA -->
+      <section id="scr-ia" class="screen" data-screen="ia" hidden>
+        <div class="grid-ia">
+          <div class="panel" id="ia-decision"></div>
+          <div class="panel" id="ia-modes"></div>
+          <figure class="panel plot ia-plot">
+            <figcaption>Ballon chaud (°C) : la borne dure du MPC est 55 °C</figcaption>
+            <div class="legend-line"><span><i style="background:var(--ink)"></i>T_top</span><span><i style="background:#d07a3a"></i>T_upper</span><span><i style="background:#b8925f"></i>T_lower</span><span><i style="background:#4f9ad6"></i>T_bot</span><span><i style="background:var(--warning)"></i>limite 55 °C</span></div>
+            <div id="plot-ttop" class="plot-area"></div>
+          </figure>
+          <figure class="panel plot ia-plot2">
+            <figcaption>Consignes appliquées, mesurées par les cartes (%)</figcaption>
+            <div class="legend-line"><span><i style="background:var(--ink)"></i>chauffage</span><span><i style="background:#d07a3a"></i>pompe 1</span><span><i style="background:#4f9ad6"></i>Peltier</span><span><i style="background:#5fb37f"></i>pompe 2</span></div>
+            <div id="plot-duty" class="plot-area"></div>
+          </figure>
+          <div class="panel scroll" id="ia-log"></div>
+        </div>
+      </section>
+
+      <!-- f. Jumeau vs réel -->
+      <section id="scr-jumeau" class="screen" data-screen="jumeau" hidden>
+        <div class="twin-head panel" id="twin-head"></div>
+        <div class="twin-grid" id="twin-grid"></div>
+      </section>
+
+      <!-- g. Machines (AAS) -->
+      <section id="scr-machines" class="screen" data-screen="machines" hidden>
+        <div class="grid-1-2">
+          <div class="panel scroll" id="aas-types"></div>
+          <div class="panel scroll" id="aas-detail"></div>
+        </div>
+      </section>
+
+      <!-- h. Détail par site -->
+      <section id="scr-site" class="screen" data-screen="site" hidden>
+        <div class="site-tabs" id="site-tabs"></div>
+        <div class="site-grid" id="site-grid"></div>
+      </section>
+    </main>
+
+    <footer class="honesty">
+      Valeurs vérifiées par la passerelle (signature Ed25519, contrat v<span id="cv">?</span>). site3 est le jumeau
+      numérique : ses valeurs sont des <b>prédictions simulées</b>. Q_cold est un chiller à absorption <b>émulé (loi COP)</b>,
+      pas le froid du module Peltier. « estimé » = calculé, pas mesuré.
+    </footer>
+
+    <script src="vendor/uPlot.iife.min.js"></script>
+    <script src="store.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
