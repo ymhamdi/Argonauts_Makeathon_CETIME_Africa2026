@@ -92,6 +92,11 @@
     const md = state.sites[site] && state.sites[site].mode.mode;
     if (!md) return `<span class="tag">mode : ${S.WAIT}</span>`;
     const x = S.MODE_FR[md] || { text: md, tone: "muted" };
+    const o = S.siteOnline(state, contract, site);
+    if (o.known && o.on === 0) {
+      const last = lastSeen(site);
+      return badge(`STM32 injoignable (dernier mode : ${x.text})`, "warning") + (last ? ` <span class="muted">dernière donnée ${S.ago(last, state.now)}</span>` : "");
+    }
     return badge("STM32 : " + x.text, x.tone, x.tone !== "ok");
   }
   function onlineLine(site) {
@@ -318,7 +323,7 @@
       html += `<tr class="${tampered.has(b.batch) ? "hl" : ""} ${isNew && seenRows.size > rows.length ? "new" : ""}">
         <td>${S.period(b.period_start)}${b.warming_up ? ' <span class="tag">préchauffage</span>' : ""}</td><td>${esc(b.site)}</td><td>${esc(n)}</td>
         <td class="mono" title="${esc(b.root || "")}">${b.root ? esc(b.root.slice(0, 16)) + "…" : "—"}</td>
-        <td>${badge(x.text, x.tone)}</td><td>${hashscan(b.hedera, vr)}</td><td>${ver}</td></tr>`;
+        <td>${badge(x.text, x.tone)}</td><td>${hashscan(b.hedera, vr)}</td><td>${ver}${tampered.has(b.batch) ? ' <span class="tone-warning" style="font-size:14px">← modifiée dans la COPIE : TAMPERED</span>' : ""}</td></tr>`;
     }
     $("proof-table").innerHTML = rows.length ? html : `<tr><td>${WAIT}</td></tr>`;
 
