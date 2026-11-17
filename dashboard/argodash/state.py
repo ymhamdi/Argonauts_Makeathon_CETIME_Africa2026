@@ -81,6 +81,7 @@ class DashState:
         self.twin_setpoints: dict[str, dict] = {}          # twin actuator -> mirrored setpoint
         self.plans: OrderedDict[str, dict] = OrderedDict()
         self.planner: dict[str, Any] = {"kind": None, "log": [], "keeper_rejects": []}
+        self.plan_count = 0                                # distinct plans seen since the dashboard started
         self.verify: dict[str, dict] = {}                  # batch / settlement id -> verifier result
         self.verify_meta: dict[str, Any] = {"ran_at": None, "verdict": None, "error": None}
         self.tamper_demo: dict | None = None
@@ -353,6 +354,7 @@ class DashState:
         if p is None:
             p = {"plan_id": pid, "ts": d.get("ts") or rx, "duties": {}, "applied": {}}
             self.plans[pid] = p
+            self.plan_count += 1
             while len(self.plans) > KEEP_PLANS:
                 self.plans.popitem(last=False)
         p["duties"][machine] = d["value"]
@@ -460,7 +462,7 @@ class DashState:
             "alerts": list(self.alerts), "active": list(self.active.values()),
             "rejects": list(self.rejects), "reject_counts": dict(self.reject_counts),
             "requests": self.requests, "setpoints": self.setpoints, "twin_setpoints": self.twin_setpoints,
-            "plans": plans, "plan_stats": stats, "planner": self.planner,
+            "plans": plans, "plan_stats": stats, "plan_count": self.plan_count, "planner": self.planner,
             "verify": self.verify, "verify_meta": self.verify_meta, "tamper_demo": self.tamper_demo,
             "demo_events": list(self.demo_events), "gaps": self.gaps, "cusum": self.cusum,
         }

@@ -197,6 +197,8 @@ def _below(state: DashState, machine: str, body: str) -> list[str]:
 # ---------------------------------------------------------------------------- logs written by the demo tools
 _PLAN = re.compile(r"^(\S+ \S+) INFO\s+edge_ai\.planner: plan (\S+) duties (\{.*?\}) solve ([\d.]+) s"
                    r"(?: slack (\{.*?\}))?(?: rules (\{.*?\}))?(?: modes (\{.*?\}))?")
+# optional: the options the MPC compared, if the planner logs them (docs/dashboard-api.md)
+_OPTIONS = re.compile(r"^(\S+ \S+) INFO\s+edge_ai\.planner: options (\{.*?\})(?: chosen '?([^']+?)'?)?\s*$")
 _STANDIN = re.compile(r"^(\S+ \S+).*?(demo-plan-\S+|plan \S+)")
 _KREJ = re.compile(r"^(\S+ \S+) WARNING\s+argogw\.keeper: REJECT argonauts\.(\w+)\.(\w+)\.setpoint_request: (\w+)")
 
@@ -232,6 +234,13 @@ def _pyobj(s: str | None):
 def read_planner_log(path: Path, n: int = 8) -> list[dict]:
     out = []
     for line in _tail(path):
+        o = _OPTIONS.match(line)
+        if o and out:
+            costs = _pyobj(o.group(2))
+            if isinstance(costs, dict):
+                out[-1]["options"] = {"costs": {str(k): v for k, v in costs.items() if isinstance(v, (int, float))},
+                                      "chosen": o.group(3)}
+            continue
         m = _PLAN.match(line)
         if m:
             out.append({"ts": _ms(m.group(1)), "plan_id": m.group(2), "duties": _pyobj(m.group(3)),

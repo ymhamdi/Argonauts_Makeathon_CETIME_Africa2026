@@ -190,6 +190,8 @@ def test_planner_request_accepted_when_the_keeper_republishes_its_plan(st):
     assert p["machines"]["pump_1"]["state"] == "refusée"
     assert "twin_heater_1" in st.summary()["twin_setpoints"] and "twin_heater_1" not in st.summary()["setpoints"]
     assert st.summary()["plan_stats"] == {"accepted": 1, "rejected": 1}
+    st.handle("argonauts.site1.heater_1.setpoint_request", {"value": 0.5, "ttl_s": 900, "ts": T0 + 300_000, "plan_id": "p2"})
+    assert st.summary()["plan_count"] == 2                 # "décisions MPC" on the overview
 
 
 def test_twin_gap_against_the_real_machine(st):
@@ -290,6 +292,12 @@ def test_log_parsers(tmp_path):
     [x] = read_planner_log(pl)
     assert x["plan_id"] == "mpc-1" and x["duties"]["heater_1"] == 0.567 and x["solve_s"] == 1.94
     assert x["rules"] == {"cutoff_forced_heater_off": False} and x["modes"] == {"site1": "remote"}
+    assert "options" not in x                              # the planner does not log its options today
+    with pl.open("a", encoding="utf-8") as f:              # if it does (docs/dashboard-api.md): bars on the overview
+        f.write("2026-11-17 02:10:52,270 INFO    edge_ai.planner: options {'pompes 40 %': 1.92, 'pompes 60 %': 1.31} "
+                "chosen 'pompes 60 %'\n")
+    [x] = read_planner_log(pl)
+    assert x["options"] == {"costs": {"pompes 40 %": 1.92, "pompes 60 %": 1.31}, "chosen": "pompes 60 %"}
     kl = tmp_path / "keeper.log"
     kl.write_text("2026-11-17 02:00:47,365 WARNING argogw.keeper: REJECT argonauts.site1.heater_1.setpoint_request: "
                   "out_of_range (value 1.2 outside 0..1)\n", encoding="utf-8")
