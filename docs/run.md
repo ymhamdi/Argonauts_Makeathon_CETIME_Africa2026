@@ -9,7 +9,7 @@ testnet over the internet. One command per step: [`docs/demo-checklist.md`](demo
         ▲                                │                   ├──outbox──► Neo4j (local, or AuraDB)
         │ setpoint (every 10 s)          │                   └──outbox──► Hedera testnet topic 0.0.11444106
         └──────────── keeper ◄─setpoint_request── planner (demo_planner.py / Haffouz's MPC)
- dashboard (http://localhost:8080) ◄──NATS──┘
+ dashboard :8080 ◄──dashboard user─────┘
 ```
 
 ## 1. Once per laptop
