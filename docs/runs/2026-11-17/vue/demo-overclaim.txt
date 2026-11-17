@@ -1,0 +1,6 @@
+      site1's pipe outlet meter now claims +30 % (waiting for the period to close, <= 2 min)
+PASS  settlement MISMATCH on pipe_12
+      pipe_12:1794909240: sent 0.00284 kWh, received 0.002219 kWh, loss 21.850472 % -> loss 21.9 % outside [-5.0, 10.0] %
+PASS  mismatch flagged, NOT anchored as a settlement  state=flagged
+      over-claim switched off again: the next period settles ok
+PASS  overclaim (51 s)

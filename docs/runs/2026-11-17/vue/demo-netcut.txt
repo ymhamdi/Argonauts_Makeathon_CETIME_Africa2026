@@ -1,0 +1,8 @@
+PASS  site2 (esp32-02) cut off the network  last seq 69800 before the cut, mode remote
+PASS  gateway shows it OFFLINE  after 15 s (15 s heartbeat timeout)
+      staying off 75 s: its STM32 gets no setpoint, local_fallback after 60 s
+PASS  back ONLINE after resync  80 s after the cut
+PASS  STM32 mode after the cut: local_fallback  its fixed schedule ran while the controller was out of reach
+PASS  next keep-alive: mode remote again  90 s after the cut
+PASS  sequence numbers continuous, nothing rejected  69800 -> 69801
+PASS  netcut (99 s)

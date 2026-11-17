@@ -1522,3 +1522,7 @@ a {
 .legend-line i.blk {
   height: 10px;
 }
+/* an offline site's last value: greyed, never shown as live */
+.chart .cap b.tone-muted {
+  color: var(--off);
+}

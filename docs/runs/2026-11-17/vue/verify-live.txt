@@ -1,0 +1,55 @@
+overview at http://localhost:8080, 2026-11-17 10:49:01
+      layout normal light 1920x1080: PASS
+      layout normal light 1600x900: PASS
+      layout normal dark 1920x1080: PASS
+      layout normal dark 1600x900: PASS
+
+=== tamper ===
+      (first pass at 10:49: map and indicator after 2.7 s, but the timeline check compared sentences without
+      their time, and an identical '3 paquets rejetés' line from a tamper 90 s earlier was still shown; the check
+      now compares time + sentence. Re-run at 10:58:)
+      reference: first packet rejected by the gateway at 10:58:27
+PASS  timeline  after   2.5 s
+PASS  map       after   2.5 s
+PASS  indicator after   2.5 s
+      timeline: 10:58:273 paquets rejetés (site1) : rejeu, signature invalide ×2
+      demo.py tamper: PASS  tamper (29 s)
+
+=== overclaim ===
+      layout overclaim light 1920x1080: PASS
+      layout overclaim light 1600x900: PASS
+      layout overclaim dark 1920x1080: PASS
+      layout overclaim dark 1600x900: PASS
+      reference: demo event overclaim début at 10:54:20
+PASS  timeline  after  51.2 s
+PASS  map       after  51.2 s
+PASS  chart     after  51.6 s
+      timeline: Période 10:54 ancrée sur Hedera (site1, site2)HashScan ↗
+      timeline: Règlement 10:54 : ÉCART, perte 21,9 % > 10 %
+      timeline: Jumeau aligné de nouveau : chauffage (consigne, puissance)
+      timeline: Jumeau ≠ réel : chauffage (consigne, puissance), écart 124,0 W
+      demo.py overclaim: PASS  overclaim (51 s)
+
+=== netcut ===
+      layout netcut light 1920x1080: PASS
+      layout netcut light 1600x900: PASS
+      layout netcut dark 1920x1080: PASS
+      layout netcut dark 1600x900: PASS
+      reference: demo event netcut coupure at 10:55:37
+PASS  timeline  after  15.0 s
+PASS  map       after  15.0 s
+PASS  chart     after  15.4 s
+      timeline: site2 de retour en ligne
+      timeline: Jumeau aligné de nouveau : groupe froid (consigne, module Peltier)
+      timeline: site2 en mode local (contrôleur perdu)
+      timeline: Jumeau ≠ réel : groupe froid (consigne, module Peltier), écart 45,0 W
+      demo.py netcut: PASS  netcut (99 s)
+
+=== divergence ===
+      reference: demo event divergence début at 10:57:17
+PASS  timeline  after   5.2 s
+PASS  map       after   5.2 s
+PASS  chart     after   6.1 s
+      timeline: Jumeau ≠ réel : cuve chaude (milieu haut, haut), écart 4,5 °C
+      timeline: Période 10:56 ancrée sur Hedera (site1, site2)HashScan ↗
+      demo.py divergence: PASS  divergence (10 s)

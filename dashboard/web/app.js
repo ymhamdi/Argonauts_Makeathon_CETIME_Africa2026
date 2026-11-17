@@ -1179,7 +1179,7 @@
       x: X, tip: true, sync: "ov", fmt: fW, spanGaps: false,
     });
     const q1 = S.pipeHeat(info("meter_out_1"), L("meter_out_1")), q2 = S.pipeHeat(info("meter_in_2"), L("meter_in_2"));
-    $("cap-pipe").innerHTML = q1 === null ? WAIT : `<b>${esc(S.power(q1))}</b> → <b class="${st2 !== null ? "tone-muted" : ""}">${q2 === null ? "?" : esc(S.power(q2))}</b>`;
+    $("cap-pipe").innerHTML = q1 === null ? WAIT : `<b>${esc(S.power(q1))}</b> → <b class="${st2 !== null ? "tone-muted" : ""}">${q2 === null ? "?" : esc(S.power(q2))}</b>${st2 !== null ? " · " + esc(st2) : ""}`;
     setTip($("cap-pipe"), "pipe_12 : meter_out_1 (envoyé) → meter_in_2 (reçu), ṁ·c_p·ΔT des valeurs signées");
     $("lg-pipe").innerHTML = `<span><i style="background:${css("--heat")}"></i>envoyé (site1)</span><span><i style="background:${css("--cold")}"></i>reçu (site2)</span><span><i class="blk" style="background:${alpha(css("--heat"), 0.35)}"></i>écart</span>`;
     const ps = realSettlements().filter((s) => s.period_start >= from - 60).slice(0, 10).reverse();

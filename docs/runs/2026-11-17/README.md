@@ -35,3 +35,21 @@ divergence, badconfig, status **PASS**. `drift` **FAIL** in `all`, then **PASS**
 
 The 83 % pipe_12 ÉCART during `netcut` is existing gateway behaviour: site2 sends nothing for the
 cut period, so it receives ≈ 0 (see `docs/overnight-report.md`).
+
+## New overview (`vue/`, 10:47–10:59)
+
+The rebuilt *Vue d'ensemble* checked live with `python dashboard/tools/verify_live.py --out docs/runs/2026-11-17/vue`
+(stack + `demo.py sim` running): each demo launched on its own, then timed until it shows in the
+timeline, on the map and in its chart (or indicator). Full log: `vue/verify-live.txt`; demo outputs `vue/demo-*.txt`.
+
+| Demo | Timeline | Map | Chart / indicator | Measured from |
+|---|---|---|---|---|
+| tamper | 2.5 s "3 paquets rejetés (site1) : rejeu, signature invalide ×2" | 2.5 s gateway red | 2.5 s "Paquets rejetés" KPI | the gateway's first rejection |
+| overclaim | 51 s "Règlement 10:54 : ÉCART, perte 21,9 % > 10 %" | 51 s pipe red | 52 s red period chip (the sent curve rises at once) | demo start: the ÉCART needs the 1-min period to close |
+| netcut | 15 s "site2 hors ligne" | 15 s site2 grey, dashed, "dernière valeur il y a …" | 15 s cold chart caption greyed with its age | the cut (offline = 15 s without heartbeat) |
+| divergence | 5 s "Jumeau ≠ réel : cuve chaude (milieu haut, haut), écart 4,5 °C" | 5 s site3 red | 6 s twin chart over the 2 °C line | demo start |
+
+The layout check (clipping, overlaps, font sizes, units, ids, fit) passed in every state: normal,
+during overclaim and during netcut, light and dark, 1920×1080 and 1600×900. Screenshots
+`vue/vue-{normal,overclaim,netcut}-{clair,sombre}.png` (1920×1080). The first tamper pass failed its
+timeline check only because the check compared sentences without their time (see the log).

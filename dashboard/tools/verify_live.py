@@ -31,7 +31,7 @@ PROBE = """() => {
   const q = (s) => document.querySelector(s);
   const txt = (s) => (q(s) ? q(s).textContent : "");
   return {
-    tl: [...document.querySelectorAll('#timeline li .x')].map((e) => e.textContent),
+    tl: [...document.querySelectorAll('#timeline li')].map((e) => e.textContent),
     cls: Object.fromEntries([...document.querySelectorAll('#map [data-node]')].map((g) => [g.dataset.node, g.getAttribute('class')])),
     chips: [...document.querySelectorAll('#periods .p')].map((e) => e.className + ' ' + e.textContent),
     cap: { hot: txt('#cap-hot'), cold: txt('#cap-cold'), pipe: txt('#cap-pipe'), twin: txt('#cap-twin') },
@@ -58,6 +58,17 @@ def launch(demo: str, log: Path) -> Path:
     return done
 
 
+def first_reject_ts(url: str, since: float) -> float | None:
+    """When the gateway published the first rejection after `since` (the tamper demo's start)."""
+    import urllib.request
+    try:
+        st = json.loads(urllib.request.urlopen(url.rstrip("/") + "/api/state", timeout=5).read())["state"]
+    except Exception:  # noqa: BLE001
+        return None
+    ts = [r["ts"] / 1000 for r in st.get("rejects", []) if r.get("ts", 0) / 1000 >= since]
+    return min(ts) if ts else None
+
+
 def event_ts(kind: str, phase: str | None, since: float) -> float | None:
     try:
         for line in EVENTS.read_text(encoding="utf-8").splitlines():
@@ -74,7 +85,7 @@ def checks(base: dict):
     new = lambda p, rx: any(re.search(rx, t) for t in p["tl"] if t not in base["tl"])  # noqa: E731
     rej0 = int((frnum(base["rej"]) or [0])[0])
     return {
-        "tamper": (("tamper", None), {
+        "tamper": ((None, None), {
             "timeline": lambda p: new(p, r"paquets? rejetés?"),
             "map": lambda p: "st-alert" in p["cls"].get("gw", ""),
             "indicator": lambda p: int((frnum(p["rej"]) or [0])[0]) > rej0,
@@ -98,6 +109,8 @@ def checks(base: dict):
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--url", default="http://localhost:8080")
     ap.add_argument("--out", type=Path, required=True)
@@ -153,7 +166,7 @@ def main() -> None:
             while time.time() - t_launch < 300:
                 p = page.evaluate(PROBE)
                 now = time.time()
-                t0 = t0 or event_ts(kind, phase, t_launch - 1)
+                t0 = t0 or (event_ts(kind, phase, t_launch - 1) if kind else first_reject_ts(a.url, t_launch - 1))
                 for name, fn in conds.items():
                     if name not in seen and fn(p):
                         seen[name] = now
@@ -165,7 +178,7 @@ def main() -> None:
                     break
                 time.sleep(0.4)
             ref = t0 or t_launch
-            say(f"      reference: {'demo event ' + kind + (' ' + phase if phase else '') if t0 else 'launch'} at {time.strftime('%H:%M:%S', time.localtime(ref))}")
+            say(f"      reference: {('demo event ' + kind + (' ' + phase if phase else '') if kind else 'first packet rejected by the gateway') if t0 else 'launch'} at {time.strftime('%H:%M:%S', time.localtime(ref))}")
             for name in conds:
                 if name in seen:
                     say(f"PASS  {name:9} after {seen[name] - ref:5.1f} s")
