@@ -9,7 +9,7 @@ testnet over the internet. One command per step: [`docs/demo-checklist.md`](demo
         ▲                                │                   ├──outbox──► Neo4j (local, or AuraDB)
         │ setpoint (every 10 s)          │                   └──outbox──► Hedera testnet topic 0.0.11444106
         └──────────── keeper ◄─setpoint_request── planner (demo_planner.py / Haffouz's MPC)
- dashboard ◄──WebSocket/TLS 8443 / NATS──┘
+ dashboard :8080 ◄──dashboard user─────┘
 ```
 
 ## 1. Once per laptop
@@ -34,8 +34,21 @@ python scripts\demo.py start --planner edge_ai  # Mhamdi's MPC (branch mhamdi/ed
                                             #   found here once merged, in a git worktree, or at EDGE_AI_DIR
 python scripts\demo.py sim                  # 3 simulated nodes, one process, one rig (or --nodes site3: only the twin)
 python scripts\demo.py status --links       # processes, containers, STM32 modes, keeper setpoints, batches, outbox, Neo4j
-python scripts\demo.py stop                 # sim + planner + keeper + gateway;  stop --stack: also the containers
+python scripts\demo.py stop                 # sim + planner + keeper + gateway + dashboard;  stop --stack: also the containers
 ```
+
+**Dashboard** (one command; `start` already runs it and prints the URL):
+
+```powershell
+python scripts\demo.py dashboard            # start (or check) the web dashboard -> http://localhost:8080 (F11: full screen)
+                                             # light theme by default; header switch or ?theme=dark
+python scripts\demo.py dashboard stop       # stop it;  start --no-dashboard: start the stack without it
+python dashboard\serve.py --host 0.0.0.0    # by hand, reachable from another device on the LAN (firewall: TCP 8080)
+```
+
+It reads NATS as the read-only `dashboard` user (password from `infra/.env`, never sent to the
+browser), falls back to the gateway SQLite when NATS is silent, and checks every anchored batch
+against Hedera with `security/verify.py`. Screens and rules: [`dashboard/README.md`](../dashboard/README.md).
 
 `demo.py` re-runs itself with `.venv\Scripts\python.exe`, starts background processes
 detached (logs and pids in `gateway\data\demo\`), and prints one PASS/FAIL line per check.
@@ -159,4 +172,5 @@ dead backend once per backoff (5 s doubling, max 30 s in dev mode, 300 s otherwi
 | batches stay `retrying` | `demo.py status` shows the outbox error; internet? `HEDERA_*` in `infra/.env`? |
 | one `replay` reject after a NATS restart | MQTT QoS 1 redelivery of an un-acked packet: harmless, the original was stored |
 | `clock_skew` rejects from a board | its SNTP: `watch_devices.py` shows the skew |
-| logs | `gateway\data\demo\gateway.log`, `keeper.log` (every setpoint change), `planner.log`, `sim.log`, `wsl -e docker logs argonauts-nats-1` |
+| logs | `gateway\data\demo\gateway.log`, `keeper.log` (every setpoint change), `planner.log`, `sim.log`, `dashboard.log`, `wsl -e docker logs argonauts-nats-1` |
+| dashboard blank / "injoignable" | `demo.py dashboard` (restarts it); `gateway\data\demo\dashboard.log`; header says "NATS non connecté": NATS down or `NATS_PASS_DASHBOARD` missing in `infra/.env` |

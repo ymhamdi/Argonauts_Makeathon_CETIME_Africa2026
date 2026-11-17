@@ -228,6 +228,20 @@
           "propertyNames": { "$ref": "#/$defs/numeric_unit" },
           "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
         },
+        "drift_cusum": {
+          "type": "object",
+          "description": "Twin sites only: unit -> one-sided CUSUM on |twin - measured| (S <- max(0, S + |r| - margin), one step per twin reading); twin_drift raised when S > threshold, cleared when S < threshold / 2. Justification: docs/models.md section 4.",
+          "propertyNames": { "$ref": "#/$defs/numeric_unit" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["margin", "threshold"],
+            "additionalProperties": false,
+            "properties": {
+              "margin": { "type": "number", "exclusiveMinimum": 0 },
+              "threshold": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        },
         "machines": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/machine" } },
         "links": { "type": "array", "items": { "$ref": "#/$defs/link" } },
         "ports": { "type": "array", "items": { "$ref": "#/$defs/port" } }

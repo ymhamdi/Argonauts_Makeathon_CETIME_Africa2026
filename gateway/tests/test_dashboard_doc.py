@@ -36,7 +36,7 @@ def key_of(d):
         return "record"
     if d.get("kind") in ("batch", "settlement"):
         return f"proof:{d['kind']}"
-    if d.get("type") in ("settlement_mismatch", "twin_divergence"):
+    if d.get("type") in ("settlement_mismatch", "twin_divergence", "twin_drift"):
         return d["type"]
     if "body" in d:
         return "envelope"
@@ -52,7 +52,7 @@ def published(settings, devices):
     out = []
     sim = sim_nodes.PlantSim(rng=random.Random(5), t0=T0 - 5, plan=sim_nodes.DEMO_PLAN)
     gw.outbox_step(T0)
-    for period, (over, offset) in enumerate([(0.0, 0.0), (30.0, 4.0)]):
+    for period, (over, offset) in enumerate([(0.0, 0.0), (30.0, 4.0), (0.0, 4.0)]):   # 2 min biased: twin_drift too
         sim.overclaim_pct, sim.twin_offset = over, offset
         for i in range(0, 60, 5):
             t = T0 + 60 * period + i
@@ -87,7 +87,7 @@ def test_every_doc_example_has_exactly_the_published_fields(settings, devices):
             inner = msg["settlement" if "settlement" in msg else "record"]
             real.setdefault(key_of(msg) + ":inner", set(inner))
     examples = doc_examples()
-    assert len(examples) == 13
+    assert len(examples) == 14
     seen = set()
     for ex in examples:
         k = key_of(ex)

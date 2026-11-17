@@ -1,0 +1,6 @@
+PASS  captured a genuine packet from esp32-01 (heater_1) on the verified feed  body + signature exactly as the board signed them
+PASS  replayed packet rejected  reason=replay (seq already seen)
+PASS  altered and forged packets rejected  reason=bad_sig x2 (Ed25519 signature check)
+PASS  none of them on the verified feed  argonauts.site1.heater_1.verified: genuine packets only
+PASS  edited value in a DB copy detected against the Hedera root  changed ambient_2 seq 69811 (site2:1794909420): T_amb 23.584 -> 26.942, record + local root rewritten
+PASS  tamper (29 s)

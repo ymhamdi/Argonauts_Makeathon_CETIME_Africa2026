@@ -485,6 +485,7 @@ def main(argv=None, fetch: Fetch | None = None, list_fetch: ListFetch | None = N
     ap.add_argument("--mirror", default=env.get("HEDERA_MIRROR_URL", "https://testnet.mirrornode.hedera.com"))
     ap.add_argument("--tamper-demo", action="store_true")
     ap.add_argument("--keys", action="store_true", help="check devices.json against the key registry on Hedera")
+    ap.add_argument("--json", dest="json_out", help="--tamper-demo: also write the result as JSON (read by the dashboard)")
     a = ap.parse_args(argv)
 
     if not a.topic:
@@ -523,6 +524,12 @@ def main(argv=None, fetch: Fetch | None = None, list_fetch: ListFetch | None = N
             print_report(tampered, a.machine, "3) verifying the tampered copy")
             print(f"\noriginal DB untouched on disk: {db_path}")
             ok = original.verdict == "UNTOUCHED" and tampered.verdict == "TAMPERED"
+            if a.json_out:
+                failing = [{"id": r.batch_id, "kind": r.kind, "period_start": r.start, "reasons": r.reasons[:4]}
+                           for r in tampered.anchored if not r.ok]
+                Path(a.json_out).write_text(json.dumps({"original": original.verdict, "tampered": tampered.verdict,
+                                                        "changed": what, "failing": failing,
+                                                        "passed": ok}), encoding="utf-8")
             print("DEMO " + ("PASSED: tampering detected" if ok else "UNEXPECTED RESULT"))
             return 0 if ok else 2
     except HederaUnavailable as e:

@@ -60,7 +60,7 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 | `argonauts.<site>.proof.status` | batch or settlement proof state (§6) | every state change |
 | `argonauts.<site>.settlement` | pipe settlement, real (§7) | once per period, site1 and site2 |
 | `argonauts.<site>.settlement_sim` | twin settlement (§7) | once per period, **site3 only** |
-| `argonauts.<site>.alert` | `settlement_mismatch`, `twin_divergence` (§8) | when it happens |
+| `argonauts.<site>.alert` | `settlement_mismatch`, `twin_divergence`, `twin_drift` (§8) | when it happens |
 | `argonauts.<site>.security.reject` | rejected packet (§9) | every rejection |
 | `argonauts.<site>.<machine>.setpoint_request` | the planner's request (§10) | every decision (5 min) |
 | `argonauts.<site>.<machine>.setpoint` | the setpoint the board follows (§10) | on a change + every 10 s |
@@ -72,9 +72,10 @@ Raw `argonauts.<site>.<machine>.telemetry` (what the boards send, before any che
 ## 3. Verified telemetry and heartbeat
 
 `argonauts.site1.heater_1.verified` (captured on 16 Nov from the running stack; `verified` block as
-published by gateway 0.3.0 with contract v4)
+published by gateway 0.3.0 with contract v4; `contract_hash` updated on 17 Nov to the v4 contract with
+the twin's `drift_cusum` (section 8), the only change)
 ```json
-{"v": 1, "kid": "esp32-01", "site": "site1", "machine": "heater_1", "source": "measured", "seq": 21087, "ts": 1794824909346, "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==", "verified": {"at": 1794824909400, "gateway_version": "0.3.0", "contract_hash": "74f93bfbd93717170503b53a70059f556de1789842b30376ca91b82a11210c5e", "below_range": []}}
+{"v": 1, "kid": "esp32-01", "site": "site1", "machine": "heater_1", "source": "measured", "seq": 21087, "ts": 1794824909346, "body": "{\"device\":\"esp32-01\",\"machine\":\"heater_1\",\"seq\":21087,\"ts\":1794824909346,\"source\":\"measured\",\"values\":{\"P_heater\":215.915,\"duty\":0.72,\"cutoff_tripped\":false}}", "sig": "fZTOLy3If6yQpIxXeXvDmuWyUbBLu7Qy3WwvXE0RB3qYzQgyBtpXrd6wIt1vxswz5s7PqiXKLdMP81U7T9U6Bw==", "verified": {"at": 1794824909400, "gateway_version": "0.3.0", "contract_hash": "1a2f4f4cee7094783b3f1e9f6684f3ed435a058102bf24df66202410abd3e9be", "below_range": []}}
 ```
 
 `argonauts.site1.heater_1.heartbeat`
@@ -361,6 +362,37 @@ One `"raised"` when |twin − measured| goes above the threshold of the variable
 one `"cleared"` (`"severity": "info"`) when it is back. Not repeated every 5 s: keep the
 state per (`twin`, `variable`).
 
+`argonauts.site1.alert` **and** `argonauts.site3.alert`: slow twin drift (CUSUM), a residual
+that stays **under** the divergence threshold but above the twin's normal error
+```json
+{
+  "type": "twin_drift",
+  "state": "raised",
+  "severity": "warning",
+  "site": "site1",
+  "machine": "tank_hot_1",
+  "twin_site": "site3",
+  "twin": "twin_tank_hot_1",
+  "variable": "T_top",
+  "unit": "degC",
+  "measured": 46.912,
+  "simulated": 48.633,
+  "diff": 1.721,
+  "threshold": 12.0,
+  "ts": 1794882100512,
+  "cusum": 12.33,
+  "margin": 1.0
+}
+```
+Per variable, one step per twin reading (5 s):
+`cusum ← min(1.5·threshold, max(0, cusum + min(|diff|, divergence threshold) − margin))`;
+`"raised"` when `cusum > threshold`, `"cleared"` (`"severity": "info"`) when `cusum < threshold / 2`.
+Here `threshold` is the CUSUM threshold (unit × samples), not the divergence threshold; `margin`
+and `threshold` per unit come from the twin site's `drift_cusum` in `site.json` (°C: 1.0 / 12,
+W: 12.5 / 150, L/min: 0.15 / 1.8, ratio: 0.05 / 0.6). A residual exactly at the divergence
+threshold is flagged in 60 s, one at 75 % of it in 2 min, one under the margin never (why:
+`docs/models.md` §4). The dashboard draws the same CUSUM from the verified values.
+
 ## 9. Security rejects
 
 `argonauts.site1.security.reject`
@@ -411,12 +443,22 @@ setpoint frame, `docs/uart.md` §5):
 * `mirror_of`: `null` for a real machine. The twin gets the same setpoint
   (`argonauts.site3.twin_heater_1.setpoint`, `"mirror_of": "heater_1"`): show it in the twin view only.
 
+**Options compared by the MPC (optional, for the overview).** The dashboard reads the planner's log
+(`gateway/data/demo/planner.log`). If, after its `plan ... duties ...` line, the planner logs the
+options it compared with their cost, the overview draws one bar per option, the chosen one
+highlighted ("coût plus bas = meilleur"):
+```
+2026-11-17 10:30:32,415 INFO    edge_ai.planner: options {'pompes 40 %': 1.92, 'pompes 60 %': 1.31} chosen 'pompes 60 %'
+```
+Until then it shows "en attente des données du planificateur" (edge_ai does not log them today).
+
 ## 11. Checklist for the dashboard
 
 - 3 site tiles (`site3` visibly marked as *digital twin*), machines online/offline from `.status`,
   and the node's control **mode** badge (`remote` / `local_fallback` / `boot_safe`, §4) on site1 and site2.
 - Pipe `pipe_12`: last settlement (`e_sent_kwh`, `e_received_kwh`, `loss_pct`, status colour).
-- Twin vs reality: plot twin and measured telemetry of each `twin_of` pair; show `twin_divergence` alerts.
+- Twin vs reality: plot twin and measured telemetry of each `twin_of` pair; show `twin_divergence` and
+  `twin_drift` alerts (with the CUSUM curve and its threshold).
 - Live values from `*.verified` only (raw `*.telemetry` is not readable by the dashboard user).
 - Units from `docs/variables.md` / `machine_types`; mark `Q_drive`, `Q_cold`, `COP_used` and `P_pump` as estimated; `T_amb` per site.
 - `Q_cold` labelled "emulated absorption chiller (software COP law)", with the Peltier's own `P_peltier` next to it, never one as the cause of the other.
