@@ -666,22 +666,22 @@ a {
 .timeline li.new {
   animation: flash 2.5s ease-out 1;
 }
-.d.k-ai {
+.timeline li .d.k-ai {
   background: var(--ai);
 }
-.d.k-proof {
+.timeline li .d.k-proof {
   background: var(--proof);
 }
-.d.k-ok {
+.timeline li .d.k-ok {
   background: var(--ok);
 }
-.d.k-warning {
+.timeline li .d.k-warning {
   background: var(--warning);
 }
-.d.k-caution {
+.timeline li .d.k-caution {
   background: var(--caution);
 }
-.d.k-muted {
+.timeline li .d.k-muted {
   background: var(--off);
 }
 .sub-h {
