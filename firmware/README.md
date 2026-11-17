@@ -72,6 +72,18 @@ Last run (17 Nov 2026, Windows, zig 0.17.1 cc): all pass (`test_uart` 72 checks,
 600 windows / 1800 frames, 0 mismatches). Reviewed independently on gcc 13 (WSL) at -O0 / -Og /
 -Os / -O2 and under AddressSanitizer + UBSan, with 300 000 fuzzed setpoint messages.
 
+### The signing component's own host tests on Windows (brief test 5)
+
+```sh
+# libsodium 1.0.20 for MinGW from download.libsodium.org (check its .minisig with the libsodium key)
+CC="python -m ziglang cc -target x86_64-windows-gnu" SODIUM_DIR=/path/to/libsodium-win64   OUT=$TMP/host_sign.exe OUT_VECTORS=$TMP/host_vectors.exe sh firmware/esp32/sign_packet/host_test/build.sh
+$TMP/host_vectors.exe                                     # 11/11 vectors match the Python reference
+ARGO_HOST_SIGN=$TMP/host_sign.exe ARGO_HOST_VECTORS=$TMP/host_vectors.exe   python -m pytest security/tests/test_sign_vectors.py security/tests/test_esp32_host.py
+```
+
+Last run (17 Nov 2026, Windows, zig 0.17.1, libsodium 1.0.20 mingw, minisign signature verified):
+11/11 vectors, 17 passed.
+
 ## Secrets
 
 No private key, WiFi or MQTT password, `.env` or `*.nvs.csv` in git, ever. The signing key is
