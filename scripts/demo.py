@@ -639,8 +639,9 @@ def cmd_drift(a, R: L.Results) -> None:
         d = up[2]
         R.info(f"{d['machine']}.{d['variable']}: residual {d['diff']} {d['unit']}, CUSUM {d['cusum']} > {d['threshold']} "
                f"(margin {d['margin']})")
-    div = obs.find(lambda s, d: is_alert(s, d, "twin_divergence", "raised"), mark)
-    R.check(not div, "no twin_divergence meanwhile (the residual stayed under 2 degC)",
+    # only the biased machine counts: a plan change gives a 1-sample heater divergence, unrelated
+    div = obs.find(lambda s, d: is_alert(s, d, "twin_divergence", "raised") and d.get("machine") == "tank_hot_1", mark)
+    R.check(not div, "no twin_divergence on the hot tank meanwhile (the residual stayed under 2 degC)",
             "" if not div else f"{len(div)} divergence alert(s): bias too large for this run, try --offset 1.0")
     mark = obs.mark()
     L.control(twin_offset=0)

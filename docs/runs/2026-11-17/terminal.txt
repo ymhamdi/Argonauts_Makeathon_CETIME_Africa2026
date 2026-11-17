@@ -1,0 +1,150 @@
+﻿
+> python scripts\demo.py start --native-nats --planner edge_ai
+PASS  docker compose up (WSL)  neo4j running healthy
+PASS  native NATS process  C:\Users\USER\AppData\Local\argonauts\nats\nats-server.exe
+PASS  NATS TLS login (dashboard user, read-only)  tls://localhost:4222
+PASS  MQTT over TLS (ESP32 port)  localhost:8883, certificate verified against infra/nats/certs/ca.pem
+PASS  Neo4j reachable, constraints + indexes  bolt://... (local)
+PASS  Hedera testnet mirror node  https://hashscan.io/testnet/topic/0.0.11444106
+PASS  gateway started (dev mode, 1-minute periods)  pid 28216, log gateway/data/demo/gateway.log
+PASS  setpoint keeper started (controller user: 10 s keep-alive, stale after 15 min)  pid 29260
+PASS  edge_ai planner (Mhamdi's MPC, smart-provable-trigeneration_IASCHALLENGE_TSYP14) connected as planner  first plan 30 s after telemetry starts, then every 5 min; log gateway/data/demo/planner.log
+PASS  OPC UA server (Ons's aas/, user aas, verified feed only)  opc.tcp://<laptop>:4840/argonauts, log gateway/data/demo/opcua.log
+PASS  dashboard (read-only, NATS user dashboard)  open http://localhost:8080  (F11: full screen)
+      no board sending yet: READY is printed by `demo.py sim` (or once the real boards send: demo.py status)
+PASS  start (49 s)
+
+> python scripts\demo.py sim
+PASS  17 machines online (site1, site2, site3)
+PASS  STM32s in mode remote (keeper setpoints arrive, edge_ai planner)  site1 remote, site2 remote
+PASS  first period closed, Merkle root anchored on Hedera  site1:1794884640 root 4f9cbd63268004c3... n=6 Hedera seq 1710
+      https://hashscan.io/testnet/transaction/1794884710.708115104
+PASS  READY in 116 s since start (edge_ai plan accepted, site1, site2 remote)
+PASS  sim (67 s)
+
+> python scripts\demo.py all --native-nats --planner edge_ai
+
+=== start ===
+PASS  docker compose up (WSL)  neo4j running healthy
+PASS  native NATS process  C:\Users\USER\AppData\Local\argonauts\nats\nats-server.exe
+PASS  NATS TLS login (dashboard user, read-only)  tls://localhost:4222
+PASS  MQTT over TLS (ESP32 port)  localhost:8883, certificate verified against infra/nats/certs/ca.pem
+PASS  Neo4j reachable, constraints + indexes  bolt://... (local)
+PASS  Hedera testnet mirror node  https://hashscan.io/testnet/topic/0.0.11444106
+PASS  gateway already running  pid 28216
+PASS  setpoint keeper already running  pid 29260
+PASS  planner already running  pid 23236 (edge_ai)
+PASS  OPC UA server already running  pid 27664
+PASS  dashboard already running  http://localhost:8080  (pid 19128)
+PASS  READY in 126 s since start (edge_ai plan accepted, site1, site2 remote)
+
+=== sim ===
+      simulator already running (pid 34112, site1,site2,site3)
+PASS  17 machines online (site1, site2, site3)
+PASS  STM32s in mode remote (keeper setpoints arrive, edge_ai planner)  site1 remote, site2 remote
+PASS  first period closed, Merkle root anchored on Hedera  site1:1794884700 root b6a6a51e7b37f141... n=6 Hedera seq 1712
+      https://hashscan.io/testnet/transaction/1794884771.547046787
+PASS  READY in 176 s since start (edge_ai plan accepted, site1, site2 remote)
+
+=== aas ===
+PASS  contract check (argosec.siteconfig) + hash  contract_hash : 1a2f4f4cee7094783b3f1e9f6684f3ed435a058102bf24df66202410abd3e9be
+PASS  demo 5: valid contract ACCEPTED, 75 degC chiller REJECTED with the reason  ERROR: pipe pipe_12 (site1.out -> site2.in, heat): TEMPERATURE - chiller_1 needs heat at >= 75 degC but tank_hot_1 delivers 55 degC
+PASS  AAS built (7 Types, 17 Instances): gateway/data/aas/aas.json  AAS written: gateway/data/aas/aas.json  {'type_shells': 7, 'instance_shells': 17, 'submodels': 116}  contract 1a2f4f4cee709478
+
+=== opcua ===
+      feed connected True, last message 2026-11-17 03:06:19.217898+00:00, contract v4 1a2f4f4cee709478
+      site1: 6/6 machines online; Proof root b6a6a51e7b37f141 batch site1:1794884700 state anchored Hedera seq 1712
+      site2: 5/5 machines online; Proof root 2b9ad30f34d26644 batch site2:1794884700 state anchored Hedera seq 1713
+      site3: 6/6 machines online; Proof root n/a (simulated) batch n/a (simulated) state n/a (simulated) Hedera seq BadNotSupported
+      pipe_12: pipe_12:1794884700 status ok state anchored unmetered False loss 5.381 %
+      pipe_13: pipe_13:1794884700 status ok state anchored unmetered False loss 6.526 %
+      tank_hot_1: T_top 50.205, T_upper 49.428, T_lower 48.830, T_bot 48.395
+      teg_1: V_teg 0.659
+      pump_1: duty 0.600, flow_rate 1.211, vib_rms 1.357
+      chiller_1: T_drive 50.141, P_peltier 10.014, duty 0.167, Q_cold 117.899
+      twin_tank_hot_1: T_top 50.798, T_upper 50.009, T_lower 49.433, T_bot 49.036
+PASS  OPC UA server: feed connected, every machine online  opc.tcp://127.0.0.1:4840/argonauts
+
+=== tamper ===
+PASS  captured a genuine packet from esp32-01 (heater_1) on the verified feed  body + signature exactly as the board signed them
+PASS  replayed packet rejected  reason=replay (seq already seen)
+PASS  altered and forged packets rejected  reason=bad_sig x2 (Ed25519 signature check)
+PASS  none of them on the verified feed  argonauts.site1.heater_1.verified: genuine packets only
+PASS  edited value in a DB copy detected against the Hedera root  changed ambient_2 seq 61446 (site2:1794884700): T_amb 22.398 -> 25.638, record + local root rewritten
+
+=== overclaim ===
+      site1's pipe outlet meter now claims +30 % (waiting for the period to close, <= 2 min)
+PASS  settlement MISMATCH on pipe_12
+      pipe_12:1794884760: sent 0.003118 kWh, received 0.002632 kWh, loss 15.58001 % -> loss 15.6 % outside [-5.0, 10.0] %
+PASS  mismatch flagged, NOT anchored as a settlement  state=flagged
+      over-claim switched off again: the next period settles ok
+
+=== netcut ===
+PASS  site2 (esp32-02) cut off the network  last seq 61715 before the cut, mode remote
+PASS  gateway shows it OFFLINE  after 13 s (15 s heartbeat timeout)
+      staying off 75 s: its STM32 gets no setpoint, local_fallback after 60 s
+PASS  back ONLINE after resync  78 s after the cut
+PASS  STM32 mode after the cut: local_fallback  its fixed schedule ran while the controller was out of reach
+PASS  next keep-alive: mode remote again  88 s after the cut
+PASS  sequence numbers continuous, nothing rejected  61715 -> 61716
+
+=== divergence ===
+      twin model biased by +4 degC on the hot tank
+PASS  twin_divergence RAISED
+      tank_hot_1.T_top: twin 52.224 vs measured 47.627 (threshold 2.0 degC)
+PASS  twin back in line: divergence CLEARED
+
+=== drift ===
+      twin hot tank biased by +1.2 degC: under the 2 degC divergence threshold (waiting <= 240 s)
+PASS  twin_drift RAISED (CUSUM over its threshold)  after 75 s
+      tank_hot_1.T_top: residual 1.789 degC, CUSUM 12.342 > 12.0 (margin 1.0)
+FAIL  no twin_divergence meanwhile (the residual stayed under 2 degC)  4 divergence alert(s): bias too large for this run, try --offset 1.0
+PASS  twin back to its normal error: twin_drift CLEARED  150 s after the start
+
+=== badconfig ===
+PASS  contract/site.invalid.example.json REJECTED by the type-check, nothing anchored
+      pipe pipe_12 (site1.out -> site2.in, heat): TEMPERATURE - chiller_1 needs heat at >= 75 degC but tank_hot_1 delivers 55 degC
+
+=== status ===
+up    gateway    pid 28216
+up    keeper     pid 29260
+up    planner    pid 23236
+up    opcua      pid 27664
+up    sim        pid 34112 (site1,site2,site3)
+up    dashboard  pid 19128
+      edge_ai last plan: mpc-20261117-030940 duties {'heater_1': 0.526, 'pump_1': 0.6, 'chiller_1': 0.167, 'pump_2': 0.6} solve 0.73 s slack {'hot_lo': 0.0, 'drive_lo': 0.0, 'cold_hi': 
+      containers: nats exited unhealthy, neo4j running healthy
+      native nats-server pid 36148
+PASS  17/17 machines sent data in the last 15 s
+      STM32 modes: site1 remote, site2 remote
+      setpoints (keeper): chiller_1 0.1675, heater_1 0.5264, pump_1 0.6, pump_2 0.6
+      site1 last batch site1:1794885000 anchored n=6 Hedera seq 1728
+      site2 last batch site2:1794885000 anchored n=5 Hedera seq 1729
+      pipe_12 last settlement pipe_12:1794885000 ok (anchored)
+PASS  outbox  empty
+PASS  Neo4j  Site 3, Machine 17, Record 4804, Batch 886, HederaReceipt 1718, Settlement 445
+      Hedera topic: https://hashscan.io/testnet/topic/0.0.11444106
+
+=== timings ===
+PASS  start          9.4 s
+PASS  sim           50.2 s
+PASS  aas            1.6 s
+PASS  opcua          0.7 s
+PASS  tamper        12.8 s
+PASS  overclaim     35.9 s
+PASS  netcut        97.1 s
+PASS  divergence     7.1 s
+FAIL  drift        150.3 s
+PASS  badconfig      0.3 s
+PASS  status        14.7 s
+FAIL  all (380 s)
+
+=== proof run finished ===
+
+> python scripts\demo.py drift      (re-run after narrowing the check to the biased machine, see README)
+      twin hot tank biased by +1.2 degC: under the 2 degC divergence threshold (waiting <= 240 s)
+PASS  twin_drift RAISED (CUSUM over its threshold)  after 59 s
+      tank_hot_1.T_upper: residual 1.773 degC, CUSUM 12.01 > 12.0 (margin 1.0)
+PASS  no twin_divergence on the hot tank meanwhile (the residual stayed under 2 degC)
+PASS  twin back to its normal error: twin_drift CLEARED  129 s after the start
+PASS  drift (129 s)

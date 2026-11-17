@@ -1,0 +1,14 @@
+===== 2026-11-17 04:04:07 start planner =====
+2026-11-17 04:04:09,168 INFO    edge_ai.planner: connected to tls://localhost:4222 as planner
+Running HiGHS 1.16.0 (git hash: f3f113d): Copyright (c) 2026 under MIT licence terms
+Includes third-party software components, see THIRD_PARTY_NOTICES.md for full details
+2026-11-17 04:04:39,800 INFO    edge_ai.planner: plan mpc-20261117-030439 duties {'heater_1': 0.158, 'pump_1': 0.6, 'chiller_1': 0.167, 'pump_2': 0.6} solve 0.61 s slack {'hot_lo': 0.0, 'drive_lo': 0.0, 'cold_hi': 0.0, 'cold_lo': 0.0} rules {'cutoff_forced_heater_off': False, 'chiller_gated_step0': False, 'above_ceiling_heater_off': False} modes {'site1': 'boot_safe', 'site2': 'boot_safe'}
+2026-11-17 04:04:39,807 INFO    edge_ai.planner:   heater_1   0.158 accepted (setpoint_id 1)
+2026-11-17 04:04:39,809 INFO    edge_ai.planner:   pump_1     0.600 accepted (setpoint_id 2)
+2026-11-17 04:04:39,809 INFO    edge_ai.planner:   chiller_1  0.167 accepted (setpoint_id 3)
+2026-11-17 04:04:39,810 INFO    edge_ai.planner:   pump_2     0.600 accepted (setpoint_id 4)
+2026-11-17 04:09:41,136 INFO    edge_ai.planner: plan mpc-20261117-030940 duties {'heater_1': 0.526, 'pump_1': 0.6, 'chiller_1': 0.167, 'pump_2': 0.6} solve 0.73 s slack {'hot_lo': 0.0, 'drive_lo': 0.0, 'cold_hi': 0.0, 'cold_lo': 0.0} rules {'cutoff_forced_heater_off': False, 'chiller_gated_step0': False, 'above_ceiling_heater_off': False} modes {'site1': 'remote', 'site2': 'remote'}
+2026-11-17 04:09:41,141 INFO    edge_ai.planner:   heater_1   0.526 accepted (setpoint_id 5)
+2026-11-17 04:09:41,142 INFO    edge_ai.planner:   pump_1     0.600 accepted (setpoint_id 6)
+2026-11-17 04:09:41,144 INFO    edge_ai.planner:   chiller_1  0.167 accepted (setpoint_id 7)
+2026-11-17 04:09:41,144 INFO    edge_ai.planner:   pump_2     0.600 accepted (setpoint_id 8)

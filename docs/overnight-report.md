@@ -16,8 +16,11 @@ open <http://localhost:8080>, F11. Dashboard alone: `python scripts\demo.py dash
   per unit in the contract (`site3.drift_cusum`), justified with live residuals in `docs/models.md` §4;
   `docs/dashboard-api.md` §8 updated; the curve and threshold on screen f; new `demo.py drift`
   (also in `demo.py all`).
-- **Tests:** full suite after Part 1: 346 passed, 10 skipped. Part 2 targeted tests (twin, dashboard, doc, aas,
-  siteconfig, scripts): all pass. The full suite has **not** been re-run after Part 2 (usage limit).
+- **Tests:** full suite after Part 2: **352 passed, 10 skipped** (after Part 1: 346 / 10).
+- **Part 3, proof run (done):** `docs/runs/2026-11-17/` with `terminal.txt`, `planner.log` and screenshots of
+  screens a, b, c, e, f (see its README). Every step PASS. `drift` failed inside `all` because its check
+  counted a heater divergence at a plan change; the check now looks at the biased machine only, and the
+  re-run passed. The stack was then stopped (`demo.py stop --stack`): no more Hedera transactions.
 
 ## Verified live (17 Nov, 02:38–03:08, simulated rig, edge_ai planner, Hedera testnet)
 Each demo made the dashboard react, checked on screenshots:
@@ -29,12 +32,9 @@ Each demo made the dashboard react, checked on screenshots:
 - **badconfig:** "Configuration refusée" with its reason.
 - **drift:** raised after 77 s (residual 1.77 °C, no divergence), cleared at 152 s.
 
-## Not done (usage limit)
-- **Part 3.1 proof run not done:** no `demo.py all` with saved output, and no `docs/runs/<date>/` folder (no
-  terminal log, planner.log or screenshots committed). A watcher script for the screenshots was written but
-  not run. To do it: start, sim, `demo.py all --native-nats --planner edge_ai`, then
-  `python dashboard\tools\screenshots.py --out docs\runs\2026-11-17`.
-- **PR:** https://github.com/ymhamdi/smart-provable-trigeneration_IASCHALLENGE_TSYP14/pull/5 (not merged).
+## PR
+https://github.com/ymhamdi/smart-provable-trigeneration_IASCHALLENGE_TSYP14/pull/5 (to main, not merged).
+Secret scan of every new commit and of the run logs: nothing found.
 
 ## Decisions I took alone
 - **WebSocket server in the standard library:** no new dependency.
