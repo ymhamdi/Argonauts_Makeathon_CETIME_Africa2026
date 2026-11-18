@@ -1,0 +1,21 @@
+dependencies:
+  espressif/libsodium:
+    component_hash: d4066b373fc6d4c5196db42aeea7faef4ac7f3080af96c2b74e2476c08b78dc1
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.0.22~1
+  idf:
+    source:
+      type: idf
+    version: 5.5.6
+direct_dependencies:
+- espressif/libsodium
+- idf
+manifest_hash: e3584da300222c58264ef0bf9dab7f2af6e7ddab06d73cc3ae911ee614e8a87e
+target: esp32
+version: 2.0.0
