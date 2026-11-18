@@ -18,6 +18,11 @@ setpoint as their real machine (mirrored), so the twin runs the same plan; the p
 does not address them. Every change, expiry and rejection is logged; a request sent with
 a reply subject (nats `request()`) gets {"ok": true, ...} or {"ok": false, "reason": ...}.
 
+Demo option (dev mode only, ARGONAUTS_DEV=1): `--ttl-s 30` tells the STM32s ttl_s 30 instead
+of control.setpoint_timeout_s (60), so a board falls back to local_fallback 30 s after the last
+keep-alive (jury netcut demo). A frame's ttl_s can only SHORTEN the firmware's timeout (control.c),
+never lengthen it; the contract keeps 60 s. Refused outside dev mode.
+
 The keeper keeps no state on disk: after a restart it waits for the planner's next
 request (the boards meanwhile go to local_fallback after 60 s, by design).
 """
@@ -36,6 +41,8 @@ from typing import Any
 
 from argosec.envfile import load_env, repo_path
 from argosec.siteconfig import load_site, machine_index, site_index, validate_site
+
+from .config import _truthy
 
 log = logging.getLogger("argogw.keeper")
 REQUEST_KEYS = {"var", "value", "ttl_s", "ts", "plan_id"}
@@ -62,11 +69,18 @@ class Rejected(Exception):
 class SetpointKeeper:
     """Pure logic (no I/O): request() and tick() return what to publish."""
 
-    def __init__(self, dep: dict[str, Any]):
+    def __init__(self, dep: dict[str, Any], ttl_s: float | None = None):
+        """ttl_s: what the STM32s are told instead of control.setpoint_timeout_s (demo: shorter
+        only, at least two keep-alives so one lost keep-alive never drops a board)."""
         idx = machine_index(dep)
         c = dep["control"]
         self.keepalive_ms = int(c["setpoint_keepalive_s"] * 1000)
         self.ttl_s = c["setpoint_timeout_s"]                 # what the STM32 is told (60 s)
+        if ttl_s is not None:
+            if not 2 * c["setpoint_keepalive_s"] <= ttl_s <= c["setpoint_timeout_s"]:
+                raise ValueError(f"ttl_s {ttl_s:g} must be in [{2 * c['setpoint_keepalive_s']:g}, "
+                                 f"{c['setpoint_timeout_s']:g}] s (it can only shorten the STM32 timeout)")
+            self.ttl_s = int(ttl_s) if float(ttl_s).is_integer() else ttl_s
         self.stale_s = c["setpoint_request_stale_s"]         # cap of a request's validity (900 s)
         self.site_of = {m: i["site"] for m, i in idx.items()}
         self.actuators = {m for m, i in idx.items() if "duty" in i["variables"]}
@@ -224,6 +238,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--site", help="site.json (default: SITE_JSON from infra/.env)")
     ap.add_argument("-v", "--verbose", action="store_true", help="also log refreshes (same value again)")
+    ap.add_argument("--ttl-s", type=float, default=None,
+                    help="DEMO ONLY (ARGONAUTS_DEV=1): ttl_s told to the STM32s, shorter than "
+                         "control.setpoint_timeout_s (jury demo: 30)")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
@@ -234,11 +251,18 @@ def main(argv=None) -> int:
     if errors:
         print("site.json is invalid, refusing to start:", *errors, sep="\n  ", file=sys.stderr)
         return 1
+    if a.ttl_s is not None and not _truthy(env.get("ARGONAUTS_DEV")):
+        print("--ttl-s is a demo option: refused outside dev mode (ARGONAUTS_DEV=1)", file=sys.stderr)
+        return 2
     if not env.get("NATS_PASS_CONTROLLER"):
         print("no NATS_PASS_CONTROLLER in infra/.env (run infra/gen_auth.py)", file=sys.stderr)
         return 1
     try:
-        asyncio.run(run(SetpointKeeper(dep), env, [s["id"] for s in dep["sites"]]))
+        keeper = SetpointKeeper(dep, ttl_s=a.ttl_s)
+        if a.ttl_s is not None:
+            log.warning("DEMO: setpoints carry ttl_s %s (contract setpoint_timeout_s %s)", keeper.ttl_s,
+                        dep["control"]["setpoint_timeout_s"])
+        asyncio.run(run(keeper, env, [s["id"] for s in dep["sites"]]))
     except KeyboardInterrupt:
         pass
     return 0

@@ -73,6 +73,7 @@ class Gateway:
         self.anchor, self.graph = anchor, graph
         self.worker = OutboxWorker(self.store, anchor, graph, self.dep, s.hedera_network, s.retry_max_s)
         self.rejected: dict[str, int] = {}
+        self.safe_sites: dict[str, str] = {}      # site -> trip reason, while its STM32 is in mode safe
         self._last_status_push = 0.0
         # the running config is fingerprinted and anchored too
         h = self.contract_hash = site_hash(self.dep)
@@ -119,7 +120,8 @@ class Gateway:
         # the live verified feed first (aas, dashboard, planner): nothing queued before it
         out: list[Pub] = [self._verified(acc, now)] if acc.kind == "telemetry" else []
         came_online = self.liveness.seen(acc.machine, now)
-        mode_changed = acc.kind == "heartbeat" and self.liveness.set_mode(acc.machine, acc.verified.values.get("mode"))
+        hb = acc.verified.values if acc.kind == "heartbeat" else {}
+        mode_changed = acc.kind == "heartbeat" and self.liveness.set_mode(acc.machine, hb.get("mode"), hb.get("trip"))
         if acc.kind == "heartbeat" and acc.verified.values.get("mode") == "boot_safe":
             # the board is warming up (no setpoint yet): its periods are not a metering result
             with self.store.tx():
@@ -131,6 +133,8 @@ class Gateway:
             (log.info if mode == "remote" else log.warning)("%s control mode %s", acc.machine, mode)
         if came_online or mode_changed:
             out.append(self._status(acc.machine, now))
+        if hb.get("mode"):
+            out += self._safety(acc.site, acc.machine, hb["mode"], hb.get("trip"), now)
         if acc.kind == "telemetry":
             for a in self.twin.observe(acc.machine, acc.verified.values, acc.verified.ts, int(now * 1000)):
                 log.warning("%s %s: %s.%s twin %.3f vs measured %.3f (threshold %s %s%s)", a["type"], a["state"],
@@ -139,6 +143,25 @@ class Gateway:
                 for site in dict.fromkeys((a["site"], a["twin_site"])):
                     out.append((self.subject(site, "alert"), _j(a)))
         return out
+
+    def _safety(self, site: str, machine: str, mode: str, trip: str | None, now: float) -> list[Pub]:
+        """`safety_trip` alert: raised once when a node's STM32 reports mode safe (its signed
+        heartbeat, with the latched reason `trip`: leak | overheat), cleared once when it reports
+        another mode again (after the explicit reset). One per site, not one per machine."""
+        if mode == "safe" and site not in self.safe_sites:
+            self.safe_sites[site] = reason = trip or "unknown"
+            state, sev = "raised", "critical"
+            log.warning("SAFETY TRIP %s: STM32 in mode safe (%s), every actuator of the node at 0", site, reason)
+        elif mode != "safe" and site in self.safe_sites:
+            reason = self.safe_sites.pop(site)
+            state, sev = "cleared", "info"
+            log.info("%s left mode safe (reset), now %s", site, mode)
+        else:
+            return []
+        dev = self.machines[machine]["device"]
+        return [(self.subject(site, "alert"), _j({
+            "type": "safety_trip", "state": state, "severity": sev, "site": site, "device": dev,
+            "reason": reason, "mode": mode, "ts": int(now * 1000)}))]
 
     def _verified(self, acc, now: float) -> Pub:
         """argonauts.<site>.<machine>.verified: a telemetry packet that passed EVERY check
