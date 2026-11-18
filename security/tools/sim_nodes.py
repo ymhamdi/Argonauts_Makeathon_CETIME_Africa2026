@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import ssl
 import sys
@@ -62,8 +63,11 @@ from argosec.siteconfig import (CONTRACT_DIR, device_machines, iter_machines, lo
                                  machine_index)
 from argosec.window import aggregate, window_estimates  # noqa: E402
 from fake_device import SeqStore  # noqa: E402
-from rig_model import (DEMO_PLAN, FALLBACK, TWIN_PUMP_DUTY, Rig, RigParams, Stm32, ambient)  # noqa: E402
+from rig_model import (DEMO_PLAN, FALLBACK, FLOW_GATE, JURY_PLAN, KETTLE_T, PROBE_TAU_S, RELAY_ON, SAFE,  # noqa: E402
+                       T_COLD_START, T_TANK_START, TWIN_PUMP_DUTY, Rig, RigParams, Stm32, ambient)
 
+PROFILES = ("v4", "prototype")
+TWIN_TAU_S = 600.0        # prototype twin: re-anchors on the measured tanks with this time constant
 WINDOW_S = 5              # ESP32: one signed packet per machine per 5 s window
 MAX_CATCH_UP_S = 6 * 3600  # after a longer pause (laptop asleep) the rig skips ahead
 REAL = dict(heater="heater_1", tank_hot="tank_hot_1", pump_1="pump_1", chiller="chiller_1",
@@ -96,19 +100,41 @@ class PlantSim:
     signs for the 5 s window ending at t. Thread-safe: setpoints arrive from the MQTT
     threads. `plan` (machine -> duty) = built-in keep-alive every `keepalive_s` (real
     machines and, mirrored like the keeper does, their twins); None = setpoints only
-    through `setpoint()`. `energy` holds the TRUE integrals in J (tests)."""
+    through `setpoint()`. `energy` holds the TRUE integrals in J (tests).
+
+    profile "v4" (default): the contract v4 rig, warm (settled on the plan for hours).
+    profile "prototype": the rig as built for the jury (rig_model docstring): no heating
+    element, the 1 L thermos starts at 54 degC and cools, Peltier on a relay gated by the
+    drive flow; the twin is input-driven (it takes the boards' applied duties, as a twin fed
+    by the verified feed would) and re-anchors on the measured tank (TWIN_TAU_S). Demo
+    inputs (prototype or not): `leak` (the drip-tray sensor), `kettle` (the T_tank probe
+    dipped in kettle water), `refill()`, `reset_safe()`. T_safe_trip (contract control):
+    the hot tank's board latches mode safe on a leak or above it."""
 
     def __init__(self, index: dict | None = None, rng: random.Random | None = None, t0: float | None = None, *,
                  plan: dict[str, float] | None = None, overclaim_pct: float = 0.0, twin_offset: float = 0.0,
-                 warm: bool = True, keepalive_s: float = 10.0, timeout_s: float = 60.0):
+                 warm: bool = True, keepalive_s: float = 10.0, timeout_s: float = 60.0,
+                 profile: str = "v4", T_safe_trip: float | None = None):
+        if profile not in PROFILES:
+            raise ValueError(f"profile {profile!r} is not one of {', '.join(PROFILES)}")
         self.index = index or example_index()
         self.rng = rng or random.Random(0)
         self.t = int(time.time() if t0 is None else t0)
         self.plan = dict(plan) if plan else None
         self.overclaim_pct, self.twin_offset = overclaim_pct, twin_offset
         self.keepalive_s = keepalive_s          # site.json control (10 s / 60 s)
-        self.rig = Rig(RigParams.from_index(self.index, **REAL))
-        self.twin = Rig(RigParams.from_index(self.index, **TWIN).with_model_error())
+        self.profile = profile
+        self.proto = profile == "prototype"
+        real_p = RigParams.from_index(self.index, **REAL)
+        twin_p = RigParams.from_index(self.index, **TWIN)
+        if self.proto:
+            real_p, twin_p = real_p.prototype(), twin_p.prototype()
+            hot0 = (T_TANK_START,) * 4
+            self.rig = Rig(real_p, T_hot=hot0, T_cold=T_COLD_START)
+            self.twin = Rig(twin_p.with_model_error(), T_hot=hot0, T_cold=T_COLD_START)
+        else:
+            self.rig = Rig(real_p)
+            self.twin = Rig(twin_p.with_model_error())
         acts: dict[str, dict] = {}
         self.board_of: dict[str, str] = {}
         for m, info in self.index.items():
@@ -116,12 +142,22 @@ class PlantSim:
                 self.board_of[m] = info["device"]
                 acts.setdefault(info["device"], {})[m] = {"type": info["type"],
                                                           "boot": info["params"].get("duty_boot_safe", 0.0)}
-        self.stm = {dev: Stm32(a, timeout_s) for dev, a in acts.items()}
+        self.hot_board = self.index[REAL["tank_hot"]]["device"]
+        cold_board = self.index[REAL["chiller"]]["device"]
+        flow_gate = self.index[REAL["meter"]]["params"].get("flow_range_min", FLOW_GATE)
+        self.stm = {dev: Stm32(a, timeout_s,
+                               relay=RELAY_ON if self.proto and dev == cold_board else None,
+                               flow_min=float(flow_gate) if self.proto and dev == cold_board else None,
+                               T_safe_trip=T_safe_trip if dev == self.hot_board else None)
+                    for dev, a in acts.items()}
+        self.leak = False          # drip-tray leak sensor (tank_hot_1.leak)
+        self.kettle = False        # the T_tank probe dipped in kettle water (overheat scene)
+        self.probe_off = 0.0       # T_tank probe reading - tank top, K
         self.twins_of: dict[str, list[str]] = {}
         for m, info in self.index.items():
             if info.get("twin_of"):
                 self.twins_of.setdefault(info["twin_of"], []).append(m)
-        if warm:   # as if the rig had been running on the plan for hours
+        if warm and not self.proto:   # as if the rig had been running on the plan for hours
             p = self.plan or DEMO_PLAN
             duty = {"heater": p["heater_1"], "pump_1": p["pump_1"], "chiller": p["chiller_1"], "pump_2": p["pump_2"]}
             self.rig.settle(self.t, duty)
@@ -155,29 +191,64 @@ class PlantSim:
     def _dev(self, role: dict, key: str) -> str:
         return self.index[role[key]]["device"]
 
-    def _duties(self, rig: Rig, role: dict, twin: bool) -> dict[str, float]:
+    def _duties(self, rig: Rig, role: dict, twin: bool, T_top: float | None = None) -> dict[str, float]:
+        """Applied duties. T_top: the tank top as the STM32 reads it (its probe), default the water."""
         p = rig.p
         hot, cold = self.stm[self._dev(role, "heater")], self.stm[self._dev(role, "chiller")]
-        d = {"heater": hot.applied(role["heater"], T_top=rig.T[-1], T_clamp=p.T_clamp, ksd301_open=rig.ksd301_open),
+        d = {"heater": hot.applied(role["heater"], T_top=rig.T[-1] if T_top is None else T_top, T_clamp=p.T_clamp,
+                                   ksd301_open=rig.ksd301_open),
              "chiller": cold.applied(role["chiller"], T_drive=rig.last.get("T_drive"), T_drive_min=p.T_drive_min,
-                                     T_cold=rig.T_cold, T_min=p.T_min_cold)}
+                                     T_cold=rig.T_cold, T_min=p.T_min_cold, flow=rig.last.get("flow"))}
         if twin:   # no pumps on the twin: its model assumes the duty for the mode it predicts
-            pump = {"remote": TWIN_PUMP_DUTY, "local_fallback": FALLBACK["pump"]}.get(
-                hot.mode, float(self.index["pump_1"]["params"]["duty_boot_safe"]))
+            mode = SAFE if self.stm[self.hot_board].mode == SAFE else hot.mode
+            pump = {"remote": TWIN_PUMP_DUTY, "local_fallback": FALLBACK["pump"], SAFE: 0.0}.get(
+                mode, float(self.index["pump_1"]["params"]["duty_boot_safe"]))
             d["pump_1"] = d["pump_2"] = pump
         else:
             d["pump_1"] = self.stm[self._dev(role, "pump_1")].applied(role["pump_1"])
             d["pump_2"] = self.stm[self._dev(role, "pump_2")].applied(role["pump_2"])
         return d
 
+    # ------------------------------------------------------------------ demo inputs
+    def refill(self, T: float = T_TANK_START) -> None:
+        """The thermos is refilled with kettle water at T; the twin is told (re-synced)."""
+        with self.lock:
+            self.rig.refill(T)
+            self.twin.refill(T)
+
+    def reset_safe(self) -> list[str]:
+        """The explicit reset of every board in mode safe (reset button): boot_safe, then
+        remote at the next keep-alive. Returns the boards reset."""
+        with self.lock:
+            done = [dev for dev, s in self.stm.items() if s.mode == SAFE]
+            for dev in done:
+                self.stm[dev].reset()
+            return done
+
+    def trips(self) -> dict[str, str]:
+        """board -> why it is in mode safe (leak | overheat)."""
+        return {dev: s.trip for dev, s in self.stm.items() if s.mode == SAFE and s.trip}
+
     def _step(self, t: int) -> None:
         self._feed_plan(t)
         for s in self.stm.values():
             s.update(t)
-        d = self._duties(self.rig, REAL, twin=False)
-        td = self._duties(self.twin, TWIN, twin=True)
+        # the T_tank probe: follows the water, or the kettle water it was dipped in (first order)
+        target = KETTLE_T - self.rig.T[-1] if self.kettle else 0.0
+        self.probe_off += (target - self.probe_off) * (1 - math.exp(-1.0 / PROBE_TAU_S))
+        T_top_read = self.rig.T[-1] + self.probe_off
+        self.stm[self.hot_board].check_safe(T_top_read, self.leak)
+        d = self._duties(self.rig, REAL, twin=False, T_top=T_top_read)
+        if self.proto:   # input-driven twin: the boards' applied duties (the verified feed)
+            td = dict(d)
+        else:
+            td = self._duties(self.twin, TWIN, twin=True)
         ph = self.rig.step(t, 1.0, d)
         tw = self.twin.step(t, 1.0, td)
+        if self.proto:   # the twin re-anchors on the measured tanks (state observer, TWIN_TAU_S)
+            k = 1.0 / TWIN_TAU_S
+            self.twin.T = [w + (r - w) * k for w, r in zip(self.twin.T, self.rig.T)]
+            self.twin.T_cold += (self.rig.T_cold - self.twin.T_cold) * k
         e = self.energy
         for k in ("P_heater", "tank_stored", "tank_loss", "Q_sent", "Q_recv", "Q_drive", "P_peltier",
                   "Q_pelt_cooling", "cold_leak"):
@@ -210,10 +281,14 @@ class PlantSim:
         off = self.twin_offset
         Tb, Tl, Tu, Tt = rig.T
         wb, wl, wu, wt = twn.T
-        return {
-            "heater_1": {"P_heater": max(0.0, ph["P_heater"] + g(0, 1.0)), "duty": d["heater"],
-                         "cutoff_tripped": rig.ksd301_open},
-            "tank_hot_1": {"T_top": T(Tt), "T_upper": T(Tu), "T_lower": T(Tl), "T_bot": T(Tb)},
+        # prototype: no heating element, the INA226 reads the LED's few mW: about 0 W
+        p_heat = abs(g(0, 0.05)) if rig.p.virtual_heater else max(0.0, ph["P_heater"] + g(0, 1.0))
+        tank = {"T_top": T(Tt + self.probe_off), "T_upper": T(Tu), "T_lower": T(Tl), "T_bot": T(Tb)}
+        if self.proto:
+            tank["leak"] = self.leak      # drip-tray leak sensor (status bit)
+        frame = {
+            "heater_1": {"P_heater": p_heat, "duty": d["heater"], "cutoff_tripped": rig.ksd301_open},
+            "tank_hot_1": tank,
             "pump_1": {"P_pump": Pp * d["pump_1"], "duty": d["pump_1"],
                        "vib_rms": max(0.0, 0.15 + 2.0 * d["pump_1"] + g(0, 0.05))},
             "meter_out_1": {"flow": (ph["flow"] + g(0, 0.01)) * over, "T_supply": T(ph["T_s1"]),
@@ -226,7 +301,8 @@ class PlantSim:
             "meter_in_2": {"flow": ph["flow"] + g(0, 0.01), "T_supply": T(ph["T_s2"]), "T_return": T(ph["T_r2"])},
             "ambient_2": {"T_amb": T(ph["T_amb2"])},
             # digital twin: the model's prediction (its own parameters, little noise)
-            "twin_heater_1": {"P_heater": tw["P_heater"] + g(0, 0.2), "duty": td["heater"],
+            "twin_heater_1": {"P_heater": abs(tw["P_heater"] + g(0, 0.2)) if twn.p.virtual_heater
+                              else tw["P_heater"] + g(0, 0.2), "duty": td["heater"],
                               "cutoff_tripped": twn.ksd301_open},
             "twin_tank_hot_1": {"T_top": T(wt + off, 0.01), "T_upper": T(wu + off, 0.01),
                                 "T_lower": T(wl, 0.01), "T_bot": T(wb, 0.01)},
@@ -237,6 +313,7 @@ class PlantSim:
                            "T_return": T(tw["T_r2"], 0.01)},
             "ambient_3": {"T_amb": T(ambient("site3", t))},
         }
+        return frame
 
     def advance(self, t: float) -> None:
         with self.lock:
@@ -357,6 +434,8 @@ class Node:
             env = sign_envelope(make_body(self.kid, m, self.seq.next(), now_ms, values[m], src), self.kid, self.sk)
             self.cli.publish(f"{base}/telemetry", env, qos=1).wait_for_publish(timeout=5)
             hb_values = {"mode": mode} if mode else {}
+            if mode == SAFE:   # why the STM32 latched mode safe (docs/uart.md section 5.2)
+                hb_values["trip"] = self.plant.stm[self.kid].trip
             hb = sign_envelope(make_body(self.kid, m, self.seq.next(), now_ms, hb_values, src), self.kid, self.sk)
             self.cli.publish(f"{base}/heartbeat", hb, qos=0)
 
@@ -373,11 +452,15 @@ class Simulator:
     def __init__(self, args, env: dict):
         dep = load_site(repo_path(args.site))
         self.index = machine_index(dep)
-        plan = DEMO_PLAN if getattr(args, "setpoints", "builtin") == "builtin" else None
+        profile = getattr(args, "profile", "v4") or "v4"
+        builtin = JURY_PLAN if profile == "prototype" else DEMO_PLAN
+        plan = builtin if getattr(args, "setpoints", "builtin") == "builtin" else None
         self.rng = random.Random(args.seed)
         ctl = dep["control"]
         self.plant = PlantSim(self.index, self.rng, plan=plan, keepalive_s=float(ctl["setpoint_keepalive_s"]),
-                              timeout_s=float(ctl["setpoint_timeout_s"]))
+                              timeout_s=float(ctl["setpoint_timeout_s"]), profile=profile,
+                              T_safe_trip=ctl.get("T_safe_trip"))
+        self._seen: dict[str, Any] = {}     # demo counters (refill, reset) already acted on
         site_of = {m["id"]: s["id"] for s, m in iter_machines(dep)}
         source_of = {m["id"]: s["source"] for s, m in iter_machines(dep)}
         kid_site = {m["device"]: s["id"] for s, m in iter_machines(dep)}
@@ -403,6 +486,25 @@ class Simulator:
             return False
         self.overclaim_pct = float(ctl.get("overclaim", self.overclaim_pct) or 0)
         self.twin_offset = float(ctl.get("twin_offset", self.twin_offset) or 0)
+        plant = getattr(self, "plant", None)
+        if plant is not None:
+            leak, kettle = bool(ctl.get("leak")), bool(ctl.get("kettle"))
+            if (leak, kettle) != (plant.leak, plant.kettle):
+                print(f"demo inputs: leak sensor {'WET' if leak else 'dry'}, T_tank probe "
+                      f"{'in the kettle' if kettle else 'in the tank'}", flush=True)
+            plant.leak, plant.kettle = leak, kettle
+            seen = self.__dict__.setdefault("_seen", {})
+            for key in ("refill", "reset"):      # counters: act once per new value, not at start
+                v = ctl.get(key)
+                if key in seen and v != seen[key]:
+                    if key == "refill":
+                        T = float(ctl.get("refill_T", T_TANK_START))
+                        plant.refill(T)
+                        print(f"thermos refilled at {T:g} degC (twin re-synced)", flush=True)
+                    else:
+                        print(f"STM32 reset (leaves mode safe): {', '.join(plant.reset_safe()) or 'none in safe'}",
+                              flush=True)
+                seen[key] = v
         cut = set(ctl.get("cut") or ())
         for node in self.nodes:
             if hasattr(node, "set_cut") and (node.site in cut) != node.cut:
@@ -430,6 +532,8 @@ class Simulator:
                     node.publish(vals, int(now * 1000))
                 self.ticks += 1
                 modes = {n.kid: n.mode for n in self.nodes if getattr(n, "mode", None)}
+                trips = self.plant.trips() if hasattr(self.plant, "trips") else {}
+                modes = {k: (f"{v}({trips[k]})" if k in trips else v) for k, v in modes.items()}
                 print(f"tick {self.ticks}: {len(self.nodes)} nodes"
                       + (f"  OVERCLAIM +{self.overclaim_pct:g} %" if self.overclaim_pct else "")
                       + (f"  twin offset {self.twin_offset:+g} degC" if self.twin_offset else "")
@@ -456,7 +560,11 @@ def parser(env: dict) -> argparse.ArgumentParser:
     ap.add_argument("--setpoints", choices=("builtin", "nats"), default="builtin",
                     help="builtin: the demo plan inside the simulator; nats: from the setpoint keeper")
     ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--control", help="JSON file re-read every tick (overclaim, twin_offset, cut, stop)")
+    ap.add_argument("--control", help="JSON file re-read every tick (overclaim, twin_offset, cut, stop, "
+                                      "leak, kettle, refill, refill_T, reset)")
+    ap.add_argument("--profile", choices=PROFILES, default="v4",
+                    help="v4: the contract rig (heater, warm start); prototype: the jury rig as built "
+                         "(no heater, 1 L thermos from 54 degC, Peltier relay)")
     ap.add_argument("--host", default=env.get("NATS_MQTT_HOST", "localhost"))
     ap.add_argument("--port", type=int, default=int(env.get("NATS_MQTT_PORT", "8883")))
     ap.add_argument("--ca", default=env.get("NATS_CA", "infra/nats/certs/ca.pem"))
