@@ -107,7 +107,7 @@ opens. The MPC should never get there: its bound is `T_max_mpc` 55 °C.
 |---|---|---|
 | `boot_safe` | after start, before the first setpoint | `duty_boot_safe`: heater 0, pumps 0.3, Peltier 0 |
 | `remote` | a setpoint arrived < 60 s ago | the setpoints (clipped to 0..1) |
-| `local_fallback` | 60 s without one | fixed schedule (`docs/uart.md` §5, as the firmware): heater 0.6, pumps 0.6 (1.2 L/min, inside the YF-S201 range: metered), Peltier 0.25 |
+| `local_fallback` | 60 s without one | local thermostat (`docs/uart.md` §5.2, as the firmware): heater 1.0 at T_top ≤ 50 °C, 0 from 53 °C; pumps 0.6 (1.2 L/min, inside the YF-S201 range: metered); Peltier 0.5 from T_cold ≥ 12 °C, 0 at 10 °C |
 
 Interlocks in every mode: heater 0 at `T_clamp` (59 °C, released at 57 °C) and while
 the KSD301 is open; Peltier 0 while `T_drive < T_drive_min` (45 °C, released at 46 °C;

@@ -382,6 +382,7 @@
       if (a.type === "cutoff_tripped") out[a.site || "site1"] = true;
       if (a.type === "twin_divergence") out.site3 = "alert";
       if (a.type === "twin_drift" && out.site3 !== "alert") out.site3 = "drift";
+      if (a.type === "descaling" && a.site in out) out[a.site] = true;   /* the planner's health alert */
     }
     for (const a of (state.alerts || []).filter(recent(30000))) {
       if (a.type === "security_reject") {

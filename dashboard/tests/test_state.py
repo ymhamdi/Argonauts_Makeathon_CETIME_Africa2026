@@ -342,3 +342,17 @@ def test_twin_gap_pairs_readings_of_the_same_window_only(st):
                   env("twin_heater_1", {"P_heater": twin}, t, t, "esp32-03", "simulated"))
     diffs = [v["P_heater"] for _, v in st.series["gap:twin_heater_1"] if "P_heater" in v]
     assert diffs == [pytest.approx(0.6), pytest.approx(0.4)]
+
+
+def test_planner_descaling_alert_raised_then_cleared(st):
+    """edge_ai/health.py publishes on argonauts.site2.alert (planner --publish-alerts): an active
+    alert while raised, in the list either way (docs/dashboard-api.md section 8 shape)."""
+    a = {"type": "descaling", "state": "raised", "severity": "warning", "site": "site2", "machine": "chiller_1",
+         "variable": "UA_drive", "unit": "W/K", "drop_pct": 18.2, "threshold_pct": 15.0, "ts": T0}
+    st.handle("argonauts.site2.alert", a)
+    st.handle("argonauts.site2.alert", a)                       # the same message twice: once
+    s = st.summary()
+    assert [x["type"] for x in s["active"]] == ["descaling"] and len(s["alerts"]) == 1
+    st.handle("argonauts.site2.alert", {**a, "state": "cleared", "severity": "info", "ts": T0 + 60_000})
+    s = st.summary()
+    assert s["active"] == [] and [x["state"] for x in s["alerts"]] == ["cleared", "raised"]

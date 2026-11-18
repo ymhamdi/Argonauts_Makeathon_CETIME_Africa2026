@@ -8,7 +8,9 @@
   - controller = the setpoint keeper (python -m argogw.keeper): reads setpoint_request,
     publishes setpoint (+ replies to the planner's requests)
   - planner = Haffouz's MPC / fixed schedule: may publish ONLY setpoint_request, for the
-    actuators of the measured sites, and read what it needs to decide
+    actuators of the measured sites, and read what it needs to decide; plus its health alerts
+    (edge_ai/health.py descaling: the chiller's drive exchanger) on argonauts.<site>.alert of
+    the measured sites that have a chiller, nothing else
   - aas = Ons's AAS / OPC UA adapter: read-only (verified telemetry, records,
     proof.status, settlements), denied every publish
   - devwatch = bring-up tools (scripts/watch_devices.py, demo checks): read-only, the
@@ -58,6 +60,10 @@ def permissions(dep: dict) -> dict[str, dict]:
     measured = [s for s in sites if source[s] == "measured"]
     actuators = [(machine_site[m["id"]], m["id"]) for s in dep["sites"] if s["id"] in measured
                  for m in s["machines"] if "duty" in _type_variables(dep, m)]
+    # the planner's health monitor (edge_ai/health.py) watches the chiller's drive exchanger: it may
+    # raise / clear its alert on those sites only (planner --publish-alerts)
+    health_sites = sorted({machine_site[m["id"]] for s in dep["sites"] if s["id"] in measured
+                           for m in s["machines"] if m["type"] == "chiller"})
     users: dict[str, dict] = {
         "gateway": {
             "types": ["STANDARD"],
@@ -74,7 +80,8 @@ def permissions(dep: dict) -> dict[str, dict]:
         },
         "planner": {             # MPC / fixed schedule: asks, the keeper keeps the boards fed
             "types": ["STANDARD"],
-            "pub": [f"argonauts.{s}.{m}.setpoint_request" for s, m in actuators],
+            "pub": [f"argonauts.{s}.{m}.setpoint_request" for s, m in actuators]
+                   + [f"argonauts.{s}.alert" for s in health_sites],
             "sub": [f"argonauts.{s}.{x}" for s in sites
                     for x in ("*.verified", "*.heartbeat", "*.record", "*.status", "*.setpoint", "proof.status",
                               settle[s], "alert")] + ["_INBOX.>"],
@@ -97,11 +104,17 @@ def permissions(dep: dict) -> dict[str, dict]:
                     for x in ("*.telemetry", "*.heartbeat", "*.verified", "*.status", "security.reject")],
         },
     }
+    by_id = {m["id"]: m for s in dep["sites"] for m in s["machines"]}
     for kid, machines in device_machines(dep).items():
+        # a twin board also reads the verified telemetry of the real ACTUATORS it mirrors: their
+        # applied duty is its input when no plan reaches it (local_fallback); nothing else
+        mirrored = [by_id[m]["twin_of"] for m in machines
+                    if by_id[m].get("twin_of") and "duty" in _type_variables(dep, by_id[by_id[m]["twin_of"]])]
         users[kid] = {
             "types": ["MQTT"],
             "pub": [f"argonauts.{machine_site[m]}.{m}.{k}" for m in machines for k in ("telemetry", "heartbeat")],
-            "sub": [f"argonauts.{machine_site[m]}.{m}.setpoint" for m in machines],
+            "sub": [f"argonauts.{machine_site[m]}.{m}.setpoint" for m in machines]
+                   + [f"argonauts.{machine_site[r]}.{r}.verified" for r in mirrored],
         }
     return users
 

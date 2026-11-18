@@ -225,3 +225,37 @@ def test_boards_out_of_phase_are_still_compared_and_stepped(phase_ms):
         out += tm.observe("twin_tank_hot_1", {"T_top": 54.0}, k * 5000, k * 5000)
         out += tm.observe("tank_hot_1", {"T_top": 50.0}, k * 5000 + phase_ms, k * 5000 + phase_ms)
     assert [(a["type"], a["state"]) for a in out] == [("twin_divergence", "raised")]
+
+
+def test_local_fallback_board_decided_variables_are_not_compared():
+    """local_fallback: the board's own thermostat decides its duty; the twin copies it from the
+    signed telemetry one window late. The actuator's duty and electrical power are not
+    predictions then: not compared. Temperatures still are, and duty is compared again in remote."""
+    tm = TwinMonitor(DEP)
+    tm.set_mode("heater_1", "local_fallback")
+    tm.observe("heater_1", {"P_heater": 300.0, "duty": 1.0}, T0, T0)
+    out = tm.observe("twin_heater_1", {"P_heater": 0.0, "duty": 0.0}, T0, T0)
+    assert out == []                                                  # a switch the twin copies 5 s late
+    tm.observe("tank_hot_1", {"T_top": 50.0}, T0, T0)
+    out = tm.observe("twin_tank_hot_1", {"T_top": 53.5}, T0, T0)      # physics: still checked
+    assert [(a["variable"], a["state"]) for a in out] == [("T_top", "raised")]
+    tm.set_mode("heater_1", "remote")                                 # a plan again: duty is a prediction
+    tm.observe("heater_1", {"P_heater": 300.0, "duty": 1.0}, T0 + 5000, T0 + 5000)
+    out = tm.observe("twin_heater_1", {"P_heater": 0.0, "duty": 0.0}, T0 + 5000, T0 + 5000)
+    assert {a["variable"] for a in out if a["state"] == "raised"} == {"P_heater", "duty"}
+    assert tm.decided["heater_1"] == {"duty", "P_heater"} and tm.decided["chiller_1"] == {"duty", "P_peltier"}
+
+
+def test_entering_local_fallback_clears_a_divergence_raised_by_the_race():
+    """The first fallback window's telemetry may reach the gateway just before the heartbeat that
+    says local_fallback: the duty step is compared once (raised). The mode change then clears it,
+    since that variable is no longer compared: no alert stays raised for the whole fallback."""
+    tm = TwinMonitor(DEP)
+    tm.set_mode("heater_1", "remote")
+    tm.observe("twin_heater_1", {"P_heater": 150.0, "duty": 0.5}, T0, T0)
+    raised = tm.observe("heater_1", {"P_heater": 300.0, "duty": 1.0}, T0, T0)
+    assert {a["variable"] for a in raised if a["state"] == "raised"} == {"duty", "P_heater"}
+    cleared = tm.set_mode("heater_1", "local_fallback", T0 + 13)
+    assert sorted((a["variable"], a["state"]) for a in cleared) == [("P_heater", "cleared"), ("duty", "cleared")]
+    assert all("local_fallback" in a["reason"] for a in cleared) and not tm.active
+    assert tm.set_mode("heater_1", "local_fallback", T0 + 5000) == []       # once

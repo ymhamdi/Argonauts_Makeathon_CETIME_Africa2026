@@ -44,8 +44,11 @@ have no HAL and no malloc; the board code only moves bytes and calls them.
   `control.setpoint_timeout_s`; the simulated STM32 in `rig_model.py` does the same).
 - Every duty is clipped to 0..1 and to the node's limit; a setpoint is a request. Modes:
   `boot_safe` heater 0 / Peltier 0 / pumps 0.3; `local_fallback` (60 s without a valid setpoint)
-  heater 0.6 / Peltier 0.25 / pumps 0.6 (placeholder agreed with Mayssam until Haffouz writes the
-  real schedule); the next valid setpoint returns to `remote`; only a reset returns to `boot_safe`.
+  a local thermostat on the interlock sensors: heater 1.0 at `T_top` ≤ 50 °C, 0 from 53 °C; Peltier
+  0.5 from `T_cold` ≥ 12 °C, 0 at 10 °C; pumps 0.6. It replaces the fixed placeholder (heater 0.6 /
+  Peltier 0.25): `docs/runs/2026-11-18/fallback-study.md` shows the fixed heater running the tank at
+  57–59 °C on the clamp, or under the Peltier gate, once the rig's losses differ from the model. The
+  next valid setpoint returns to `remote`; only a reset returns to `boot_safe`.
 
 ## Host tests (PC, no board)
 

@@ -19,8 +19,8 @@ T_clamp, T_drive_min, T_min, c_p, rho); the few the contract does not describe a
            Q_cold = COP_nominal * Q_drive the ESP32 signs.
 
 STM32 (per node, docs/uart.md section 5.2): boot_safe (duty_boot_safe of each actuator)
-until the first setpoint, remote while setpoints keep coming, local_fallback (the fixed
-schedule FALLBACK) after setpoint_timeout_s without one. Interlocks win in every mode:
+until the first setpoint, remote while setpoints keep coming, local_fallback (the local
+thermostat schedule FALLBACK / FALLBACK_BANDS) after setpoint_timeout_s without one. Interlocks win in every mode:
 heater 0 from T_clamp (59 degC, released 2 K lower) and while the KSD301 is open, Peltier
 0 while T_drive < T_drive_min (released at +1 K) or at T_min. T_drive is the pipe inlet
 sensor meter_in_2.T_supply (site.json shared_sensor). The KSD301 itself opens at the
@@ -48,10 +48,17 @@ AMB_AMPL, AMB_PERIOD = 0.6, 7200.0      # T_amb drifts +-0.6 K over 2 h
 AMBIENT_BASE = {"site1": 24.0, "site2": 23.0, "site3": 23.5}
 AMBIENT_PHASE = {"site1": 0.0, "site2": 1800.0, "site3": 3600.0}
 
-# the STM32's local fixed schedule in local_fallback (stand-in for Haffouz's firmware):
-# conservative, keeps the hot tank well below the cutoff (docs/uart.md section 5: the firmware
-# schedule). Pumps 0.6 = 1.2 L/min, inside the YF-S201 range: fallback periods stay metered
-FALLBACK = {"heater": 0.6, "pump": 0.6, "chiller": 0.25}
+# the STM32's local schedule in local_fallback (docs/uart.md section 5.2, as the firmware's
+# control.c): a thermostat on the sensors the interlocks already read. Heater 1.0 at
+# T_top <= 50 degC, 0 from 53 (inside the MPC's 55, and the pipe inlet stays above the
+# Peltier's 45 degC gate); Peltier 0.5 from T_cold >= 12 degC, 0 at 10; pumps 0.6 = 1.2 L/min,
+# inside the YF-S201 range: fallback periods stay metered. Chosen over the fixed duties
+# (heater 0.6, Peltier 0.25) by docs/runs/2026-11-18/fallback-study.md: the fixed heater ran the
+# tank at 57-59 degC on the 59 degC clamp, or let it fall under the Peltier gate, as soon as the
+# rig's heat losses differ from the model.
+FALLBACK = {"heater": 1.0, "pump": 0.6, "chiller": 0.5}        # the duty while the band is on
+FALLBACK_BANDS = {"heater": (50.0, 53.0),                       # on at T_top <= 50, off from 53
+                  "chiller": (10.0, 12.0)}                      # off at T_cold <= 10, on from 12
 # the plan the demo planner (scripts/demo_planner.py) and --setpoints builtin send:
 # hot tank near 54 degC, about 200 W down pipe_12, cold tank near 12 degC
 DEMO_PLAN = {"heater_1": 0.72, "pump_1": 0.6, "chiller_1": 0.2, "pump_2": 0.6}
@@ -202,6 +209,7 @@ class Stm32:
         # the heater needs T_top <= T_clamp - CLAMP_RELEASE_K, the Peltier T_drive >= 46 and T_cold >= 6)
         self.heater_inhibit = True
         self.chiller_inhibit = True
+        self.band_on = {"heater": True, "chiller": True}    # local_fallback thermostat bands (control.c fb_on)
 
     def setpoint(self, machine: str, value: Any, t: float, ttl_s: float | None = None) -> tuple[int, float | None]:
         """A setpoint frame: returns the ack (status, applied): 0 applied, 1 clipped,
@@ -243,6 +251,16 @@ class Stm32:
         ok = lambda v: v is not None and math.isfinite(v)  # noqa: E731
         d = self.commanded(machine)
         kind = self.actuators[machine]["type"]
+        # the local_fallback thermostat band (hysteresis), updated whatever the mode like the
+        # firmware; a missing reading keeps it (the interlock below holds 0 anyway)
+        if kind == "heater" and T_top is not None and math.isfinite(T_top):
+            lo, hi = FALLBACK_BANDS["heater"]
+            self.band_on["heater"] = True if T_top <= lo else False if T_top >= hi else self.band_on["heater"]
+        if kind == "chiller" and T_cold is not None and math.isfinite(T_cold):
+            lo, hi = FALLBACK_BANDS["chiller"]
+            self.band_on["chiller"] = True if T_cold >= hi else False if T_cold <= lo else self.band_on["chiller"]
+        if self.mode == "local_fallback" and kind in self.band_on and not self.band_on[kind]:
+            d = 0.0
         if kind == "heater":
             if not ok(T_top) or T_top >= T_clamp:
                 self.heater_inhibit = True

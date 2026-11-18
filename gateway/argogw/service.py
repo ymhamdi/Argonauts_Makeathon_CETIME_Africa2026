@@ -120,6 +120,8 @@ class Gateway:
         out: list[Pub] = [self._verified(acc, now)] if acc.kind == "telemetry" else []
         came_online = self.liveness.seen(acc.machine, now)
         mode_changed = acc.kind == "heartbeat" and self.liveness.set_mode(acc.machine, acc.verified.values.get("mode"))
+        twin_alerts = (self.twin.set_mode(acc.machine, acc.verified.values.get("mode"), int(now * 1000))
+                       if acc.kind == "heartbeat" else [])
         if acc.kind == "heartbeat" and acc.verified.values.get("mode") == "boot_safe":
             # the board is warming up (no setpoint yet): its periods are not a metering result
             with self.store.tx():
@@ -132,7 +134,9 @@ class Gateway:
         if came_online or mode_changed:
             out.append(self._status(acc.machine, now))
         if acc.kind == "telemetry":
-            for a in self.twin.observe(acc.machine, acc.verified.values, acc.verified.ts, int(now * 1000)):
+            twin_alerts = self.twin.observe(acc.machine, acc.verified.values, acc.verified.ts, int(now * 1000))
+        if twin_alerts:
+            for a in twin_alerts:
                 log.warning("%s %s: %s.%s twin %.3f vs measured %.3f (threshold %s %s%s)", a["type"], a["state"],
                             a["machine"], a["variable"], a["simulated"], a["measured"], a["threshold"], a["unit"],
                             f", CUSUM {a['cusum']}" if "cusum" in a else "")

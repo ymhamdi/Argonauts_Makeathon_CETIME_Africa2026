@@ -309,9 +309,12 @@ def _start_edge_ai(R: L.Results, forecaster: str | None = None) -> None:
     env = {**DEV_ENV, "SITE_JSON": str(site if site.is_absolute() else L.ROOT / site),
            "ARGONAUTS_ENV_FILE": str(L.ROOT / "infra" / ".env"),       # a path: the password is never copied
            "NATS_CA": str(ca if ca.is_absolute() else L.ROOT / ca)}
+    # its health alerts (descaling) go on argonauts.<site>.alert when this planner has the option
+    # (edge_ai/health.py, Mhamdi's branch) and auth.conf allows it (infra/gen_auth.py: chiller sites)
+    alerts = "--publish-alerts" in (cwd / "edge_ai" / "planner.py").read_text(encoding="utf-8", errors="replace")
     since = L.log_size("planner")
-    L.spawn("planner", [py, "-m", "edge_ai.planner", *(["--forecaster", forecaster] if forecaster else [])],
-            env, cwd=cwd)
+    L.spawn("planner", [py, "-m", "edge_ai.planner", *(["--forecaster", forecaster] if forecaster else []),
+                        *(["--publish-alerts"] if alerts else [])], env, cwd=cwd)
     (L.STATE / "planner.kind").write_text("edge_ai", encoding="utf-8")
     if not L.pid_of("sim"):         # no telemetry yet: it decides 30 s after the boards come up (demo.py sim)
         ok = L.wait_log("planner", "as planner", 30, since) and bool(L.pid_of("planner"))

@@ -12,8 +12,10 @@ void ctl_config_node1(ctl_config *c)
     c->node = CTL_NODE1;
     c->boot_duty[CTL_MAIN] = 0.0;     /* heater_1.duty_boot_safe */
     c->boot_duty[CTL_PUMP] = 0.3;     /* pump_1.duty_boot_safe */
-    c->fallback_duty[CTL_MAIN] = 0.6; /* docs/uart.md section 5.2 */
+    c->fallback_duty[CTL_MAIN] = 1.0; /* docs/uart.md section 5.2: local thermostat, heater on */
     c->fallback_duty[CTL_PUMP] = 0.6; /* 1.2 L/min: inside the YF-S201 range */
+    c->fb_lo = 50.0;                  /* heater on at T_top <= 50 degC ... */
+    c->fb_hi = 53.0;                  /* ... off from 53 degC (inside the MPC's 55) */
     c->max_duty[CTL_MAIN] = 1.0;
     c->max_duty[CTL_PUMP] = 1.0;
     c->timeout_ms = 60000;            /* control.setpoint_timeout_s */
@@ -27,8 +29,10 @@ void ctl_config_node2(ctl_config *c)
     c->node = CTL_NODE2;
     c->boot_duty[CTL_MAIN] = 0.0;      /* chiller_1.duty_boot_safe */
     c->boot_duty[CTL_PUMP] = 0.3;      /* pump_2.duty_boot_safe */
-    c->fallback_duty[CTL_MAIN] = 0.25;
+    c->fallback_duty[CTL_MAIN] = 0.5;  /* local thermostat, Peltier on */
     c->fallback_duty[CTL_PUMP] = 0.6;
+    c->fb_lo = 10.0;                   /* Peltier off at T_cold <= 10 degC ... */
+    c->fb_hi = 12.0;                   /* ... on from 12 degC (tank_cold_1 nominal) */
     c->max_duty[CTL_MAIN] = 1.0;
     c->max_duty[CTL_PUMP] = 1.0;
     c->timeout_ms = 60000;
@@ -46,6 +50,7 @@ void ctl_init(ctl_state *s, const ctl_config *c)
     s->mode = UP_MODE_BOOT_SAFE;
     s->ttl_ms = c->timeout_ms;
     s->main_inhibit = true; /* until the first valid reading says otherwise */
+    s->fb_on = true;        /* the fallback band starts "on"; the first reading decides */
     s->in.t_top = s->in.t_drive = s->in.t_cold = NAN;
     s->applied[CTL_MAIN] = 0.0;
     s->applied[CTL_PUMP] = c->boot_duty[CTL_PUMP];
@@ -74,6 +79,24 @@ static void update_interlock(ctl_state *s)
     }
 }
 
+/* the local_fallback thermostat band of the main actuator (hysteresis), from the same sensor
+ * as its interlock: node 1 heater on at T_top <= fb_lo, off from fb_hi; node 2 Peltier on
+ * from T_cold >= fb_hi, off at fb_lo. A missing reading keeps the band as it is (the
+ * interlock already holds the actuator at 0). Updated in every mode, used in local_fallback. */
+static void update_fallback_band(ctl_state *s)
+{
+    const ctl_config *c = &s->cfg;
+    if (c->node == CTL_NODE1) {
+        if (!isfinite(s->in.t_top)) return;
+        if (s->in.t_top <= c->fb_lo) s->fb_on = true;
+        else if (s->in.t_top >= c->fb_hi) s->fb_on = false;
+    } else {
+        if (!isfinite(s->in.t_cold)) return;
+        if (s->in.t_cold >= c->fb_hi) s->fb_on = true;
+        else if (s->in.t_cold <= c->fb_lo) s->fb_on = false;
+    }
+}
+
 static bool main_blocked(const ctl_state *s)
 {
     return s->main_inhibit || (s->cfg.node == CTL_NODE1 && s->in.cutoff_tripped);
@@ -83,7 +106,7 @@ static double commanded(const ctl_state *s, int a)
 {
     switch (s->mode) {
     case UP_MODE_REMOTE: return s->has_sp[a] ? s->sp[a] : s->cfg.boot_duty[a];
-    case UP_MODE_LOCAL_FALLBACK: return s->cfg.fallback_duty[a];
+    case UP_MODE_LOCAL_FALLBACK: return (a == CTL_MAIN && !s->fb_on) ? 0.0 : s->cfg.fallback_duty[a];
     default: return s->cfg.boot_duty[a];
     }
 }
@@ -105,6 +128,7 @@ void ctl_step(ctl_state *s, uint32_t now_ms, const ctl_inputs *in)
     s->in = *in;
     update_mode(s, now_ms);
     update_interlock(s);
+    update_fallback_band(s);
     apply(s);
 }
 

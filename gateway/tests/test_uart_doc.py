@@ -243,15 +243,22 @@ def test_control_modes_schedules_and_interlocks_match_the_contract():
     p = IDX
     assert (f"heater {p['heater_1']['params']['duty_boot_safe']}, pumps {p['pump_1']['params']['duty_boot_safe']}, "
             f"Peltier {p['chiller_1']['params']['duty_boot_safe']}") in acts["boot_safe"]
-    assert "heater 0.6, pumps 0.6, Peltier 0.25" in acts["local_fallback"]
+    assert "heater 1.0 at T_top ≤ 50 °C, 0 from 53 °C; pumps 0.6; Peltier 0.5 from T_cold ≥ 12 °C, 0 at 10 °C" \
+        in acts["local_fallback"]
     sys.path.insert(0, str(ROOT / "security" / "tools"))
-    from rig_model import FALLBACK                               # the simulated STM32 runs the same schedule
-    assert FALLBACK == {"heater": 0.6, "pump": 0.6, "chiller": 0.25}
+    from rig_model import FALLBACK, FALLBACK_BANDS               # the simulated STM32 runs the same schedule
+    assert FALLBACK == {"heater": 1.0, "pump": 0.6, "chiller": 0.5}
+    assert FALLBACK_BANDS == {"heater": (50.0, 53.0), "chiller": (10.0, 12.0)}
+    fw = (ROOT / "firmware" / "stm32" / "node" / "app" / "control.c").read_text(encoding="utf-8")
+    for s in ("fallback_duty[CTL_MAIN] = 1.0", "fb_lo = 50.0", "fb_hi = 53.0",      # and so does the firmware
+              "fallback_duty[CTL_MAIN] = 0.5", "fb_lo = 10.0", "fb_hi = 12.0", "fallback_duty[CTL_PUMP] = 0.6"):
+        assert s in fw, s
     h, ch, tc = p["heater_1"]["params"], p["chiller_1"]["params"], p["tank_cold_1"]["params"]
     for s in (f"≥ **{h['T_clamp']:g} °C** (`T_clamp`) | ≤ **{h['T_clamp'] - 2:g} °C**",
               f"< **{ch['T_drive_min']:g} °C** (`T_drive_min`) | ≥ **{ch['T_drive_min'] + 1:g} °C**",
               f"≤ **{tc['T_min']:g} °C** (`T_min`) | ≥ **{tc['T_min'] + 1:g} °C**",
-              "| `boot_safe` (`duty_boot_safe`) | 0 | 0.3 | 0 |", "| `local_fallback` (fixed schedule) | 0.6 | 0.6 | 0.25 |"):
+              "| `boot_safe` (`duty_boot_safe`) | 0 | 0.3 | 0 |",
+              "| `local_fallback` (local thermostat) | 1.0 at `T_top` ≤ 50 °C, 0 from 53 °C | 0.6 | 0.5 from `T_cold` ≥ 12 °C, 0 at 10 °C |"):
         assert s in DOC, s
     c = DEP["control"]
     assert f"every {c['setpoint_keepalive_s']} s" in DOC and f"**{c['setpoint_timeout_s']} s**" in DOC

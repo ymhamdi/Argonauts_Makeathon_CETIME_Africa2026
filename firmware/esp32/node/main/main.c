@@ -241,16 +241,18 @@ static void publish_window(const win_machine *m, size_t n, const char *hb, int64
 {
     static char env[ARGONAUTS_ENVELOPE_MAX];
     char topic[96];
-    for (size_t i = 0; i < n; i++) {
-        if (sign_packet(m[i].machine, ts_ms, m[i].json, env, sizeof env, NULL) == ESP_OK &&
-            topic_for(s_node->site, m[i].machine, "telemetry", topic, sizeof topic))
-            esp_mqtt_client_publish(s_mqtt, topic, env, 0, 1, 0);
-    }
+    /* heartbeats (the mode) FIRST: the gateway must know the node is in local_fallback before it
+     * compares this window's duty with the twin (one connection keeps the order) */
     for (uint8_t i = 0; i < s_node->n_machines; i++) { /* heartbeat of every machine of the node */
         const char *machine = s_node->machines[i];
         if (sign_packet(machine, ts_ms, hb, env, sizeof env, NULL) == ESP_OK &&
             topic_for(s_node->site, machine, "heartbeat", topic, sizeof topic))
             esp_mqtt_client_publish(s_mqtt, topic, env, 0, 0, 0);
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (sign_packet(m[i].machine, ts_ms, m[i].json, env, sizeof env, NULL) == ESP_OK &&
+            topic_for(s_node->site, m[i].machine, "telemetry", topic, sizeof topic))
+            esp_mqtt_client_publish(s_mqtt, topic, env, 0, 1, 0);
     }
 }
 

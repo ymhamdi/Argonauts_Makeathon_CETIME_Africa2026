@@ -51,7 +51,7 @@ static void test_node1_modes(void)
     CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 0.72));
     ctl_step(&s, 1000 + 60000, &ok); /* 60 s without a valid setpoint */
     CHECK_EQ_INT(s.mode, UP_MODE_LOCAL_FALLBACK);
-    CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 0.6) && NEAR(ctl_applied(&s, CTL_PUMP), 0.6));
+    CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 1.0) && NEAR(ctl_applied(&s, CTL_PUMP), 0.6)); /* T_top 50: band on */
 
     /* an unknown machine / var does not count as a valid setpoint */
     a = ctl_on_setpoint(&s, 70000, &(up_setpoint){8, UP_IDX_TANK, UP_VAR_DUTY, 5000, 60});
@@ -107,12 +107,12 @@ static void test_node1_cutoff_every_mode(void)
     CHECK_EQ_INT(a.applied, 0);
     ctl_step(&s, 2000, &trip); /* remote */
     CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 0.0));
-    ctl_step(&s, 70000, &trip); /* local_fallback (schedule 0.6) */
+    ctl_step(&s, 70000, &trip); /* local_fallback (band on at 50 degC) */
     CHECK_EQ_INT(s.mode, UP_MODE_LOCAL_FALLBACK);
     CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 0.0));
     CHECK(NEAR(ctl_applied(&s, CTL_PUMP), 0.6)); /* the pump keeps running */
     ctl_step(&s, 71000, &ok); /* contact closed again: the schedule resumes */
-    CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 0.6));
+    CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 1.0));
     /* a heater setpoint of 0 while tripped is simply applied */
     ctl_step(&s, 72000, &trip);
     a = ctl_on_setpoint(&s, 72000, &(up_setpoint){2, UP_IDX_HEATER_OR_CHILLER, UP_VAR_DUTY, 0, 60});
@@ -174,13 +174,60 @@ static void test_node2_gates(void)
     }
     CHECK(NEAR(ctl_p_peltier_estimate(&s), 15.0)); /* 60 W x 0.25 */
 
-    /* local_fallback runs the Peltier at 0.25, gates still apply */
-    ctl_inputs ok = cold(47.0, 8.0), low = cold(44.0, 8.0);
+    /* local_fallback: the Peltier on its band (0.5 from 12 degC), gates still apply */
+    ctl_inputs ok = cold(47.0, 12.5), low = cold(44.0, 12.5);
     ctl_step(&s, 1000 + 60000, &ok);
     CHECK_EQ_INT(s.mode, UP_MODE_LOCAL_FALLBACK);
-    CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 0.25) && NEAR(ctl_applied(&s, CTL_PUMP), 0.6));
+    CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 0.5) && NEAR(ctl_applied(&s, CTL_PUMP), 0.6));
     ctl_step(&s, 62000, &low);
     CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 0.0));
+}
+
+/* docs/uart.md 5.2: the local_fallback thermostat bands step by step (hysteresis), never in
+ * remote, and a missing sensor still holds the actuator at 0 (the interlock) */
+static void test_fallback_bands(void)
+{
+    ctl_config c;
+    ctl_state s;
+    ctl_config_node1(&c);
+    ctl_init(&s, &c);
+    ctl_inputs in = hot(54.0, false);
+    ctl_on_setpoint(&s, 0, &(up_setpoint){1, UP_IDX_HEATER_OR_CHILLER, UP_VAR_DUTY, 4000, 60});
+    ctl_on_setpoint(&s, 0, &(up_setpoint){2, UP_IDX_PUMP, UP_VAR_DUTY, 7000, 60});
+    ctl_step(&s, 1000, &in);
+    CHECK(NEAR(ctl_applied(&s, CTL_MAIN), 0.4)); /* remote: the setpoint, whatever the band */
+    const struct { double t_top, heater; } h[] = {
+        {54.0, 0.0},  /* fallback at 54: band off (>= 53) */
+        {52.0, 0.0},  /* inside the band: stays off */
+        {50.0, 1.0},  /* on at 50 */
+        {52.9, 1.0},  /* inside the band: stays on */
+        {53.0, 0.0},  /* off from 53 */
+        {NAN, 0.0},   /* T_top missing: the interlock holds 0 */
+        {49.0, 1.0}}; /* back: on */
+    for (size_t i = 0; i < sizeof h / sizeof h[0]; i++) {
+        in = hot(h[i].t_top, false);
+        ctl_step(&s, 70000 + (uint32_t)i * 1000, &in);
+        CHECK_EQ_INT(s.mode, UP_MODE_LOCAL_FALLBACK);
+        CHECK(NEAR(ctl_applied(&s, CTL_MAIN), h[i].heater));
+        CHECK(NEAR(ctl_applied(&s, CTL_PUMP), 0.6)); /* the pump's fallback duty, not its old setpoint */
+    }
+
+    ctl_config_node2(&c);
+    ctl_init(&s, &c);
+    ctl_on_setpoint(&s, 0, &(up_setpoint){1, UP_IDX_PUMP, UP_VAR_DUTY, 6000, 60});
+    const struct { double t_cold, peltier; } p[] = {
+        {12.0, 0.5},  /* on from 12 */
+        {10.5, 0.5},  /* inside the band: stays on */
+        {10.0, 0.0},  /* off at 10 */
+        {11.9, 0.0},  /* inside the band: stays off */
+        {12.0, 0.5}}; /* on again */
+    for (size_t i = 0; i < sizeof p / sizeof p[0]; i++) {
+        ctl_inputs x = cold(47.0, p[i].t_cold);
+        ctl_step(&s, 70000 + (uint32_t)i * 1000, &x);
+        CHECK_EQ_INT(s.mode, UP_MODE_LOCAL_FALLBACK);
+        CHECK(NEAR(ctl_applied(&s, CTL_MAIN), p[i].peltier));
+        CHECK(NEAR(ctl_applied(&s, CTL_PUMP), 0.6));
+    }
 }
 
 int main(void)
@@ -189,5 +236,6 @@ int main(void)
     test_node1_cutoff_every_mode();
     test_node1_clamp();
     test_node2_gates();
+    test_fallback_bands();
     return test_summary("test_control");
 }

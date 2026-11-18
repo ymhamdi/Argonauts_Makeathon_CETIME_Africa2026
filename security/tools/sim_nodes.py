@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import ssl
 import sys
@@ -132,6 +133,12 @@ class PlantSim:
         self.duty: dict[str, float] = {}
         self.max_T_hot = max(self.rig.T)
         self._last_plan: float | None = None
+        # the duties the real boards APPLY, as the twin's inputs when no plan reaches it
+        # (local_fallback: each board runs its own thermostat, the keeper mirrors nothing).
+        # "internal": this process simulates the boards too (their rig's duties); "network": the
+        # boards are elsewhere (demo.py sim --real ...), their signed duties arrive over MQTT.
+        self.twin_input = "internal"
+        self.real_duty: dict[str, tuple[float, float]] = {}   # twin machine -> (duty, t)
 
     # ------------------------------------------------------------------ setpoints
     def setpoint(self, machine: str, value: Any, t: float, ttl_s: float | None = None) -> tuple[int, float | None]:
@@ -139,6 +146,14 @@ class PlantSim:
         with self.lock:
             dev = self.board_of.get(machine)
             return self.stm[dev].setpoint(machine, value, t, ttl_s) if dev else (3, None)
+
+    def observe_real_duty(self, machine: str, duty: Any, t: float) -> None:
+        """A real actuator's applied duty (from its signed telemetry): the input its twins use
+        while they get no setpoint (local_fallback)."""
+        if isinstance(duty, (int, float)) and not isinstance(duty, bool) and math.isfinite(duty):
+            with self.lock:
+                for tw in self.twins_of.get(machine, ()):
+                    self.real_duty[tw] = (float(duty), float(t))
 
     def modes(self) -> dict[str, str]:
         """board -> STM32 control mode."""
@@ -161,6 +176,14 @@ class PlantSim:
         d = {"heater": hot.applied(role["heater"], T_top=rig.T[-1], T_clamp=p.T_clamp, ksd301_open=rig.ksd301_open),
              "chiller": cold.applied(role["chiller"], T_drive=rig.last.get("T_drive"), T_drive_min=p.T_drive_min,
                                      T_cold=rig.T_cold, T_min=p.T_min_cold)}
+        if twin and hot.mode == "local_fallback":
+            # no plan reaches the twin: like the boards' own thermostats, it would switch at other
+            # moments on its own predicted temperatures (false divergences); it takes the duty the
+            # board actually applies instead, from its signed telemetry, when it is fresh (15 s)
+            for k in ("heater", "chiller"):
+                seen = self.real_duty.get(role[k])
+                if seen and self.t - seen[1] <= 15:
+                    d[k] = seen[0]
         if twin:   # no pumps on the twin: its model assumes the duty for the mode it predicts
             pump = {"remote": TWIN_PUMP_DUTY, "local_fallback": FALLBACK["pump"]}.get(
                 hot.mode, float(self.index["pump_1"]["params"]["duty_boot_safe"]))
@@ -175,6 +198,9 @@ class PlantSim:
         for s in self.stm.values():
             s.update(t)
         d = self._duties(self.rig, REAL, twin=False)
+        if self.twin_input == "internal":          # the boards are simulated here: their duties directly
+            self.observe_real_duty(REAL["heater"], d["heater"], t)
+            self.observe_real_duty(REAL["chiller"], d["chiller"], t)
         td = self._duties(self.twin, TWIN, twin=True)
         ph = self.rig.step(t, 1.0, d)
         tw = self.twin.step(t, 1.0, td)
@@ -277,6 +303,11 @@ class Node:
         self.plant = plant
         self.subscribe = getattr(args, "setpoints", "builtin") == "nats" and plant is not None
         self.actuators = [m for m in machines if plant is not None and m in plant.board_of]
+        # the twin board, when the real boards are elsewhere: the verified telemetry of the real
+        # actuators it mirrors (their applied duty: the twin's input in local_fallback)
+        self.watch = ([(site_of[plant.index[m]["twin_of"]], plant.index[m]["twin_of"]) for m in self.actuators
+                       if plant.index[m].get("twin_of")]
+                      if plant is not None and not self.real and plant.twin_input == "network" else [])
         self.sk = load_signing_key(kid, args.keys_dir)
         self.seq = SeqStore(Path(args.keys_dir) / f"{kid}.seq")
         self.cut = False
@@ -296,12 +327,16 @@ class Node:
                 if self.subscribe:     # clean session: subscribe again after every (re)connect
                     for m in self.actuators:
                         cli.subscribe(f"argonauts/{self.site}/{m}/setpoint", qos=0)
+                    for site, m in self.watch:
+                        cli.subscribe(f"argonauts/{site}/{m}/verified", qos=0)
                 self.connected.set()
             else:
                 self.refused = str(rc)
 
         self.cli.on_connect = on_connect
-        self.cli.on_message = lambda cli, ud, msg: self.on_setpoint(msg.topic, msg.payload)
+        self.cli.on_message = lambda cli, ud, msg: (self.on_verified(msg.topic, msg.payload)
+                                                    if msg.topic.endswith("/verified")
+                                                    else self.on_setpoint(msg.topic, msg.payload))
         self.cli.on_disconnect = lambda *a, **k: self.connected.clear()
         self.cli.reconnect_delay_set(1, 5)
         self.cli.connect(args.host, args.port, keepalive=30)
@@ -320,6 +355,15 @@ class Node:
             return
         self.plant.setpoint(machine, d.get("value"), getattr(self, "clock", time.time)(), d.get("ttl_s"))
         self.setpoints_rx += 1
+
+    def on_verified(self, topic: str, payload: bytes) -> None:
+        """A real actuator's verified telemetry: its applied duty, signed by the board."""
+        try:
+            msg = json.loads(payload)
+            body = json.loads(msg["body"])
+            self.plant.observe_real_duty(body["machine"], body["values"].get("duty"), body["ts"] / 1000)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return
 
     def _wait_connected(self, timeout: float = 15.0) -> None:
         """Publish only after the broker's CONNACK (and after a reconnect)."""
@@ -354,11 +398,13 @@ class Node:
         for m in self.machines:
             src = self.source_of[m]
             base = f"argonauts/{self.site_of[m]}/{m}"
-            env = sign_envelope(make_body(self.kid, m, self.seq.next(), now_ms, values[m], src), self.kid, self.sk)
-            self.cli.publish(f"{base}/telemetry", env, qos=1).wait_for_publish(timeout=5)
+            # the heartbeat (the mode) before the telemetry, like the firmware: the gateway knows a
+            # board is in local_fallback before it compares that window's duty with the twin
             hb_values = {"mode": mode} if mode else {}
             hb = sign_envelope(make_body(self.kid, m, self.seq.next(), now_ms, hb_values, src), self.kid, self.sk)
             self.cli.publish(f"{base}/heartbeat", hb, qos=0)
+            env = sign_envelope(make_body(self.kid, m, self.seq.next(), now_ms, values[m], src), self.kid, self.sk)
+            self.cli.publish(f"{base}/telemetry", env, qos=1).wait_for_publish(timeout=5)
 
     def close(self) -> None:
         if not self.cut:
@@ -382,6 +428,9 @@ class Simulator:
         source_of = {m["id"]: s["source"] for s, m in iter_machines(dep)}
         kid_site = {m["device"]: s["id"] for s, m in iter_machines(dep)}
         wanted = set(args.nodes.split(",")) if args.nodes else set(kid_site.values())
+        if wanted and all(source_of_site == "simulated" for s, source_of_site in
+                          ((s["id"], s["source"]) for s in dep["sites"]) if s in wanted):
+            self.plant.twin_input = "network"      # only the twin here: the boards' duties come over MQTT
         self.nodes = [Node(kid, ms, site_of, source_of, env, args, self.plant)
                       for kid, ms in sorted(device_machines(dep).items()) if kid_site[kid] in wanted]
         self.interval = args.interval

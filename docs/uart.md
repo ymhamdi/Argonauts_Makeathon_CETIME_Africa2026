@@ -128,7 +128,7 @@ A5 5A 01 12 2A 21 40 E2 01 00 00 01 03 70 08 20 1C 08 15 5D 14 12 14 15 14 70 17
  "heartbeat": {"mode": "remote"}}
 ```
 
-Example B (mode `2` = local_fallback, schedule heater 0.6 / pump 0.6, but the KSD301 is
+Example B (mode `2` = local_fallback, pump 0.6 on its schedule, but the KSD301 is
 open: `cutoff_tripped`, heater duty forced to 0; no ADXL345 and no TEG fitted, `present`
 = 0, their fields `FF FF` / `00 80` are ignored):
 
@@ -352,7 +352,7 @@ at `T_drive_min + 1` (46 °C); also at `T_min` (5 °C) of the cold tank.
 | Mode | Heater | Pumps | Peltier |
 |---|---|---|---|
 | `boot_safe` (`duty_boot_safe`) | 0 | 0.3 | 0 |
-| `local_fallback` (fixed schedule) | 0.6 | 0.6 | 0.25 |
+| `local_fallback` (local thermostat) | 1.0 at `T_top` ≤ 50 °C, 0 from 53 °C | 0.6 | 0.5 from `T_cold` ≥ 12 °C, 0 at 10 °C |
 
 Interlocks apply in every mode, after the mode's duty. Pumps at 0.6 run pipe_12 at
 1.2 L/min, inside the YF-S201 range (≥ 1.0 L/min): fallback periods are metered (§4.1).
@@ -385,8 +385,15 @@ permissions protect it); the STM32 clipping is what keeps the rig safe.
 |---|---|---|---|
 | `0` | `boot_safe` | after power-on / reset, until the first valid setpoint | each at its `duty_boot_safe` (`site.json`): **heater 0, pumps 0.3, Peltier 0** |
 | `1` | `remote` | a valid setpoint arrived less than 60 s ago | the controller's setpoints (an actuator without one yet keeps its boot-safe duty) |
-| `2` | `local_fallback` | no valid setpoint for **60 s** (`ttl_s`) | the STM32's **local fixed schedule** (in its firmware; not all-off): **heater 0.6, pumps 0.6, Peltier 0.25** |
+| `2` | `local_fallback` | no valid setpoint for **60 s** (`ttl_s`) | the STM32's **local thermostat schedule** (in its firmware; not all-off): **heater 1.0 at T_top ≤ 50 °C, 0 from 53 °C; pumps 0.6; Peltier 0.5 from T_cold ≥ 12 °C, 0 at 10 °C** |
 
+* The fallback is a thermostat on the sensors the interlocks already read (no new
+  dependency: a missing reading still holds that actuator at 0). It keeps the hot tank at
+  50–53 °C (under the MPC's 55 °C, and the pipe inlet above the Peltier's 45 °C gate) and the
+  cold tank at 10–12 °C whatever the rig's real heat losses; fixed duties (heater 0.6,
+  Peltier 0.25, the v4 placeholder) ran the tank at 57–59 °C on the 59 °C clamp, or let it
+  fall under the gate, as soon as the losses differ from the model
+  (`docs/runs/2026-11-18/fallback-study.md`).
 * The 60 s timer restarts on every valid setpoint frame of the node; the keep-alive
   (every 10 s) means 6 lost setpoints in a row before the fallback. The next valid
   setpoint switches `local_fallback` back to `remote`. Only a reset returns to
@@ -422,7 +429,7 @@ permissions protect it); the STM32 clipping is what keeps the rig safe.
 | 1 | Link | **115200 baud, 8N1**, the STM32 pushes **one frame per second** (no polling). STM32 **USART1 (PA9 TX, PA10 RX)**, because USART2 goes to the ST-Link on Nucleo boards; ESP32 **UART2 (GPIO16 RX, GPIO17 TX)**. Common ground, 3.3 V both sides, no level shifter (§1). |
 | 2 | Who computes `Q_cold` | **Node 2's ESP32**, every 5 s window: `Q_cold = COP_nominal × Q_drive`, `Q_drive = ṁ·c_p·(T_supply − T_return)` from `meter_in_2` (same board). Signed in the body, kind `estimated`, with the COP used (`COP_used`). The RLS (later) refines the COP; it never rewrites past signed values (§4.3). |
 | 3 | 5 s window | **mean** for temperatures, powers and flows; **last** for duty; `cutoff_tripped` = **true if true at any sample**. Per variable: §4 tables, §4.3, `docs/variables.md`. |
-| 4 | Setpoints | Controller republishes the current setpoint **every 10 s** (keep-alive; decisions still every 5 min). STM32 timeout **60 s** → **local fixed schedule** (not all-off). Mode `remote` / `local_fallback` / `boot_safe` in the frame and the heartbeat. Boot-safe before any setpoint: **heater 0, pumps 0.3, Peltier 0**. `cutoff_tripped` forces heater duty 0 whatever the setpoint (§5, §5.2). |
+| 4 | Setpoints | Controller republishes the current setpoint **every 10 s** (keep-alive; decisions still every 5 min). STM32 timeout **60 s** → **local thermostat schedule** (not all-off, §5.2). Mode `remote` / `local_fallback` / `boot_safe` in the frame and the heartbeat. Boot-safe before any setpoint: **heater 0, pumps 0.3, Peltier 0**. `cutoff_tripped` forces heater duty 0 whatever the setpoint (§5, §5.2). |
 
 To check on the hardware (Haffouz): the pins on the actual boards, the local fixed
 schedule itself (§5.2), and that 115200 baud is clean over the wire length used.

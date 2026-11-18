@@ -13,7 +13,7 @@ import sim_nodes  # noqa: E402
 from argosec.envelope import make_body  # noqa: E402
 from argosec.settlement import build_settlement  # noqa: E402
 from argosec.siteconfig import CONTRACT_DIR, check_values, iter_machines, load_site, machine_index, pipes  # noqa: E402
-from rig_model import DEMO_PLAN, FALLBACK  # noqa: E402
+from rig_model import DEMO_PLAN, FALLBACK, FALLBACK_BANDS  # noqa: E402
 
 DEP = load_site(CONTRACT_DIR / "site.example.json")
 IDX = machine_index(DEP)
@@ -177,6 +177,23 @@ def test_stm32_setpoint_ttl_can_shorten_never_lengthen_the_timeout():
     assert stm.update(129.9) == "remote" and stm.update(130.0) == "local_fallback"
 
 
+def test_stm32_local_fallback_thermostat_bands():
+    """docs/uart.md 5.2, as the firmware (firmware/tests/host/test_control.c): heater 1.0 at
+    T_top <= 50, 0 from 53; Peltier 0.5 from T_cold >= 12, 0 at 10; hysteresis between; only
+    in local_fallback; a missing reading leaves the actuator to its interlock."""
+    from rig_model import Stm32
+    stm = Stm32({"heater_1": {"type": "heater", "boot": 0.0}, "chiller_1": {"type": "chiller", "boot": 0.0}})
+    stm.setpoint("heater_1", 0.4, 0.0)
+    stm.update(1.0)
+    assert stm.applied("heater_1", T_top=54.0) == 0.4                    # remote: the setpoint
+    stm.update(61.0)
+    assert stm.mode == "local_fallback"
+    heater = [stm.applied("heater_1", T_top=t) for t in (54.0, 52.0, 50.0, 52.9, 53.0, 49.0)]
+    assert heater == [0.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+    peltier = [stm.applied("chiller_1", T_drive=47.0, T_cold=t) for t in (12.0, 10.5, 10.0, 11.9, 12.0)]
+    assert peltier == [0.5, 0.5, 0.0, 0.0, 0.5]
+    assert stm.applied("chiller_1", T_drive=44.0, T_cold=12.5) == 0.0     # the gate still wins
+
 def test_stm32_interlocks_engaged_at_power_on_until_a_valid_reading_releases_them():
     """As the firmware (control.c ctl_init / update_interlock, docs/uart.md section 5): after a
     reset the heater waits for T_top <= 57 degC and the Peltier for T_drive >= 46 and T_cold >= 6.
@@ -226,7 +243,10 @@ def test_stm32_modes_boot_safe_remote_local_fallback():
     assert s.modes()["esp32-01"] == "remote"
     w = s.window(START + 65)                                           # 60 s without a setpoint
     assert s.modes()["esp32-01"] == "local_fallback"
-    assert (w["heater_1"]["duty"], w["pump_1"]["duty"]) == (FALLBACK["heater"], FALLBACK["pump"])
+    assert w["pump_1"]["duty"] == FALLBACK["pump"]
+    t_top, (lo, hi) = s.rig.T[-1], FALLBACK_BANDS["heater"]               # the heater on its thermostat band
+    assert w["heater_1"]["duty"] in (0.0, FALLBACK["heater"])
+    assert w["heater_1"]["duty"] == (0.0 if t_top >= hi else FALLBACK["heater"] if t_top <= lo else w["heater_1"]["duty"])
     s.setpoint("heater_1", 0.7, START + 66)
     w = s.window(START + 70)
     assert s.modes()["esp32-01"] == "remote" and w["heater_1"]["duty"] == 0.7
@@ -396,3 +416,43 @@ def test_a_local_fallback_period_is_metered():
                          "body": make_body(kid_of[meter], meter, i + 1, t * 1000, v[meter], "measured")})
     st = build_settlement(p, DEP, t0, 60, sent, recv)
     assert st["status"] == "ok" and st["sent"]["below_range"] == st["received"]["below_range"] == 0
+
+
+@pytest.mark.parametrize("network", [False, True])
+def test_twin_follows_the_boards_applied_duty_in_local_fallback_no_false_divergence(network):
+    """The controller is gone: the boards and the twin all fall back. The boards run their own
+    thermostat; the twin must not run a second one on its own predicted temperatures (it would
+    switch at other moments: false divergences on duty, power and temperatures). It takes the
+    duty the board applies, from its signed telemetry: directly when the boards are simulated in
+    this process, over MQTT (observe_real_duty) when they are elsewhere (demo.py sim --real),
+    one window late. The gateway's TwinMonitor (told the boards' modes by their heartbeats) sees
+    no divergence from the cut to 20 min later: temperatures and heat track, and the duty and
+    power the boards decide themselves are not compared in local_fallback."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "gateway"))
+    from argogw.twin import TwinMonitor
+
+    s = sim(plan=None, seed=4)
+    if network:
+        s.twin_input = "network"
+    s.window(START)
+    for m in ("heater_1", "pump_1", "chiller_1", "pump_2"):            # one plan, mirrored like the keeper
+        for target in (m, *s.twins_of.get(m, ())):
+            s.setpoint(target, DEMO_PLAN[m], START)
+    mon = TwinMonitor(DEP)
+    raised, fallback_seen, switched = [], False, set()
+    for k in range(1, 240):                                             # 20 min of 5 s windows
+        t = START + 5 * k
+        w = s.window(t)
+        if network:                                                     # what the twin's MQTT login reads
+            for m in ("heater_1", "chiller_1"):
+                s.observe_real_duty(m, w[m]["duty"], t)
+        modes = set(s.modes().values())
+        fallback_seen |= modes == {"local_fallback"}
+        switched.add(w["heater_1"]["duty"])
+        for m, dev in s.board_of.items():                               # the heartbeats' mode, as the gateway
+            if not IDX[m].get("twin_of"):
+                mon.set_mode(m, s.modes()[dev])
+        for m, vals in w.items():
+            raised += [a for a in mon.observe(m, vals, t * 1000, t * 1000) if a["state"] == "raised"]
+    assert fallback_seen and {0.0, FALLBACK["heater"]} <= switched     # the thermostat really switched
+    assert raised == [], [(a["type"], a["machine"], a["variable"], round(a["diff"], 2)) for a in raised[:5]]

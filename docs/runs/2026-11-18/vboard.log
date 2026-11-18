@@ -1,0 +1,245 @@
+virtual boards site1 (esp32-01, firmware C, pubkey b8b51e819f716c03...), site2 (esp32-02, firmware C, pubkey 44ea55f5c01271b5...) -> mqtts://localhost:8883
+08:48:35 site1 12 packets, site2 10 packets | T_top 53.5 T_cold 11.6 | heater 0.00 peltier 0.00 | modes {'site1': 'boot_safe', 'site2': 'boot_safe'}
+08:48:40 site1 12 packets, site2 10 packets | T_top 53.3 T_cold 11.7 | heater 0.00 peltier 0.00
+08:48:45 site1 12 packets, site2 10 packets | T_top 53.1 T_cold 11.7 | heater 0.00 peltier 0.00
+08:48:50 site1 12 packets, site2 10 packets | T_top 53.0 T_cold 11.7 | heater 0.00 peltier 0.00
+08:48:55 site1 12 packets, site2 10 packets | T_top 52.8 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:00 site1 12 packets, site2 10 packets | T_top 52.7 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:05 site1 12 packets, site2 10 packets | T_top 52.6 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:10 site1 12 packets, site2 10 packets | T_top 52.5 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:15 site1 12 packets, site2 10 packets | T_top 52.3 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:20 site1 12 packets, site2 10 packets | T_top 52.2 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:25 site1 12 packets, site2 10 packets | T_top 52.1 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:30 site1 12 packets, site2 10 packets | T_top 52.0 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:35 site1 12 packets, site2 10 packets | T_top 51.9 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:40 site1 12 packets, site2 10 packets | T_top 51.8 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:45 site1 12 packets, site2 10 packets | T_top 51.7 T_cold 11.7 | heater 0.00 peltier 0.00
+08:49:50 site1 12 packets, site2 10 packets | T_top 51.6 T_cold 11.8 | heater 0.00 peltier 0.00
+08:49:55 site1 12 packets, site2 10 packets | T_top 51.5 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:00 site1 12 packets, site2 10 packets | T_top 51.4 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:05 site1 12 packets, site2 10 packets | T_top 51.3 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:10 site1 12 packets, site2 10 packets | T_top 51.1 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:15 site1 12 packets, site2 10 packets | T_top 51.0 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:20 site1 12 packets, site2 10 packets | T_top 50.9 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:25 site1 12 packets, site2 10 packets | T_top 50.8 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:30 site1 12 packets, site2 10 packets | T_top 50.7 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:35 site1 12 packets, site2 10 packets | T_top 50.6 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:40 site1 12 packets, site2 10 packets | T_top 50.5 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:45 site1 12 packets, site2 10 packets | T_top 50.4 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:50 site1 12 packets, site2 10 packets | T_top 50.3 T_cold 11.8 | heater 0.00 peltier 0.00
+08:50:55 site1 12 packets, site2 10 packets | T_top 50.2 T_cold 11.8 | heater 0.00 peltier 0.00
+08:51:00 site1 12 packets, site2 10 packets | T_top 50.1 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:05 site1 12 packets, site2 10 packets | T_top 50.0 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:10 site1 12 packets, site2 10 packets | T_top 49.9 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:15 site1 12 packets, site2 10 packets | T_top 49.7 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:20 site1 12 packets, site2 10 packets | T_top 49.6 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:25 site1 12 packets, site2 10 packets | T_top 49.5 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:30 site1 12 packets, site2 10 packets | T_top 49.4 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:35 site1 12 packets, site2 10 packets | T_top 49.3 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:40 site1 12 packets, site2 10 packets | T_top 49.2 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:45 site1 12 packets, site2 10 packets | T_top 49.1 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:50 site1 12 packets, site2 10 packets | T_top 49.0 T_cold 11.9 | heater 0.00 peltier 0.00
+08:51:55 site1 12 packets, site2 10 packets | T_top 48.9 T_cold 11.9 | heater 0.00 peltier 0.00
+08:52:00 site1 12 packets, site2 10 packets | T_top 48.7 T_cold 11.9 | heater 0.00 peltier 0.00
+08:52:05 site1 12 packets, site2 10 packets | T_top 48.6 T_cold 11.9 | heater 0.00 peltier 0.00
+08:52:10 site1 12 packets, site2 10 packets | T_top 48.5 T_cold 11.9 | heater 0.00 peltier 0.00
+08:52:15 site1 12 packets, site2 10 packets | T_top 48.4 T_cold 12.0 | heater 0.00 peltier 0.00
+08:52:20 site1 12 packets, site2 10 packets | T_top 48.3 T_cold 12.0 | heater 0.00 peltier 0.00
+08:52:25 site1 12 packets, site2 10 packets | T_top 48.2 T_cold 12.0 | heater 0.00 peltier 0.00
+08:52:30 site1 12 packets, site2 10 packets | T_top 48.1 T_cold 12.0 | heater 0.00 peltier 0.00
+08:52:35 site1 12 packets, site2 10 packets | T_top 48.0 T_cold 12.0 | heater 0.00 peltier 0.00
+08:52:40 site1 12 packets, site2 10 packets | T_top 47.9 T_cold 12.0 | heater 0.00 peltier 0.00
+08:52:45 site1 12 packets, site2 10 packets | T_top 47.8 T_cold 12.0 | heater 0.00 peltier 0.00
+08:52:50 site1 12 packets, site2 10 packets | T_top 47.7 T_cold 12.0 | heater 0.00 peltier 0.00
+08:52:55 site1 12 packets, site2 10 packets | T_top 47.6 T_cold 12.0 | heater 0.00 peltier 0.00
+08:53:00 site1 12 packets, site2 10 packets | T_top 47.5 T_cold 12.0 | heater 0.00 peltier 0.00
+site1 firmware ack: 1 0 0.4749
+site1 firmware ack: 2 0 0.6000
+site2 firmware ack: 3 0 0.3571
+site2 firmware ack: 4 0 0.6000
+08:53:05 site1 12 packets, site2 10 packets | T_top 47.4 T_cold 12.0 | heater 0.47 peltier 0.36 | modes {'site1': 'remote', 'site2': 'remote'}
+08:53:10 site1 12 packets, site2 10 packets | T_top 47.5 T_cold 12.0 | heater 0.47 peltier 0.36
+site1 firmware ack: 1 0 0.4749
+site1 firmware ack: 2 0 0.6000
+site2 firmware ack: 3 0 0.3571
+site2 firmware ack: 4 0 0.6000
+08:53:15 site1 12 packets, site2 10 packets | T_top 47.5 T_cold 12.0 | heater 0.47 peltier 0.36
+08:53:20 site1 12 packets, site2 10 packets | T_top 47.4 T_cold 12.0 | heater 0.47 peltier 0.36
+site2 firmware ack: 3 0 0.3571
+site2 firmware ack: 4 0 0.6000
+site1 firmware ack: 1 0 0.4749
+site1 firmware ack: 2 0 0.6000
+08:53:25 site1 12 packets, site2 10 packets | T_top 47.4 T_cold 12.0 | heater 0.47 peltier 0.36
+08:53:30 site1 12 packets, site2 10 packets | T_top 47.4 T_cold 12.0 | heater 0.47 peltier 0.36
+site2 firmware ack: 3 0 0.3571
+site2 firmware ack: 4 0 0.6000
+site1 firmware ack: 1 0 0.4749
+site1 firmware ack: 2 0 0.6000
+08:53:35 site1 12 packets, site2 10 packets | T_top 47.3 T_cold 12.0 | heater 0.47 peltier 0.36
+08:53:40 site1 12 packets, site2 10 packets | T_top 47.3 T_cold 12.0 | heater 0.47 peltier 0.36
+08:53:45 site1 12 packets, site2 10 packets | T_top 47.2 T_cold 12.0 | heater 0.47 peltier 0.36
+08:53:50 site1 12 packets, site2 10 packets | T_top 47.2 T_cold 12.0 | heater 0.47 peltier 0.36
+08:53:55 site1 12 packets, site2 10 packets | T_top 47.1 T_cold 12.0 | heater 0.47 peltier 0.36
+08:54:00 site1 12 packets, site2 10 packets | T_top 47.1 T_cold 12.0 | heater 0.47 peltier 0.36
+08:54:05 site1 12 packets, site2 10 packets | T_top 47.1 T_cold 12.0 | heater 0.47 peltier 0.36
+08:54:10 site1 12 packets, site2 10 packets | T_top 47.1 T_cold 12.0 | heater 0.47 peltier 0.36
+08:54:15 site1 12 packets, site2 10 packets | T_top 47.0 T_cold 11.9 | heater 0.47 peltier 0.36
+08:54:20 site1 12 packets, site2 10 packets | T_top 47.0 T_cold 11.9 | heater 0.47 peltier 0.36
+08:54:25 site1 12 packets, site2 10 packets | T_top 47.0 T_cold 11.9 | heater 0.47 peltier 0.36
+08:54:30 site1 12 packets, site2 10 packets | T_top 47.0 T_cold 11.9 | heater 0.47 peltier 0.36
+08:54:35 site1 12 packets, site2 10 packets | T_top 47.2 T_cold 11.9 | heater 1.00 peltier 0.50 | modes {'site1': 'local_fallback', 'site2': 'local_fallback'}
+08:54:40 site1 12 packets, site2 10 packets | T_top 47.4 T_cold 11.9 | heater 1.00 peltier 0.50
+08:54:45 site1 12 packets, site2 10 packets | T_top 47.6 T_cold 11.9 | heater 1.00 peltier 0.50
+08:54:50 site1 12 packets, site2 10 packets | T_top 47.7 T_cold 11.9 | heater 1.00 peltier 0.50
+08:54:55 site1 12 packets, site2 10 packets | T_top 47.9 T_cold 11.9 | heater 1.00 peltier 0.50
+08:55:00 site1 12 packets, site2 10 packets | T_top 48.0 T_cold 11.9 | heater 1.00 peltier 0.50
+08:55:05 site1 12 packets, site2 10 packets | T_top 48.1 T_cold 11.9 | heater 1.00 peltier 0.50
+08:55:10 site1 12 packets, site2 10 packets | T_top 48.2 T_cold 11.9 | heater 1.00 peltier 0.50
+08:55:15 site1 12 packets, site2 10 packets | T_top 48.3 T_cold 11.8 | heater 1.00 peltier 0.50
+08:55:20 site1 12 packets, site2 10 packets | T_top 48.4 T_cold 11.8 | heater 1.00 peltier 0.50
+08:55:25 site1 12 packets, site2 10 packets | T_top 48.4 T_cold 11.8 | heater 1.00 peltier 0.50
+08:55:30 site1 12 packets, site2 10 packets | T_top 48.5 T_cold 11.8 | heater 1.00 peltier 0.50
+08:55:35 site1 12 packets, site2 10 packets | T_top 48.6 T_cold 11.8 | heater 1.00 peltier 0.50
+08:55:40 site1 12 packets, site2 10 packets | T_top 48.7 T_cold 11.8 | heater 1.00 peltier 0.50
+08:55:45 site1 12 packets, site2 10 packets | T_top 48.7 T_cold 11.8 | heater 1.00 peltier 0.50
+08:55:50 site1 12 packets, site2 10 packets | T_top 48.8 T_cold 11.8 | heater 1.00 peltier 0.50
+08:55:55 site1 12 packets, site2 10 packets | T_top 48.9 T_cold 11.8 | heater 1.00 peltier 0.50
+08:56:00 site1 12 packets, site2 10 packets | T_top 48.9 T_cold 11.8 | heater 1.00 peltier 0.50
+08:56:05 site1 12 packets, site2 10 packets | T_top 49.0 T_cold 11.8 | heater 1.00 peltier 0.50
+08:56:10 site1 12 packets, site2 10 packets | T_top 49.1 T_cold 11.7 | heater 1.00 peltier 0.50
+08:56:15 site1 12 packets, site2 10 packets | T_top 49.2 T_cold 11.7 | heater 1.00 peltier 0.50
+08:56:20 site1 12 packets, site2 10 packets | T_top 49.2 T_cold 11.7 | heater 1.00 peltier 0.50
+08:56:25 site1 12 packets, site2 10 packets | T_top 49.3 T_cold 11.7 | heater 1.00 peltier 0.50
+08:56:30 site1 12 packets, site2 10 packets | T_top 49.4 T_cold 11.7 | heater 1.00 peltier 0.50
+08:56:35 site1 12 packets, site2 10 packets | T_top 49.4 T_cold 11.7 | heater 1.00 peltier 0.50
+08:56:40 site1 12 packets, site2 10 packets | T_top 49.5 T_cold 11.7 | heater 1.00 peltier 0.50
+08:56:45 site1 12 packets, site2 10 packets | T_top 49.6 T_cold 11.7 | heater 1.00 peltier 0.50
+08:56:50 site1 12 packets, site2 10 packets | T_top 49.7 T_cold 11.7 | heater 1.00 peltier 0.50
+08:56:55 site1 12 packets, site2 10 packets | T_top 49.7 T_cold 11.7 | heater 1.00 peltier 0.50
+08:57:00 site1 12 packets, site2 10 packets | T_top 49.8 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:05 site1 12 packets, site2 10 packets | T_top 49.9 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:10 site1 12 packets, site2 10 packets | T_top 49.9 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:15 site1 12 packets, site2 10 packets | T_top 50.0 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:20 site1 12 packets, site2 10 packets | T_top 50.1 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:25 site1 12 packets, site2 10 packets | T_top 50.2 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:30 site1 12 packets, site2 10 packets | T_top 50.2 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:35 site1 12 packets, site2 10 packets | T_top 50.3 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:40 site1 12 packets, site2 10 packets | T_top 50.4 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:45 site1 12 packets, site2 10 packets | T_top 50.4 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:50 site1 12 packets, site2 10 packets | T_top 50.5 T_cold 11.6 | heater 1.00 peltier 0.50
+08:57:55 site1 12 packets, site2 10 packets | T_top 50.6 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:00 site1 12 packets, site2 10 packets | T_top 50.6 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:05 site1 12 packets, site2 10 packets | T_top 50.7 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:10 site1 12 packets, site2 10 packets | T_top 50.8 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:15 site1 12 packets, site2 10 packets | T_top 50.8 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:20 site1 12 packets, site2 10 packets | T_top 50.9 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:25 site1 12 packets, site2 10 packets | T_top 51.0 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:30 site1 12 packets, site2 10 packets | T_top 51.0 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:35 site1 12 packets, site2 10 packets | T_top 51.1 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:40 site1 12 packets, site2 10 packets | T_top 51.2 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:45 site1 12 packets, site2 10 packets | T_top 51.2 T_cold 11.5 | heater 1.00 peltier 0.50
+08:58:50 site1 12 packets, site2 10 packets | T_top 51.3 T_cold 11.4 | heater 1.00 peltier 0.50
+08:58:55 site1 12 packets, site2 10 packets | T_top 51.4 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:00 site1 12 packets, site2 10 packets | T_top 51.4 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:05 site1 12 packets, site2 10 packets | T_top 51.5 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:10 site1 12 packets, site2 10 packets | T_top 51.5 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:15 site1 12 packets, site2 10 packets | T_top 51.6 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:20 site1 12 packets, site2 10 packets | T_top 51.7 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:25 site1 12 packets, site2 10 packets | T_top 51.7 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:30 site1 12 packets, site2 10 packets | T_top 51.8 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:35 site1 12 packets, site2 10 packets | T_top 51.9 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:40 site1 12 packets, site2 10 packets | T_top 51.9 T_cold 11.4 | heater 1.00 peltier 0.50
+08:59:45 site1 12 packets, site2 10 packets | T_top 52.0 T_cold 11.3 | heater 1.00 peltier 0.50
+08:59:50 site1 12 packets, site2 10 packets | T_top 52.0 T_cold 11.3 | heater 1.00 peltier 0.50
+08:59:55 site1 12 packets, site2 10 packets | T_top 52.1 T_cold 11.3 | heater 1.00 peltier 0.50
+09:00:00 site1 12 packets, site2 10 packets | T_top 52.2 T_cold 11.3 | heater 1.00 peltier 0.50
+09:00:05 site1 12 packets, site2 10 packets | T_top 52.2 T_cold 11.3 | heater 1.00 peltier 0.50
+09:00:10 site1 12 packets, site2 10 packets | T_top 52.3 T_cold 11.3 | heater 1.00 peltier 0.50
+09:00:15 site1 12 packets, site2 10 packets | T_top 52.3 T_cold 11.3 | heater 1.00 peltier 0.50
+09:00:20 site1 12 packets, site2 10 packets | T_top 52.4 T_cold 11.3 | heater 1.00 peltier 0.50
+09:00:25 site1 12 packets, site2 10 packets | T_top 52.5 T_cold 11.3 | heater 1.00 peltier 0.50
+09:00:30 site1 12 packets, site2 10 packets | T_top 52.5 T_cold 11.3 | heater 1.00 peltier 0.50
+09:00:35 site1 12 packets, site2 10 packets | T_top 52.6 T_cold 11.3 | heater 1.00 peltier 0.50
+09:00:40 site1 12 packets, site2 10 packets | T_top 52.6 T_cold 11.2 | heater 1.00 peltier 0.50
+09:00:45 site1 12 packets, site2 10 packets | T_top 52.7 T_cold 11.2 | heater 1.00 peltier 0.50
+09:00:50 site1 12 packets, site2 10 packets | T_top 52.8 T_cold 11.2 | heater 1.00 peltier 0.50
+09:00:55 site1 12 packets, site2 10 packets | T_top 52.8 T_cold 11.2 | heater 1.00 peltier 0.50
+09:01:00 site1 12 packets, site2 10 packets | T_top 52.9 T_cold 11.2 | heater 1.00 peltier 0.50
+09:01:05 site1 12 packets, site2 10 packets | T_top 52.9 T_cold 11.2 | heater 1.00 peltier 0.50
+09:01:10 site1 12 packets, site2 10 packets | T_top 52.8 T_cold 11.2 | heater 0.00 peltier 0.50
+09:01:15 site1 12 packets, site2 10 packets | T_top 52.4 T_cold 11.2 | heater 0.00 peltier 0.50
+09:01:20 site1 12 packets, site2 10 packets | T_top 52.0 T_cold 11.2 | heater 0.00 peltier 0.50
+09:01:25 site1 12 packets, site2 10 packets | T_top 51.7 T_cold 11.2 | heater 0.00 peltier 0.50
+09:01:30 site1 12 packets, site2 10 packets | T_top 51.5 T_cold 11.2 | heater 0.00 peltier 0.50
+09:01:35 site1 12 packets, site2 10 packets | T_top 51.3 T_cold 11.1 | heater 0.00 peltier 0.50
+09:01:40 site1 12 packets, site2 10 packets | T_top 51.1 T_cold 11.1 | heater 0.00 peltier 0.50
+09:01:45 site1 12 packets, site2 10 packets | T_top 50.9 T_cold 11.1 | heater 0.00 peltier 0.50
+09:01:50 site1 12 packets, site2 10 packets | T_top 50.8 T_cold 11.1 | heater 0.00 peltier 0.50
+09:01:55 site1 12 packets, site2 10 packets | T_top 50.7 T_cold 11.1 | heater 0.00 peltier 0.50
+09:02:00 site1 12 packets, site2 10 packets | T_top 50.5 T_cold 11.1 | heater 0.00 peltier 0.50
+09:02:05 site1 12 packets, site2 10 packets | T_top 50.4 T_cold 11.1 | heater 0.00 peltier 0.50
+09:02:10 site1 12 packets, site2 10 packets | T_top 50.3 T_cold 11.1 | heater 0.00 peltier 0.50
+09:02:15 site1 12 packets, site2 10 packets | T_top 50.2 T_cold 11.1 | heater 0.00 peltier 0.50
+09:02:20 site1 12 packets, site2 10 packets | T_top 50.1 T_cold 11.1 | heater 0.00 peltier 0.50
+09:02:25 site1 12 packets, site2 10 packets | T_top 50.1 T_cold 11.1 | heater 1.00 peltier 0.50
+09:02:30 site1 12 packets, site2 10 packets | T_top 50.5 T_cold 11.1 | heater 1.00 peltier 0.50
+09:02:35 site1 12 packets, site2 10 packets | T_top 50.8 T_cold 11.0 | heater 1.00 peltier 0.50
+09:02:40 site1 12 packets, site2 10 packets | T_top 51.0 T_cold 11.0 | heater 1.00 peltier 0.50
+09:02:45 site1 12 packets, site2 10 packets | T_top 51.2 T_cold 11.0 | heater 1.00 peltier 0.50
+09:02:50 site1 12 packets, site2 10 packets | T_top 51.4 T_cold 11.0 | heater 1.00 peltier 0.50
+09:02:55 site1 12 packets, site2 10 packets | T_top 51.5 T_cold 11.0 | heater 1.00 peltier 0.50
+09:03:00 site1 12 packets, site2 10 packets | T_top 51.7 T_cold 11.0 | heater 1.00 peltier 0.50
+09:03:05 site1 12 packets, site2 10 packets | T_top 51.7 T_cold 11.0 | heater 1.00 peltier 0.50
+site1 firmware ack: 1 0 0.2143
+site1 firmware ack: 2 0 0.6000
+site2 firmware ack: 3 0 0.0000
+site2 firmware ack: 4 0 0.6000
+09:03:10 site1 12 packets, site2 10 packets | T_top 51.7 T_cold 11.0 | heater 0.21 peltier 0.00 | modes {'site1': 'remote', 'site2': 'remote'}
+09:03:15 site1 12 packets, site2 10 packets | T_top 51.4 T_cold 11.0 | heater 0.21 peltier 0.00
+site2 firmware ack: 3 0 0.0000
+site2 firmware ack: 4 0 0.6000
+site1 firmware ack: 1 0 0.2143
+site1 firmware ack: 2 0 0.6000
+09:03:20 site1 12 packets, site2 10 packets | T_top 51.1 T_cold 11.0 | heater 0.21 peltier 0.00
+09:03:25 site1 12 packets, site2 10 packets | T_top 50.9 T_cold 11.0 | heater 0.21 peltier 0.00
+site1 firmware ack: 1 0 0.2143
+site1 firmware ack: 2 0 0.6000
+site2 firmware ack: 3 0 0.0000
+site2 firmware ack: 4 0 0.6000
+09:03:30 site1 12 packets, site2 10 packets | T_top 50.7 T_cold 11.0 | heater 0.21 peltier 0.00
+09:03:35 site1 12 packets, site2 10 packets | T_top 50.5 T_cold 11.0 | heater 0.21 peltier 0.00
+site1 firmware ack: 1 0 0.2143
+site1 firmware ack: 2 0 0.6000
+site2 firmware ack: 3 0 0.0000
+site2 firmware ack: 4 0 0.6000
+09:03:40 site1 12 packets, site2 10 packets | T_top 50.4 T_cold 11.0 | heater 0.21 peltier 0.00
+09:03:45 site1 12 packets, site2 10 packets | T_top 50.3 T_cold 11.0 | heater 0.21 peltier 0.00
+site2 firmware ack: 3 0 0.0000
+site2 firmware ack: 4 0 0.6000
+site1 firmware ack: 1 0 0.2143
+site1 firmware ack: 2 0 0.6000
+09:03:50 site1 12 packets, site2 10 packets | T_top 50.2 T_cold 11.1 | heater 0.21 peltier 0.00
+09:03:55 site1 12 packets, site2 10 packets | T_top 50.1 T_cold 11.1 | heater 0.21 peltier 0.00
+site2 firmware ack: 3 0 0.0000
+site1 firmware ack: 1 0 0.2143
+site1 firmware ack: 2 0 0.6000
+site2 firmware ack: 4 0 0.6000
+09:04:00 site1 12 packets, site2 10 packets | T_top 50.0 T_cold 11.1 | heater 0.21 peltier 0.00
+09:04:05 site1 12 packets, site2 10 packets | T_top 49.9 T_cold 11.1 | heater 0.21 peltier 0.00
+site2 firmware ack: 3 0 0.0000
+site2 firmware ack: 4 0 0.6000
+site1 firmware ack: 1 0 0.2143
+site1 firmware ack: 2 0 0.6000
+09:04:10 site1 12 packets, site2 10 packets | T_top 49.8 T_cold 11.1 | heater 0.21 peltier 0.00
+09:04:15 site1 12 packets, site2 10 packets | T_top 49.8 T_cold 11.1 | heater 0.21 peltier 0.00
+site2 firmware ack: 3 0 0.0000
+site2 firmware ack: 4 0 0.6000
+site1 firmware ack: 1 0 0.2143
+site1 firmware ack: 2 0 0.6000
+09:04:20 site1 12 packets, site2 10 packets | T_top 49.7 T_cold 11.1 | heater 0.21 peltier 0.00
+09:04:25 site1 12 packets, site2 10 packets | T_top 49.6 T_cold 11.1 | heater 0.21 peltier 0.00
+site1 firmware ack: 1 0 0.2143
+site1 firmware ack: 2 0 0.6000
+site2 firmware ack: 3 0 0.0000
+site2 firmware ack: 4 0 0.6000
+09:04:30 site1 12 packets, site2 10 packets | T_top 49.6 T_cold 11.1 | heater 0.21 peltier 0.00
