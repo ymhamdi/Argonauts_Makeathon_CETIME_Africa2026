@@ -26,22 +26,30 @@ MQTT argonauts/<site>/<actuator>/setpoint (keeper) -> node_logic.c checks -> fra
 - **No offline buffer:** a window that cannot be published is dropped. Its seq numbers simply jump; nothing is ever re-signed.
 - **The logic is in the host-tested portable files:** `uart_proto.c`, `window.c`, `node_logic.c` (`firmware/tests/host`). This folder only adds ESP-IDF glue: WiFi, SNTP, MQTT/TLS, the UART driver, NVS.
 
-## Provisioning (once per board, on the laptop)
+## Provisioning (once per board, on the laptop that runs the stack)
 
-Secrets never go in git: `security/keys/` and `*.nvs.csv` are gitignored.
+Secrets never go in git: `security/keys/` and `*.nvs.csv` are gitignored. No ESP-IDF is needed for this part,
+only `pip install esptool esp-idf-nvs-partition-gen` in the stack's venv.
 
-```sh
-python security/keytool.py nvs esp32-01           # signing identity: kid, source, seed (namespace "argonauts")
-python firmware/esp32/node/tools/make_net_nvs_csv.py esp32-01 --ssid <WiFi> --broker <laptop IP>
+```powershell
+python security\keytool.py gen esp32-01 --rotate   # ONLY if this kid's key already signed data (e.g. the simulator):
+                                                    # a fresh NVS restarts seq at 1 -> replays otherwise.
+                                                    # The gateway reads security/devices.json at start: rotate BEFORE demo.py start
+python security\keytool.py nvs esp32-01             # signing identity: kid, source, seed (namespace "argonauts")
+python firmware\esp32
+ode	ools\make_net_nvs_csv.py esp32-01 --ssid "<WiFi>" --broker <laptop IP>
     # WiFi password asked (no echo); MQTT password = NATS_PASS_ESP32_01 of infra/.env;
     # CA = infra/nats/certs/ca.pem; writes security/keys/esp32-01-all.nvs.csv (both namespaces)
-python %IDF_PATH%/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.py ^
-       generate security/keys/esp32-01-all.nvs.csv security/keys/esp32-01-nvs.bin 0x6000
-esptool.py --port COM5 write_flash 0x9000 security/keys/esp32-01-nvs.bin
-# delete security/keys/esp32-01*.csv and *-nvs.bin afterwards
+python -m esp_idf_nvs_partition_gen generate security\keys\esp32-01-all.nvs.csv security\keys\esp32-01-nvs.bin 0x6000
+python -m esptool --chip esp32 --port COMx write_flash 0x9000 security\keys\esp32-01-nvs.bin   # NVS only: the app stays
+del security\keys\esp32-01.nvs.csv, security\keys\esp32-01-all.nvs.csv, security\keys\esp32-01-nvs.bin
 ```
 
-Flashing a new NVS image resets the seq counter: this is only safe for a new key (`sign_packet/README.md` §4). At the venue, `scripts/venue_wifi.py` gives the laptop IP and the NTP advice.
+On boot the board logs `kid=esp32-01 source=measured pubkey=... next seq=1`: the pubkey must equal
+`python security\keytool.py list`. At the venue, `scripts/venue_wifi.py` puts the laptop IP in the server
+certificate and gives the NTP advice. The board's USB bridge is a CP2102: if Windows shows "CP2102 USB to UART
+Bridge Controller" with error 28, install the Silicon Labs driver offered by Windows Update (Device Manager ->
+Update driver -> Search automatically).
 
 ## Build and flash (ESP-IDF v5.5.6, PowerShell)
 
@@ -68,8 +76,8 @@ Without `--demo-plan`, the simulated STM32 stays in `boot_safe` until the ESP32 
 ## Status
 
 - Builds with ESP-IDF v5.5.6, target `esp32`, 0 warnings (17 Nov 2026). The binary is 0x1031C0 bytes (1.01 MB), in the 1.5 MB factory partition (`CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE`: the default 1 MB is too small for TLS + WiFi + libsodium). NVS stays at 0x9000, size 0x6000, as the provisioning steps above assume.
-- Not yet run on a board.
-- First run on a board, in order:
-  1. `firmware/esp32/sign_check` (the signing vectors on the chip);
-  2. this app with `fake_stm32.py` and the stack (as above);
-  3. the real STM32.
+- **On a board (18 Nov 2026, ESP32-D0WD-V3 rev 3.1, CP2102, 4 MB Boya flash used as 2 MB):**
+  1. `sign_check`: **11/11 vectors** byte-identical to the Python reference, ~30 ms per signature.
+  2. This app without NVS: boots, stops with `NVS namespace 'argonauts' missing - device not provisioned`.
+  3. The provisioning chain above with a **throwaway** identity (scratch `devices.json`, dummy CA, password and SSID): the board loads `kid=esp32-01 source=measured`, the pubkey equals the registry's, `next seq=1`; the net settings are read (passwords and CA not logged); without its WiFi it retries every ~2.4 s and publishes nothing.
+- Next: provision with the stack laptop's key, CA and passwords, then the fake STM32 over a 3.3 V USB-serial adapter (TX -> GPIO16, RX <- GPIO17, GND), then the real STM32.
