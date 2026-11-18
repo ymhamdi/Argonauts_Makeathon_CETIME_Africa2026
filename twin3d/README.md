@@ -26,8 +26,8 @@ twin3d\.venv\Scripts\twin3d.exe bench                    # every scenario's asse
 ## Industrial-scale plant, interactive
 
 ```powershell
-twin3d\.venv\Scripts	win3d.exe play --scenario factory     # 3D window (mouse: orbit / zoom / pan; keys + / - speed, space pause, q quit) + HUD window
-twin3d\.venv\Scripts	win3d.exe play --scenario main        # the rig itself, interactively
+twin3d\.venv\Scripts\twin3d.exe play --scenario factory     # 3D window (mouse: orbit / zoom / pan; keys + / - speed, space pause, q quit) + HUD window
+twin3d\.venv\Scripts\twin3d.exe play --scenario main        # the rig itself, interactively
 ```
 
 **What it is.** A dairy plant: CHP heat → a 20 m³ buffer → an absorption chiller's generator → a 10 m³
