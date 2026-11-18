@@ -18,6 +18,9 @@
     python scripts/demo.py dashboard [start|stop]   # the web dashboard (http://localhost:8080), also started by start
     python scripts/demo.py stop [--stack]   # stop sims + gateway (+ NATS/Neo4j containers)
     python scripts/demo.py all          # dry run: every step above in order, with timings
+    python scripts/demo.py jury <start|act1|tamper|netcut off|netcut on|leak|overheat|reset|all>
+                                        # the scripted jury demo on the prototype (scripts/demo_jury.py,
+                                        #   docs/DEMO_RUNBOOK.md)
 
 Options: start --native-nats (NATS as a Windows process: needed for real ESP32s on the
 WiFi unless WSL mirrored networking is on, see docs/run.md); start --planner
@@ -173,9 +176,12 @@ def cmd_start(a, R: L.Results) -> None:
         R.check(True, "setpoint keeper already running", f"pid {L.pid_of('keeper')}")
     else:
         since = L.log_size("keeper")
-        L.spawn("keeper", [PY, "-m", "argogw.keeper"], DEV_ENV)
+        ttl = getattr(a, "keeper_ttl", None)          # jury demo: STM32s told ttl_s 30 (dev mode only)
+        L.spawn("keeper", [PY, "-m", "argogw.keeper", *(["--ttl-s", f"{ttl:g}"] if ttl else [])], DEV_ENV)
+        (L.STATE / "keeper.ttl").write_text(f"{ttl:g}" if ttl else "", encoding="utf-8")
         ok = L.wait_log("keeper", "keeper connected to", 30, since)
-        R.check(ok, "setpoint keeper started (controller user: 10 s keep-alive, stale after 15 min)",
+        R.check(ok, "setpoint keeper started (controller user: 10 s keep-alive, stale after 15 min"
+                + (f", demo ttl_s {ttl:g}" if ttl else "") + ")",
                 f"pid {L.pid_of('keeper')}" if ok else " | ".join(L.log_tail("keeper", 3)))
     _save_real(getattr(a, "real", None))
     kind = _planner_choice(a)
@@ -187,11 +193,14 @@ def cmd_start(a, R: L.Results) -> None:
         _start_edge_ai(R, getattr(a, "forecaster", None))
     else:
         since = L.log_size("planner")
-        L.spawn("planner", [PY, "scripts/demo_planner.py"], DEV_ENV)
+        jury = getattr(a, "plan", None) == "jury"
+        L.spawn("planner", [PY, "scripts/demo_planner.py", *(["--plan", "jury"] if jury else [])], DEV_ENV)
         (L.STATE / "planner.kind").write_text("stand-in", encoding="utf-8")
+        (L.STATE / "planner.plan").write_text("jury" if jury else "demo", encoding="utf-8")
         ok = L.wait_log("planner", "pump_2", 30, since) and "REJECTED" not in "".join(L.log_tail("planner", 4))
-        R.check(ok, "stand-in planner: demo plan accepted by the keeper (planner user)",
-                "heater 0.72, pumps 0.6, Peltier 0.2, every 5 min" if ok else " | ".join(L.log_tail("planner", 4)))
+        R.check(ok, f"stand-in planner: {'jury' if jury else 'demo'} plan accepted by the keeper (planner user)",
+                ("heater 0.72 (LED), pumps 0.6, Peltier relay on (1.0), every 5 min" if jury
+                 else "heater 0.72, pumps 0.6, Peltier 0.2, every 5 min") if ok else " | ".join(L.log_tail("planner", 4)))
     if not getattr(a, "no_opcua", False):
         _start_opcua(R)
     if not getattr(a, "no_dashboard", False):
@@ -337,12 +346,14 @@ def _start_edge_ai(R: L.Results, forecaster: str | None = None) -> None:
 
 
 # ============================================================================= sim
-def _start_sim(sites: list[str]) -> int:
-    """ONE process for all simulated boards: they share one physical rig (pipe, twin)."""
+def _start_sim(sites: list[str], profile: str = "v4") -> int:
+    """ONE process for all simulated boards: they share one physical rig (pipe, twin).
+    profile: v4 (the contract rig) or prototype (the jury rig as built)."""
     L.STATE.mkdir(parents=True, exist_ok=True)
     (L.STATE / "sim.nodes").write_text(",".join(sites))
+    (L.STATE / "sim.profile").write_text(profile)
     return L.spawn("sim", [PY, "security/tools/sim_nodes.py", "--nodes", ",".join(sites), "--setpoints", "nats",
-                           "--control", str(L.CONTROL)], DEV_ENV)
+                           "--control", str(L.CONTROL), "--profile", profile], DEV_ENV)
 
 
 def _sim_sites() -> list[str]:
@@ -795,10 +806,16 @@ def Results_for(step: str, a) -> L.Results:
     return sub
 
 
+def cmd_jury(a, R: L.Results) -> None:
+    """The scripted jury demo (scripts/demo_jury.py, docs/DEMO_RUNBOOK.md)."""
+    import demo_jury
+    demo_jury.run(a, R, sys.modules[__name__])
+
+
 COMMANDS = {"start": cmd_start, "sim": cmd_sim, "tamper": cmd_tamper, "overclaim": cmd_overclaim,
             "netcut": cmd_netcut, "divergence": cmd_divergence, "badconfig": cmd_badconfig,
             "status": cmd_status, "stop": cmd_stop, "all": cmd_all, "aas": cmd_aas, "opcua": cmd_opcua,
-            "dashboard": cmd_dashboard, "drift": cmd_drift}
+            "dashboard": cmd_dashboard, "drift": cmd_drift, "jury": cmd_jury}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -840,6 +857,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("aas")
     sp.add_parser("opcua")
     sp.add_parser("dashboard").add_argument("action", nargs="?", choices=("start", "stop"), default="start")
+    p = sp.add_parser("jury", help="scripted jury demo on the prototype (docs/DEMO_RUNBOOK.md)")
+    p.add_argument("action", choices=("start", "act1", "tamper", "netcut", "leak", "overheat", "reset", "all"))
+    p.add_argument("onoff", nargs="?", choices=("off", "on"), help="netcut: off = cut node 1, on = restore it")
+    p.add_argument("--step", action="store_true", help="tamper: wait for Enter between the 3 steps")
+    p.add_argument("--pause", type=float, default=4.0, help="tamper: seconds between the 3 steps (default 4)")
+    p.add_argument("--native-nats", action="store_true", help="start: NATS as a Windows process (real ESP32s)")
+    p.add_argument("--real", metavar="SITES", default=None,
+                   help="sites whose real boards send (site1,site2): never simulated; the commands then "
+                        "print the physical action to do and check the same messages")
     return ap
 
 

@@ -5,6 +5,7 @@
     python scripts/demo_planner.py              # the demo plan every 5 min (decision_period_s)
     python scripts/demo_planner.py --once       # send it once and exit (the keeper keeps it 15 min)
     python scripts/demo_planner.py --set heater_1=0.5 --once   # change one actuator
+    python scripts/demo_planner.py --plan jury  # the jury rig: Peltier relay on (chiller 1.0)
 
 It only ASKS: argonauts.<site>.<machine>.setpoint_request, with a reply subject. The
 setpoint keeper (python -m argogw.keeper) validates, answers and does the 10 s keep-alive.
@@ -26,7 +27,7 @@ import demolib as L  # noqa: E402
 
 L.ensure_venv()
 from argosec.siteconfig import load_site, machine_index  # noqa: E402
-from rig_model import DEMO_PLAN  # noqa: E402
+from rig_model import DEMO_PLAN, JURY_PLAN  # noqa: E402
 
 
 def parse_set(items: list[str]) -> dict[str, float]:
@@ -67,6 +68,8 @@ def main(argv=None) -> int:
     ap.add_argument("--every", type=float, help="seconds between plans (default: control.decision_period_s)")
     ap.add_argument("--set", action="append", default=[], metavar="MACHINE=DUTY")
     ap.add_argument("--ttl", type=float, help="ttl_s of each request (default: control.setpoint_request_stale_s)")
+    ap.add_argument("--plan", choices=("demo", "jury"), default="demo",
+                    help="demo: heater 0.72, pumps 0.6, Peltier 0.2; jury: the prototype (Peltier relay on, 1.0)")
     a = ap.parse_args(argv)
     if not L.ENV.get("NATS_PASS_PLANNER"):
         print("no NATS_PASS_PLANNER in infra/.env: run python infra/gen_auth.py (and restart NATS)", file=sys.stderr)
@@ -74,7 +77,8 @@ def main(argv=None) -> int:
     dep = load_site(L.ROOT / L.ENV.get("SITE_JSON", "contract/site.example.json"))
     site_of = {m: i["site"] for m, i in machine_index(dep).items()}
     changes = parse_set(a.set)
-    plan = changes if (a.once and changes) else {**DEMO_PLAN, **changes}   # --once --set: only those
+    base = JURY_PLAN if a.plan == "jury" else DEMO_PLAN
+    plan = changes if (a.once and changes) else {**base, **changes}   # --once --set: only those
     every = a.every or dep["control"]["decision_period_s"]
     ttl = a.ttl or dep["control"]["setpoint_request_stale_s"]
     while True:
