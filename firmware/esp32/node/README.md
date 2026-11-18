@@ -36,8 +36,7 @@ python security\keytool.py gen esp32-01 --rotate   # ONLY if this kid's key alre
                                                     # a fresh NVS restarts seq at 1 -> replays otherwise.
                                                     # The gateway reads security/devices.json at start: rotate BEFORE demo.py start
 python security\keytool.py nvs esp32-01             # signing identity: kid, source, seed (namespace "argonauts")
-python firmware\esp32
-ode	ools\make_net_nvs_csv.py esp32-01 --ssid "<WiFi>" --broker <laptop IP>
+python firmware\esp32\node\tools\make_net_nvs_csv.py esp32-01 --ssid "<WiFi>" --broker <laptop IP>
     # WiFi password asked (no echo); MQTT password = NATS_PASS_ESP32_01 of infra/.env;
     # CA = infra/nats/certs/ca.pem; writes security/keys/esp32-01-all.nvs.csv (both namespaces)
 python -m esp_idf_nvs_partition_gen generate security\keys\esp32-01-all.nvs.csv security\keys\esp32-01-nvs.bin 0x6000
