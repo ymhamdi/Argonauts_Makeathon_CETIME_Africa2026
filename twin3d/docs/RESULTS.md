@@ -27,12 +27,13 @@ same commit:
 | | a signed packet edited after signing is rejected | PASS, `bad_sig` |
 | `netcut` | site2 `remote` until 345 s; `local_fallback` from 355 s (last keep-alive at 290 s + 60 s) | PASS |
 | | site1 unaffected; site2 back to `remote` | PASS |
+| `divergence` | twin biased +4 °C: no alert before, `twin_divergence` raised within 40 s, cleared after the bias | PASS |
 | `sensor_dropout` | heater duty 0 while the T_top probe reads missing | PASS |
 | `last_line_of_defence` | heater forced to 100 %, software clamp lifted: the KSD301 opens at 60 °C and re-closes | PASS: opens at 785 s, max T_top 60.01 °C, re-closes at 3740 s |
 
 ## Tests
 
-`cd twin3d; .venv\Scripts\python.exe -m pytest -q`: 11 tests, **11 passed in 90 s** (with the scenario runs; measured while a render was running).
+`cd twin3d; .venv\Scripts\python.exe -m pytest -q`: 12 tests (11 passed in 90 s before `divergence` was added; `divergence` passes in `bench`) (with the scenario runs; measured while a render was running).
 They cover the zero-physics and energy-balance checks, contract coverage, labels, the bake / load round
 trip, and colours + SOC equal to the dashboard's `store.js` (run with node). `ruff check`: clean.
 

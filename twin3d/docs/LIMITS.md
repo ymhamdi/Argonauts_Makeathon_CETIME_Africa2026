@@ -25,7 +25,6 @@ running, nothing invented.** What follows is what it does not do yet, or does on
   - `keeper_stop` on its own (covered by `main`);
   - `fallback_twin_side_effect`: fixed on `main` (`bfe4b38`), so it can't be reproduced without patching stack code;
   - `tamper` and `overclaim` as their own clips (tamper is in `main`, overclaim is not);
-  - `divergence` (`drift` is in `main`);
   - `fouling` (`edge_ai/health.py` is not on `main`).
 - **Visual items** missing from the brief: the emulated thermal camera (PiP), residual colouring on the twin's parts, the exchanger shimmer and Peltier frost, the limit lines on the tank (the 55 °C ceiling is on the Planifier chart, the 59 / 60 °C limits in the cards), the pipe_12 settlement display (E_sent vs E_received, ok / mismatch / unmetered).
 - **Planned duty bars over the horizon:** `Plan` exposes the step-0 duties only. The Planifier panel shows those, plus the predicted temperatures.

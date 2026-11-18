@@ -51,6 +51,7 @@ flowchart LR
 |---|---|---|
 | `main` (3.6 h) | MPC in operation, controller lost 25 min, slow twin drift, forged packet | both boards in `local_fallback` 60 s after the keeper stops; T_top ≤ 55 °C (MPC) and ≤ 53.5 °C (fallback thermostat); `twin_drift` raised and no divergence; altered packet rejected (`bad_sig`) |
 | `netcut` | site2 off the network 4 min | fallback 60 s after the last keep-alive (290 + 60 s), site1 unaffected, back to `remote` |
+| `divergence` | twin biased +4 °C for 5 min | no alert before; `twin_divergence` raised within 40 s; cleared after |
 | `sensor_dropout` | site1's T_top probe missing 5 min (injected) | heater duty 0 the whole time |
 | `last_line_of_defence` | heater forced to 100 %, software clamp lifted (injected) | the KSD301 opens at 60 °C (max 60.01) and re-closes at 50 °C |
 
