@@ -29,3 +29,20 @@ Fix to choose:
 (a) keeps the twin honest. It needs the twin node to read the real boards' verified duties.
 
 `fallback-study.md`: why the thermostat replaced the fixed placeholder (simulated, 18 runs of 6 h).
+
+## Planner health alert wired (09:15–09:17)
+
+`infra/gen_auth.py` now lets the planner publish its health alert on the measured sites that have a
+chiller (`argonauts.site2.alert`). `auth.conf` was regenerated (hashes only) and NATS restarted;
+every client reconnected by itself (gateway, keeper, planner, dashboard, both virtual boards).
+
+Live test, as the `planner` user, with a payload labelled TEST:
+- **`site2`:** the descaling alert reaches the dashboard, active, in French in the timeline
+  ("Encrassement de l'échangeur du groupe froid : à détartrer (efficacité 82 %)"), with an outline
+  on site2 and the Alertes badge (`descaling-test-alert-vue.png`). The layout check still passes.
+  The test alert was then cleared.
+- **`site1`:** refused by NATS (`permissions violation for publish to "argonauts.site1.alert"`).
+
+The real alert needs about 7 h of data for its baseline, and the planner on `main` does not have
+`--publish-alerts` yet (it is on `mhamdi/edge-ai`). `demo.py` passes the flag as soon as the
+planner has it.

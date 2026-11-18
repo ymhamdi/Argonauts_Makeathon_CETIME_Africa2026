@@ -132,7 +132,12 @@ def setpoint_loop() -> None:
           f"fallback timing: mode at +59 s {modes[58]}, +61 s {modes[-1]}")
     for _ in range(3):
         stm.tick()
-    check(stm.plant.samples[-1]["heater_1"]["duty"] == 0.6, "local_fallback heater duty is not 0.6")
+    # local_fallback = the thermostat of docs/uart.md 5.2 (rig_model.FALLBACK / FALLBACK_BANDS, as control.c)
+    from rig_model import FALLBACK, FALLBACK_BANDS
+    duty, t_top = stm.plant.samples[-1]["heater_1"]["duty"], stm.plant.samples[-1]["tank_hot_1"]["T_top"]
+    lo, hi = FALLBACK_BANDS["heater"]
+    check(duty in (0.0, FALLBACK["heater"]) and not (t_top >= hi + 0.5 and duty) and not (t_top <= lo - 0.5 and not duty),
+          f"local_fallback heater duty {duty} at T_top {t_top:.2f} is not the thermostat's")
     sid, status, raw = ack(stm.on_rx(setpoint_frame(40, 0, 10000, ttl=20))[0])
     check(status in (0, 1) and frame_mode(stm.tick()) == "remote", "no return to remote")
     modes = [frame_mode(stm.tick()) for _ in range(21)]
