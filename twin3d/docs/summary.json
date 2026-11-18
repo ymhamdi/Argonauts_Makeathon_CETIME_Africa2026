@@ -1,0 +1,57 @@
+{
+  "date": "2026-11-18",
+  "stack_commit": "6ea14bc",
+  "twin3d_commit": "e4449c9",
+  "machine": "Windows 11, Python 3.12, NVIDIA GeForce RTX 5050 Laptop GPU (OpenGL 4.6)",
+  "zero_physics": {
+    "command": "cd twin3d; .venv\\Scripts\\python.exe -m pytest tests/test_zero_physics.py",
+    "reference": "edge_ai.harness.run('mpc', hours=1.0, seed=7, t0=2026-11-16T00:00Z)",
+    "values_compared": 540,
+    "max_abs_diff": 0.0,
+    "heater_Wh": {
+      "twin3d": 152.73293616928046,
+      "harness": 152.73293616928012
+    },
+    "energy_balance_rel_error_1h": 1.23e-14,
+    "decisions": 12,
+    "decision_failures": 0
+  },
+  "bench": {
+    "command": "twin3d\\.venv\\Scripts\\twin3d.exe bench",
+    "main": {
+      "fallback_both_boards": "PASS",
+      "T_top_max_mpc_degC": 53.55,
+      "T_top_max_fallback_degC": 53.01,
+      "twin_drift_raised": "PASS",
+      "twin_divergence": 0,
+      "tamper": "bad_sig"
+    },
+    "netcut": {
+      "last_keepalive_s": 290,
+      "fallback_after_s": 60,
+      "result": "PASS"
+    },
+    "sensor_dropout": {
+      "heater_duty_while_missing": 0.0,
+      "result": "PASS"
+    },
+    "last_line_of_defence": {
+      "ksd301_open_s": 785,
+      "T_top_max_degC": 60.01,
+      "ksd301_reclose_s": 3740,
+      "result": "PASS"
+    }
+  },
+  "tests": {
+    "command": "cd twin3d; .venv\\Scripts\\python.exe -m pytest -q",
+    "passed": 11,
+    "failed": 0,
+    "wall_s": 90
+  },
+  "performance": {
+    "bake_sim_hours_per_wall_minute": 6.0,
+    "observer_overhead_pct": 18,
+    "render_fps_1080p_supersample_1_5": 0.8,
+    "main_video_frames": 2250
+  }
+}
