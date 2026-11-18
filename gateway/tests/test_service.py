@@ -222,3 +222,10 @@ def test_refuses_a_single_site_v1_database(tmp_path):
     c.close()
     with pytest.raises(SchemaError, match="single-site"):
         Store(db)
+
+
+def test_backoff_never_overflows_after_days_of_retries():
+    """1024 failed tries (Hedera unreachable for days) crashed the gateway: 2 ** 1023 overflowed."""
+    assert backoff(1) == 5.0 and backoff(3) == 20.0
+    for n in (1024, 5000, 10**6):
+        assert backoff(n) == 300.0 and backoff(n, max_s=30.0) == 30.0

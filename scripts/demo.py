@@ -197,7 +197,9 @@ def cmd_start(a, R: L.Results) -> None:
         L.spawn("planner", [PY, "scripts/demo_planner.py", *(["--plan", "jury"] if jury else [])], DEV_ENV)
         (L.STATE / "planner.kind").write_text("stand-in", encoding="utf-8")
         (L.STATE / "planner.plan").write_text("jury" if jury else "demo", encoding="utf-8")
-        ok = L.wait_log("planner", "pump_2", 30, since) and "REJECTED" not in "".join(L.log_tail("planner", 4))
+        # the keeper may still be subscribing when the planner first asks (NoResponders): it retries after 10 s
+        ok = L.wait_log("planner", "pump_2", 30, since) and (
+            "REJECTED" not in "".join(L.log_tail("planner", 4)) or L.wait_log("planner", "accepted (setpoint_id", 25, since))
         R.check(ok, f"stand-in planner: {'jury' if jury else 'demo'} plan accepted by the keeper (planner user)",
                 ("heater 0.72 (LED), pumps 0.6, Peltier relay on (1.0), every 5 min" if jury
                  else "heater 0.72, pumps 0.6, Peltier 0.2, every 5 min") if ok else " | ".join(L.log_tail("planner", 4)))

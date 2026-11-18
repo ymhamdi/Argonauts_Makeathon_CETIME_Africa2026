@@ -30,7 +30,9 @@ BACKENDS = ("hedera", "neo4j")
 
 
 def backoff(attempts: int, max_s: float = BACKOFF_MAX_S) -> float:
-    return min(BACKOFF_BASE_S * 2 ** max(attempts - 1, 0), max_s)
+    # the exponent is capped: after ~1000 failed tries (Hedera down for days) 2.0 ** 1023
+    # overflowed a float and crashed the gateway; the delay is at the ceiling long before
+    return min(BACKOFF_BASE_S * 2.0 ** min(max(attempts - 1, 0), 60), max_s)
 
 
 def backend_of(kind: str) -> str:

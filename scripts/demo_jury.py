@@ -141,6 +141,13 @@ def _stop_sim() -> None:
         L.control(stop=[])
 
 
+def _port_busy(port: int) -> bool:
+    import socket
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
 def _read(name: str) -> str:
     try:
         return (L.STATE / name).read_text(encoding="utf-8").strip()
@@ -163,6 +170,10 @@ def jury_start(a, R: L.Results, D) -> None:
         L.kill("planner")
     if getattr(a, "real", None) is not None:
         D._save_real(a.real)
+    for name, port in (("dashboard", D.DASH_PORT), ("opcua", 4840)):
+        if not L.pid_of(name) and _port_busy(port):
+            R.check(False, f"port {port} free for the {name}",
+                    "taken by another process (an old demo still running?): stop it, then jury start again")
     start = dict(native_nats=getattr(a, "native_nats", False), no_planner=False, planner="standin", forecaster=None,
                  real=getattr(a, "real", None), no_opcua=False, no_dashboard=False, keeper_ttl=JURY_TTL_S, plan="jury")
     import argparse
@@ -194,13 +205,19 @@ def jury_start(a, R: L.Results, D) -> None:
             "every node in REMOTE (the keeper's setpoints arrive, ttl 30 s)",
             ", ".join(f"{k} {v}" for k, v in sorted(m.items())) or "no heartbeat mode yet")
     D._wait_anchored(obs, mark, 150, R, "first period closed, Merkle root anchored on Hedera", first_period)
-    st = obs.wait(lambda s, d: s.endswith("proof.status") and isinstance(d, dict) and d.get("kind") == "settlement"
-                  and d.get("type") == "settlement" and d.get("status") == "ok" and d.get("state") == "anchored"
-                  and int(str(d.get("id", ":0")).split(":")[1]) >= first_period, 200, mark)
-    if R.check(st is not None, "first settlement of pipe_12 OK and anchored (Q1 = Q2 within the tolerance)",
-               st[2]["id"] if st else "none within 200 s (python scripts/demo.py status)"):
-        h = st[2].get("hedera") or {}
-        if h.get("seq"):
+    def settled(state=None):
+        return lambda s, d: (s.endswith("proof.status") and isinstance(d, dict) and d.get("kind") == "settlement"
+                             and d.get("type") == "settlement" and d.get("status") == "ok"
+                             and (state is None or d.get("state") == state)
+                             and int(str(d.get("id", ":0")).split(":")[1]) >= first_period)
+    st = obs.wait(settled(), 200, mark)
+    R.check(st is not None, "first settlement of pipe_12 OK (Q1 = Q2 within the tolerance)",
+            st[2]["id"] if st else "none within 200 s (python scripts/demo.py status)")
+    if st:
+        an = obs.wait(settled("anchored"), 60, mark)
+        h = (an[2].get("hedera") if an else None) or {}
+        if R.check(bool(h.get("seq")), "that settlement anchored on Hedera",
+                   "" if h.get("seq") else "not anchored (Hedera configured in infra/.env?)"):
             R.info(L.hashscan_message(h["topic"], h["seq"]))
     obs.close()
     _event(D, "jury_start", detail="prototype, keeper ttl 30 s, thermos 54 °C")
