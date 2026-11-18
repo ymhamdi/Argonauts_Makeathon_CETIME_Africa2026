@@ -125,3 +125,56 @@ def test_local_fallback_thermostat_in_the_firmware(fwnode):
     assert [x[3] for x in tail] == ["local_fallback"] * 5
     assert [x[1] for x in tail] == ["1.0000", "1.0000", "0.0000", "0.0000", "1.0000"]
     assert {x[2] for x in tail} == {"0.6000"}                  # the pump's fallback duty
+
+
+@pytest.mark.parametrize("node", [1, 2])
+def test_simulated_stm32_is_in_lockstep_with_control_c(fwnode, node):
+    """security/tools/rig_model.Stm32 (what the demo stack simulates) and the firmware's
+    control.c (through fwnode) get the same random inputs: temperatures wandering through the
+    interlock and fallback bands, missing readings, the KSD301 opening, setpoint bursts and
+    silences long enough for local_fallback. Mode and both duties must agree at every step."""
+    import math
+    import random
+
+    sys.path.insert(0, str(ROOT / "security" / "tools"))
+    from rig_model import Stm32
+
+    rng = random.Random(node)
+    main, pump = ("heater_1", "pump_1") if node == 1 else ("chiller_1", "pump_2")
+    py = Stm32({main: {"type": "heater" if node == 1 else "chiller", "boot": 0.0}, pump: {"type": "pump", "boot": 0.3}})
+    lines, expect = [], []
+    a, drv, cold, cut = 50.0, 47.0, 11.0, False
+
+    def walk(x, lo, hi, sd):
+        if rng.random() < 0.01:
+            return float("nan"), x
+        x = min(hi, max(lo, x + rng.gauss(0, sd)))
+        return round(x, 2), x
+
+    for k in range(5000):
+        t_ms = T0 + 1000 * k
+        if rng.random() < 0.1 and k % 400 <= 250:          # bursts, then silences: local_fallback
+            for m in (main, pump):
+                v = round(min(1.0, max(0.0, rng.uniform(-0.1, 1.2))), 4)
+                lines.append(setpoint(m, v, k % 65536, valid_until=T0 + 10 ** 9))   # never expired here
+                py.setpoint(m, v, (t_ms - 1000) / 1000 if k else 0.0)
+        py.update(t_ms / 1000)
+        if node == 1:
+            t_top, a = walk(a, 44.0, 62.0, 0.6)
+            cut = (not cut) if rng.random() < 0.01 else cut
+            lines.append(f"S {t_ms} 100 {int(cut)} {t_top} 50 49 48 1.2 50 48 24 nan nan")
+            d = py.applied(main, T_top=None if math.isnan(t_top) else t_top, ksd301_open=cut)
+        else:
+            t_drive, drv = walk(drv, 42.0, 50.0, 0.4)
+            t_cold, cold = walk(cold, 4.0, 14.0, 0.3)
+            lines.append(f"S {t_ms} {t_cold} 1.2 {t_drive} 46 23")
+            d = py.applied(main, T_drive=None if math.isnan(t_drive) else t_drive,
+                           T_cold=None if math.isnan(t_cold) else t_cold)
+        expect.append((py.mode, round(d, 4), round(py.applied(pump), 4)))
+    out = drive(fwnode, "esp32-01" if node == 1 else "esp32-02", lines)
+    got = [(x.split()[3], float(x.split()[1]), float(x.split()[2])) for x in out if x.startswith("D ")]
+    assert len(got) == len(expect)
+    diff = [(i, e, g) for i, (e, g) in enumerate(zip(expect, got))
+            if e[0] != g[0] or abs(e[1] - g[1]) > 1e-4 or abs(e[2] - g[2]) > 1e-4]
+    assert not diff, diff[:3]
+    assert {m for m, _, _ in expect} == {"boot_safe", "remote", "local_fallback"}   # every mode was exercised
