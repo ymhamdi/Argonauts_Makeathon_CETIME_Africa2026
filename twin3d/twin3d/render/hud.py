@@ -60,8 +60,13 @@ def _fonts() -> dict[str, Path]:
 
 
 class Hud:
-    def __init__(self, cm: ContractMap, cfg: dict[str, Any], lang: str = "fr"):
-        self.cm, self.col, self.t = cm, Colors(cfg), TXT[lang]
+    def __init__(self, cm: ContractMap, cfg: dict[str, Any], lang: str = "fr", plant: dict[str, Any] | None = None):
+        self.cm, self.col, self.t = cm, Colors(cfg), dict(TXT[lang])
+        self.names = cfg.get("labels", {"meter": "YF-S201", "cutoff": "KSD301 (60 °C)", "board": "STM32 + ESP32"})
+        if plant:                                   # factory scale: the sizing file's labels (assumptions, said so)
+            self.t["title"] = plant[f"plant_{lang}"]
+            self.t["sub"] = plant[f"cold_side_note_{lang}"]
+            self.t["sim"] = plant[f"label_{lang}"].split(" · ")[0]
         self.lang = lang
         self.paths = _fonts()
         self._cache: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
@@ -78,6 +83,8 @@ class Hud:
     def num(self, v: Any, nd: int = 1, unit: str = "") -> str:
         if v is None or (isinstance(v, float) and not math.isfinite(v)):
             return self.t["waiting"]
+        if unit == "W" and abs(v) >= 10000:          # factory scale: kW
+            v, nd, unit = v / 1000.0, 1 if abs(v) < 100000 else 0, "kW"
         s = f"{v:.{nd}f}"
         if self.lang == "fr":
             s = s.replace(".", ",")
@@ -210,7 +217,7 @@ class Hud:
             flow = self.val(s, meter, "flow")
             if pt:
                 ok = flow is not None and flow >= self.spec.flow_range_min
-                text = f"YF-S201 {self.num(flow, 2, 'L/min')}" + ("" if ok else f" · {self.t['out_range']}")
+                text = f"{self.names['meter']} {self.num(flow, 0 if (flow or 0) >= 100 else 2, 'L/min')}" + ("" if ok else f" · {self.t['out_range']}")
                 w = d.textlength(text, font=f)
                 d.rounded_rectangle([pt[0] - w / 2 - 8 * sc, pt[1] - 26 * sc, pt[0] + w / 2 + 8 * sc, pt[1] - 4 * sc],
                                     radius=int(6 * sc), fill=(255, 255, 255, 220))
@@ -220,7 +227,7 @@ class Hud:
             pt = apx.get(f"board_{site}")
             mode = s.modes.get(self.dev[site])
             if pt:
-                text = f"STM32 + ESP32 · {MODE_FR.get(mode, mode) if self.lang == 'fr' else (mode or 'offline')}"
+                text = f"{self.names['board']} · {MODE_FR.get(mode, mode) if self.lang == 'fr' else (mode or 'offline')}"
                 w = d.textlength(text, font=f)
                 d.rounded_rectangle([pt[0] - w / 2 - 10 * sc, pt[1] + 8 * sc, pt[0] + w / 2 + 10 * sc, pt[1] + 32 * sc],
                                     radius=int(12 * sc), fill=self.col.u8(self.col.mode(mode), 235))
@@ -248,7 +255,7 @@ class Hud:
         self.row(d, x + 16 * sc, yy, "P_heater", self.num(ph, 0, "W"), self.cm.label(spec.heater, "P_heater"), sc, w=w - 30)
         yy += 27 * sc
         trip = self.val(s, spec.heater, "cutoff_tripped")
-        self.row(d, x + 16 * sc, yy, "KSD301 (60 °C)", ("OUVERT" if trip else "fermé") if self.lang == "fr" else
+        self.row(d, x + 16 * sc, yy, self.names["cutoff"], ("OUVERT" if trip else "fermé") if self.lang == "fr" else
                  ("OPEN" if trip else "closed"), self.cm.label(spec.heater, "cutoff_tripped"), sc, w=w - 30)
         yy += 34 * sc
         layers = [self.val(s, spec.tank_hot, v) for v in spec.hot_layers]

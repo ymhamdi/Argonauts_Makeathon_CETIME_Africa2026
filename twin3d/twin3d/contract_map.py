@@ -92,7 +92,7 @@ def load(site_json: Path | None = None) -> ContractMap:
         ents[m] = Entity(m, i["site"], i["type"], i["device"], i["source"], i["twin_of"], VISUAL[i["type"]],
                          {v: Var(v, s["unit"], s.get("kind", "measured"), bool(s.get("optional")))
                           for v, s in i["var_specs"].items()})
-    cm = ContractMap(dep, idx, sites, RigSpec.from_contract(), ents)
+    cm = ContractMap(dep, idx, sites, RigSpec.from_contract(path), ents)
     log.info("[CONTRACT] %s: %d machines, %d variables\n%s", path.name, len(ents),
              sum(len(e.variables) for e in ents.values()), cm.table())
     return cm

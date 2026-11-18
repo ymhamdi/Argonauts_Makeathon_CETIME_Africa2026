@@ -1,0 +1,33 @@
+# Factory-scale scene: merged over configs/scene.yaml. The 3D is a MODEL (about 1:22): the rig's layout,
+# plus the industrial elements around it. Real sizes are in the panels (m3, kW), not in the 3D units.
+# Props are visual only; the one that encodes physics (the CHP glow) reads the heater duty.
+
+labels: {meter: "débitmètre", cutoff: "sécurité thermique (60 °C)", board: "automate (STM32 + ESP32)"}
+
+particles: {per_leg: 90, radius: 0.0045, speed_scale: 0.004}    # 240 L/min -> about 1 leg per second (visual)
+
+geometry:
+  twin_offset: {x: 0.0, y: 0.78}          # the digital twin, outside the hall
+  floor: {size: 5.0}
+
+props:
+  # cogeneration (CHP) container + exhaust stack + its heat line into the buffer tank
+  - {name: chp, shape: box, pos: [-0.36, 0.0, 0.065], half: [0.135, 0.055, 0.062], rgba: [0.42, 0.47, 0.44, 1], glow: heater}
+  - {name: chp_door, shape: box, pos: [-0.36, -0.0565, 0.06], half: [0.11, 0.002, 0.045], rgba: [0.33, 0.37, 0.35, 1]}
+  - {name: stack, shape: cyl, pos: [-0.46, 0.03, 0.2], r: 0.012, h: 0.28, rgba: [0.55, 0.55, 0.57, 1]}
+  - {name: chp_line, shape: cyl_x, pos: [-0.155, 0.0, 0.1], r: 0.008, h: 0.15, rgba: [0.8, 0.45, 0.2, 1], glow: heater}
+  # absorption chiller body around its generator (the drive exchanger of the model)
+  - {name: chiller_body, shape: box, pos: [1.2, 0.13, 0.065], half: [0.1, 0.06, 0.062], rgba: [0.75, 0.78, 0.82, 1]}
+  - {name: chiller_panel, shape: box, pos: [1.2, 0.068, 0.08], half: [0.06, 0.002, 0.03], rgba: [0.2, 0.45, 0.7, 1]}
+  # pipe rack supports under pipe_12
+  - {name: rack, shape: rack, x0: 0.2, x1: 1.05, step: 0.17, y: 0.0, h: 0.15, half: [0.004, 0.02, 0.075], rgba: [0.5, 0.52, 0.55, 1]}
+  # the factory hall: columns + roof beams (open frame, so the camera sees in)
+  - {name: hall, shape: hall, x0: -0.62, x1: 1.62, y0: -0.48, y1: 0.42, h: 0.42, beam: 0.012, open_front: true, rgba: [0.62, 0.64, 0.68, 1]}
+  # concrete slab
+  - {name: slab, shape: box, pos: [0.5, -0.03, -0.002], half: [1.15, 0.47, 0.002], rgba: [0.86, 0.86, 0.84, 1]}
+
+camera:            # the interactive window's starting view (mouse: orbit / zoom / pan as in PyBullet)
+  distance: 2.6
+  yaw: 22
+  pitch: -28
+  target: [0.55, 0.12, 0.05]

@@ -26,8 +26,30 @@ CFG = PKG / "configs"
 log = logging.getLogger("twin3d")
 
 
-def _cfg() -> dict:
-    return yaml.safe_load((CFG / "scene.yaml").read_text(encoding="utf-8"))
+def _merge(a: dict, b: dict) -> dict:
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def _cfg(plant: str = "rig") -> dict:
+    cfg = yaml.safe_load((CFG / "scene.yaml").read_text(encoding="utf-8"))
+    if plant == "factory":
+        cfg = _merge(cfg, yaml.safe_load((CFG / "factory" / "scene.yaml").read_text(encoding="utf-8")))
+    return cfg
+
+
+def _setup(name: str):
+    """(contract map, scenario, sizing or None, scene config) for a scenario, rig or factory scale."""
+    cm = contract_map.load()
+    sc = scenarios.load(name, cm)
+    sizing = None
+    if sc.plant == "factory":
+        from . import factory
+        path, sizing = factory.build()
+        cm = contract_map.load(path)
+    return cm, sc, sizing, _cfg(sc.plant)
 
 
 def _timeline_path(sc_id: str) -> Path:
@@ -35,10 +57,9 @@ def _timeline_path(sc_id: str) -> Path:
 
 
 def cmd_bake(a) -> list:
-    cm = contract_map.load()
-    sc = scenarios.load(a.scenario, cm)
-    log.info("[SIM] scenario %s: %.2f h, seed %d, policy %s", sc.id, sc.hours, sc.seed, sc.policy)
-    run = InProcessRun(cm, sc)
+    cm, sc, sizing, _ = _setup(a.scenario)
+    log.info("[SIM] scenario %s (%s): %.2f h, seed %d, policy %s", sc.id, sc.plant, sc.hours, sc.seed, sc.policy)
+    run = InProcessRun(cm, sc, sizing)
     meta = {"scenario": sc.id, "seed": sc.seed, "t0": sc.t0, "hours": sc.hours, "policy": sc.policy,
             "source": "inprocess"}
     return timeline.bake(run.run(), _timeline_path(sc.id), meta)
@@ -50,9 +71,7 @@ def _render(a, stills_at: list[float] | None = None) -> None:
     from .render.hud import Hud
     from .render.scene import RigScene
 
-    cfg = _cfg()
-    cm = contract_map.load()
-    sc = scenarios.load(a.scenario, cm)
+    cm, sc, sizing, cfg = _setup(a.scenario)
     path = _timeline_path(sc.id)
     if not path.exists():
         raise SystemExit(f"[RENDER] no baked timeline {path}: run `twin3d bake --scenario {sc.id}` first")
@@ -64,7 +83,7 @@ def _render(a, stills_at: list[float] | None = None) -> None:
     W, H, fps = round(rc["width"] * scale), round(rc["height"] * scale), rc["fps"]
     director = Director(sc.video)
     scene = RigScene(cm, cfg, gui=not a.software)
-    hud = Hud(cm, cfg, a.lang)
+    hud = Hud(cm, cfg, a.lang, plant=sizing)
     anchors = scene.anchors()
     times = stills_at if stills_at else [k / fps for k in range(int(director.duration * fps))]
     if a.frames:
@@ -142,14 +161,13 @@ def cmd_join(a) -> int:
 
 
 def cmd_bench(a) -> int:
-    cm = contract_map.load()
     names = [p.stem for p in sorted((CFG / "scenarios").glob("*.yaml"))] if not a.scenario else [a.scenario]
     failed = 0
     for name in names:
-        sc = scenarios.load(name, cm)
+        cm, sc, sizing, _ = _setup(name)
         if not sc.asserts:
             continue
-        states = list(InProcessRun(cm, sc).run())
+        states = list(InProcessRun(cm, sc, sizing).run())
         for desc, ok, detail in scenarios.check(states, sc, cm):
             log.info("[BENCH] %s %-14s %s (%s)", "PASS" if ok else "FAIL", sc.id, desc, detail)
             failed += not ok
@@ -157,9 +175,19 @@ def cmd_bench(a) -> int:
     return 1 if failed else 0
 
 
+def cmd_play(a) -> int:
+    from .play import Player
+    cm, sc, sizing, cfg = _setup(a.scenario)
+    speed = a.speed or sc.playback.get("speed", 120)
+    log.info("[PLAY] %s (%s): mouse = orbit / zoom / pan in the 3D window; keys there: + / - speed, space pause, q quit",
+             sc.id, sc.plant)
+    Player(cm, sc, cfg, sizing, a.lang, speed).run_ui()
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="twin3d", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=("bake", "render", "run", "stills", "bench", "join"))
+    ap.add_argument("command", choices=("play", "bake", "render", "run", "stills", "bench", "join"))
     ap.add_argument("--scenario", default=None)
     ap.add_argument("--lang", choices=("fr", "en"), default="fr")
     ap.add_argument("--out", default=None)
@@ -167,6 +195,7 @@ def main(argv=None) -> int:
     ap.add_argument("--at", default="", help="stills: comma-separated video times (s)")
     ap.add_argument("--software", action="store_true", help="software renderer, no window (no transparency)")
     ap.add_argument("--still-scale", type=float, default=0, help="stills: x 1920 x 1080 (default: configs render.still_scale)")
+    ap.add_argument("--speed", type=float, default=0, help="play: simulated seconds per wall second (default: scenario)")
     ap.add_argument("--from-frame", type=int, default=0, help="render: resume from this frame (writes a part file)")
     ap.add_argument("--parts", default="", help="join: comma-separated MP4 parts, in order (with --out)")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -179,6 +208,10 @@ def main(argv=None) -> int:
         return cmd_bench(a)
     if a.command == "join":
         return cmd_join(a)
+    if a.command == "play":
+        if not a.scenario:
+            ap.error("--scenario is required")
+        return cmd_play(a)
     if not a.scenario:
         ap.error("--scenario is required")
     if a.command in ("bake", "run"):

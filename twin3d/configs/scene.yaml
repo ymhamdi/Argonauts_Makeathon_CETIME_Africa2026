@@ -42,6 +42,8 @@ geometry:
   twin_offset: {x: 0.0, y: 0.55}                              # the violet ghost of site3
   floor: {size: 4.0}
 
+labels: {meter: "YF-S201", cutoff: "KSD301 (60 °C)", board: "STM32 + ESP32"}
+
 particles: {per_leg: 90, radius: 0.0045, speed_scale: 0.6}    # visual speed m/s per L/min (not physics)
 
 render:

@@ -42,6 +42,8 @@ class Scenario:
     shots: list[dict[str, Any]] = field(default_factory=list)
     asserts: list[dict[str, Any]] = field(default_factory=list)
     video: dict[str, Any] = field(default_factory=dict)
+    plant: str = "rig"                 # rig | factory (configs/factory/sizing.yaml)
+    playback: dict[str, Any] = field(default_factory=dict)
 
     def active(self, t_rel: float) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -105,6 +107,9 @@ def check(states: list, sc: Scenario, cm: ContractMap) -> list[tuple[str, bool, 
             mx = max(s.truth["T_layers"][-1] for s in ws)
             ok = mx <= a["le"]
             out.append((f"T_top <= {a['le']} degC during {a['during']}", ok, f"max {mx:.2f} degC"))
+        elif kind == "max_T_cold":
+            mx = max(s.truth["T_cold"] for s in ws)
+            out.append((f"T_cold <= {a['le']} degC during {a['during']}", mx <= a["le"], f"max {mx:.2f} degC"))
         elif kind == "alert":
             hits = [x for s in ws for x in s.alerts if x["type"] == a["type"] and x["state"] == a.get("state", "raised")]
             ok = bool(hits) if a.get("expect", "some") == "some" else not hits

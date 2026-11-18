@@ -52,15 +52,24 @@ class _Network:
 
 
 class InProcessRun:
-    def __init__(self, cm: ContractMap, scenario: Scenario):
+    def __init__(self, cm: ContractMap, scenario: Scenario, sizing: dict[str, Any] | None = None):
         self.cm, self.sc = cm, scenario
         PlantSim, self.DEMO_PLAN = _import_plantsim()
         spec = self.spec = cm.spec
         cfg = dict(load_json(CONFIG_DIR / "planner.json"))
+        cfg.update((sizing or {}).get("planner", {}))   # factory scale: documented planner settings
         self.tariff = Tariff.load(scenario.tariff) if scenario.tariff else Tariff.load()
-        self.plant = PlantSim(None, random.Random(scenario.seed), scenario.t0, plan=None, warm=True)
+        self.plant = PlantSim(cm.index, random.Random(scenario.seed), scenario.t0, plan=None, warm=True)
         self.keeper = KeeperEmulation(spec.actuators)
-        self.planner = Planner(spec, cfg, self.tariff, prior=RigTheta.from_spec(spec))
+        prior = RigTheta.from_spec(spec)
+        if sizing:                                     # factory scale: rig constants + warm start at the new size
+            from edge_ai.rig import with_theta
+            from rig_model import TWIN_PUMP_DUTY
+
+            from ..factory import apply_rig
+            apply_rig(self.plant, sizing, self.DEMO_PLAN, TWIN_PUMP_DUTY)
+            prior = with_theta(prior, UA_leg=sizing["rig"]["UA_leg"], UA_drive=sizing["rig"]["UA_drive"])
+        self.planner = Planner(spec, cfg, self.tariff, prior=prior)
         self.period = self.planner.period_s
         self.ttl = spec.setpoint_request_stale_s
         self.twin = TwinMonitor(cm.dep)

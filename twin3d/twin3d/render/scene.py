@@ -156,6 +156,39 @@ class RigScene:
                                         tint)
         self.b["twin_cold"] = self._tank("twin_cold", ct["x"] + to["x"], ct["y"] + to["y"], ct["radius"], ct["height"], 1,
                                          tint)
+        self._props()
+
+    def _props(self) -> None:
+        """Static decor from the config (the industrial scene); a prop with `glow: heater` lights with the duty."""
+        self.glow: list[tuple[int, tuple]] = []
+        for pr in self.cfg.get("props", []):
+            rgba, kind = tuple(pr["rgba"]), pr["shape"]
+            bodies = []
+            if kind == "box":
+                bodies.append(self.box(pr["pos"], pr["half"], rgba))
+            elif kind == "cyl":
+                bodies.append(self.cyl(pr["pos"], pr["r"], pr["h"], rgba))
+            elif kind == "cyl_x":
+                bodies.append(self.cyl(pr["pos"], pr["r"], pr["h"], rgba, Q_X))
+            elif kind == "rack":
+                x = pr["x0"]
+                while x <= pr["x1"] + 1e-9:
+                    bodies.append(self.box((x, pr["y"], pr["h"] / 2), pr["half"], rgba))
+                    x += pr["step"]
+            elif kind == "hall":
+                b, h = pr["beam"], pr["h"]
+                xs = [pr["x0"] + (pr["x1"] - pr["x0"]) * k / 4 for k in range(5)]
+                rows = (pr["y1"],) if pr.get("open_front") else (pr["y0"], pr["y1"])   # open front: the camera side
+                for x in xs:
+                    for y in rows:
+                        bodies.append(self.box((x, y, h / 2), (b, b, h / 2), rgba))
+                    bodies.append(self.box((x, (pr["y0"] + pr["y1"]) / 2, h), (b, (pr["y1"] - pr["y0"]) / 2, b), rgba))
+                for y in rows:
+                    bodies.append(self.box(((pr["x0"] + pr["x1"]) / 2, y, h), ((pr["x1"] - pr["x0"]) / 2, b, b), rgba))
+            else:
+                raise ValueError(f"[RENDER] prop {pr.get('name')}: unknown shape {kind!r}")
+            if pr.get("glow") == "heater":
+                self.glow += [(bd, rgba) for bd in bodies]
 
     # ------------------------------------------------------------------ per frame
     def update(self, s: SceneState, dt_video: float) -> None:
@@ -201,6 +234,8 @@ class RigScene:
         dev = {e.site: e.device for e in self.cm.entities.values() if e.source != "simulated"}
         for site, bd in self.b["boards"].items():
             self.color(bd["led"], col.mode(s.modes.get(dev[site])))
+        for body, rgba in getattr(self, "glow", []):           # e.g. the CHP: its heat into the tank, via the duty
+            self.color(body, tuple(c + (h - c) * heater for c, h in zip(rgba[:3], col["heat"])), rgba[3])
         tw = s.twin_truth
         sim = col["sim"]
         for body, T in zip(self.b["twin_hot"]["layers"], tw["T_layers"]):

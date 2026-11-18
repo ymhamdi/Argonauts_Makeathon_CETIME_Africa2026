@@ -52,3 +52,15 @@ running, nothing invented.** What follows is what it does not do yet, or does on
 - **Forecaster:** persistence, as in the planner (labelled; the GRU is not trained on this input).
 - **Rendering:** PyBullet's GL renderer has no anti-aliasing, so frames are rendered 1.5× larger and downscaled. The software renderer (`--software`) has no transparency.
 - **Speed:** 0.8 FPS at 1080p, because this PyBullet wheel returns images as Python tuples (numpy disabled).
+
+## Industrial-scale plant (`factory`): what the numbers are
+
+- **Sizing assumptions, not measurements.** Every capacity comes from `configs/factory/sizing.yaml` and is labelled "SIMULATION DE DIMENSIONNEMENT": CHP 250 kW_th, 20 m³ buffer, 400 L/min loop, chiller generator UA 7.3 kW/K, 10 m³ cold store. None is a supplier figure.
+- **Same equations, different parameters.** `rig_model` at a larger size: the stratified tank, the pipe legs, the drive exchanger. The temperature levels stay the rig's (55 °C ceiling, 45/46 °C gate, 5–12 °C cold band). A real absorption chiller is driven at 80–95 °C.
+- **Cold side:** the rig's Peltier law, scaled; it is not an absorption-chiller model. The chiller's cold shown in the panel is **émulé (loi COP × Q_drive)**, as on the rig.
+- **Process cold load:** represented by the model's own heat-gain term, `UA_cold × (T_room − T_cold)`, with UA_cold 1 500 W/K (~20 kW at 10 °C). It's an assumption, not a load profile.
+- **CHP heat as a duty:** the CHP is modelled as a heater with a duty, so the MPC can modulate it. A real CHP's heat is not freely modulated.
+- **Planner setting:** pump_1 is restricted to {0, 0.6}. The twin has no pump model (it assumes 0.6), so 0.9 would create true but meaningless twin divergences.
+- **Twin thresholds:** scaled by the rig's relative rule (the same fraction of the load as the rig's 25 W and 0.3 L/min).
+- **3D scale:** the 3D is a model at about 1:22, showing the rig's layout plus decor (hall, CHP container, chiller body, pipe rack). Only the CHP glow encodes physics (the heater duty).
+- **Interactive mode:** the MPC and the scene run in one process. At high speeds the display waits for the simulation; it never extrapolates.

@@ -1,0 +1,68 @@
+# Industrial-scale plant: SIZING ASSUMPTIONS ("simulation de dimensionnement"), not measurements.
+# Same stack code (rig_model, PlantSim, the edge_ai MPC, argogw.twin): only CAPACITIES are scaled, by
+# overriding contract parameters; the result is checked by the stack's own validator (argosec.siteconfig).
+# Temperature levels stay the rig's (55 degC MPC ceiling, 59/60 degC limits, 45/46 degC Peltier gate,
+# 5-12 degC cold band) because the STM32 logic and fallback thermostat are built on them: a real plant
+# with an absorption chiller would drive it at 80-95 degC. Every value below is an order-of-magnitude
+# assumption with its reasoning; none is a supplier figure.
+
+label_fr: "SIMULATION DE DIMENSIONNEMENT · hypothèses, pas des mesures"
+label_en: "SIZING SIMULATION · assumptions, not measurements"
+plant_fr: "Usine laitière (exemple) : chaleur de cogénération › stockage › groupe à absorption"
+plant_en: "Dairy plant (example): CHP heat › storage › absorption chiller"
+
+params:            # machine -> contract parameter -> value (units as in the contract)
+  heater_1:
+    P_nominal: 250000      # W: recoverable heat of a ~200 kWe gas CHP (thermal/electric ~1.2-1.4); modelled as a heater with a duty
+  tank_hot_1:
+    volume_m3: 20.0        # m3: stores ~180 kWh in the 46.8-54.5 degC band, ~1 h of the chiller's drive (the rig: 7 min)
+    UA_loss: 25.0          # W/K: ~45 m2 of shell, ~100 mm insulation (U ~0.5 W/m2K)
+  pump_1:
+    flow_max: 400.0        # L/min: ~6.7 L/s, carries ~170 kW at a 6 K drop
+    P_nominal: 3000        # W
+  meter_out_1:
+    flow_range_min: 20.0   # L/min: electromagnetic flowmeter, low end
+  chiller_1:
+    P_nominal: 60000       # W: the rig model's Peltier law scaled (see cold_side_note)
+  tank_cold_1:
+    volume_m3: 10.0        # m3: chilled-water store
+    UA_loss: 1500.0        # W/K: the store's heat gain INCLUDING the cold room / process load, through the model's own
+                           # term UA (T_room - T_cold): ~20 kW at 10 degC (a 2 L rig tank has 0.3 W/K and no process)
+  pump_2:
+    flow_max: 400.0
+    P_nominal: 3000
+  meter_in_2:
+    flow_range_min: 20.0
+  meter_in_3:
+    flow_range_min: 20.0
+  twin_heater_1:
+    P_nominal: 250000
+  twin_tank_hot_1:
+    volume_m3: 20.0
+    UA_loss: 25.0
+  twin_chiller_1:
+    P_nominal: 60000
+  twin_tank_cold_1:
+    volume_m3: 10.0
+    UA_loss: 1500.0
+
+# rig_model.RigParams fields the contract does not carry (the rig's UA_LEG 0.19 W/K, UA_DRIVE 6.5 W/K)
+rig:
+  UA_leg: 30.0             # W/K per leg: ~100 m of insulated DN80 (~0.3 W/m.K)
+  UA_drive: 7300.0         # W/K: the absorption chiller's generator: with the demo plan (heater 0.72, pump 0.6) the
+                           # loop settles near 53 degC, inside the 55 degC MPC ceiling (~180 kW drawn)
+
+# the twin site's alert thresholds, scaled with the RIG's own relative rule: the rig's 25 W is ~14 % of its ~180 W
+# loop and 0.3 L/min is 25 % of 1.2 L/min; CUSUM k = 1/2 threshold, h = 12 k (docs/models.md section 4)
+twin_thresholds:
+  divergence: {W: 20000, "L/min": 60.0}
+  drift_cusum: {W: {margin: 10000, threshold: 120000}, "L/min": {margin: 30.0, threshold: 360.0}}
+
+# planner settings for this plant (edge_ai/settings/planner.json overrides). The twin has no pump model: it assumes
+# pump duty 0.6 (rig_model.TWIN_PUMP_DUTY). At this scale the MPC would also use 0.9, which the twin cannot follow,
+# so pump_1 is restricted to {0, 0.6} here (a planner choice, not physics)
+planner:
+  pump1_candidates: [0.0, 0.6]
+
+cold_side_note_fr: "côté froid : loi du module Peltier de la maquette mise à l'échelle, pas un modèle de groupe à absorption ; le froid du groupe = émulé (loi COP × Q_drive)"
+cold_side_note_en: "cold side: the rig's Peltier law scaled, not an absorption chiller model; the chiller's cold = emulated (COP law × Q_drive)"

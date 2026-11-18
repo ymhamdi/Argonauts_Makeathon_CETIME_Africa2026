@@ -23,6 +23,23 @@ twin3d\.venv\Scripts\twin3d.exe bench                    # every scenario's asse
 
 **While a render runs, keep the PyBullet window visible (not minimised).** A minimised window makes the GPU return black frames; the renderer now waits up to 30 s, then stops with a resumable message (`--from-frame N`, then `twin3d join --parts a.mp4,b.mp4 --out full.mp4`).
 
+## Industrial-scale plant, interactive
+
+```powershell
+twin3d\.venv\Scripts	win3d.exe play --scenario factory     # 3D window (mouse: orbit / zoom / pan; keys + / - speed, space pause, q quit) + HUD window
+twin3d\.venv\Scripts	win3d.exe play --scenario main        # the rig itself, interactively
+```
+
+**What it is.** A dairy plant: CHP heat → a 20 m³ buffer → an absorption chiller's generator → a 10 m³
+chilled-water store carrying the process load. It runs on **the same stack code as the rig**:
+- the contract's capacities are scaled from `configs/factory/sizing.yaml` and checked by the stack's own validator;
+- the same `PlantSim`, MPC, STM32 logic and twin monitor run on it.
+
+**What to tell the jury.**
+- Every number is labelled **SIMULATION DE DIMENSIONNEMENT**: sizing assumptions, not measurements.
+- The temperature levels stay the rig's (the control logic is built on them).
+- The cold side is the rig's Peltier law scaled, not an absorption-chiller model; the chiller's cold is émulé (loi COP).
+
 Other commands:
 - `twin3d bake --scenario X`: simulate only.
 - `twin3d render --scenario X --lang en`: render an already baked timeline, in English.
@@ -54,6 +71,7 @@ flowchart LR
 | `main` (3.6 h) | MPC in operation, controller lost 25 min, slow twin drift, forged packet | both boards in `local_fallback` 60 s after the keeper stops; T_top ≤ 55 °C (MPC) and ≤ 53.5 °C (fallback thermostat); `twin_drift` raised and no divergence; altered packet rejected (`bad_sig`) |
 | `netcut` | site2 off the network 4 min | fallback 60 s after the last keep-alive (290 + 60 s), site1 unaffected, back to `remote` |
 | `divergence` | twin biased +4 °C for 5 min | no alert before; `twin_divergence` raised within 40 s; cleared after |
+| `factory` (12 h, industrial scale) | sized dairy plant: cold store pulled from 18 °C into its band, controller lost 30 min | T_top ≤ 55 °C (held at 46.9); T_cold ≤ 12.5 °C once in band (max 11.7); both controllers fall back 60 s after the last keep-alive and return; no false twin alert |
 | `sensor_dropout` | site1's T_top probe missing 5 min (injected) | heater duty 0 the whole time |
 | `last_line_of_defence` | heater forced to 100 %, software clamp lifted (injected) | the KSD301 opens at 60 °C (max 60.01) and re-closes at 50 °C |
 

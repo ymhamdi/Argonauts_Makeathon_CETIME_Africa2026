@@ -31,6 +31,21 @@ same commit:
 | `sensor_dropout` | heater duty 0 while the T_top probe reads missing | PASS |
 | `last_line_of_defence` | heater forced to 100 %, software clamp lifted: the KSD301 opens at 60 °C and re-closes | PASS: opens at 785 s, max T_top 60.01 °C, re-closes at 3740 s |
 
+## Industrial-scale plant (`factory`, sizing assumptions)
+
+The scaled contract passes the stack's validator (13 machines overridden). Over 12 h (seed 7, MPC), all 6 assertions pass:
+
+| Measured | Value |
+|---|---|
+| Buffer T_top under the MPC | held at 46.9 °C (ceiling 55; the MPC rides the Peltier gate's floor, 46.8) |
+| Cold store | pulled from 18.0 °C into its band in ~4 h, then ≤ 11.7 °C |
+| Typical operation | CHP ~143 kW (duty 0.57), loop 240 L/min, chiller generator ~140 kW, émulé Q_cold ~100 kW |
+| Controller lost 30 min at 6 h | both controllers in `local_fallback` from 21 650 s (last keep-alive 21 590 s + 60 s), back to `remote` |
+| Twin | no false divergence; CUSUM S/h 0.0 |
+| Energy balance over 8 h | 5.9 × 10⁻¹⁴ |
+| MPC solve per decision | 0.4–0.8 s |
+| Bake speed | 12 simulated h in 108 s |
+
 ## Tests
 
 `cd twin3d; .venv\Scripts\python.exe -m pytest -q`: 12 tests (11 passed in 90 s before `divergence` was added; `divergence` passes in `bench`) (with the scenario runs; measured while a render was running).
