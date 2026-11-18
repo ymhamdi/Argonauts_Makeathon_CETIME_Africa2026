@@ -41,7 +41,8 @@ async def amain(a) -> None:
     except Exception as e:  # noqa: BLE001 - locked / missing DB: live only
         log.warning("SQLite history: %s", e)
     aas_path = ROOT / "gateway" / "data" / "aas" / "aas.json"
-    hub = Hub(state, WEB, contract_view(dep, env), lambda: S.load_aas(aas_path))
+    hub = Hub(state, WEB, contract_view(dep, env), lambda: S.load_aas(aas_path),
+              loopback_only=a.host in ("127.0.0.1", "localhost", "::1"))
     server = await asyncio.start_server(hub.handle, a.host, a.port)
     log.info("dashboard on http://%s:%d", "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host, a.port)
 

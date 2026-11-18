@@ -8,6 +8,12 @@ GET /api/state   the same state as JSON (debugging, screenshots)
 
 Read-only: the browser never sends anything that reaches NATS, and it never receives a
 password (the NATS password stays in this process).
+
+Served on localhost by default. Then the Host header must be a loopback name (another name
+pointing at 127.0.0.1 is DNS rebinding: a web page reading the dashboard as same-origin), and a
+WebSocket upgrade with an Origin must come from the dashboard's own origin (Origin = Host), so
+no other web page open in the laptop's browser can read the live state. Static files are served
+from dashboard/web/ only (resolved path inside it, not a name prefix).
 """
 from __future__ import annotations
 
@@ -20,6 +26,8 @@ import mimetypes
 import struct
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
+
 from .state import DashState
 
 log = logging.getLogger("argodash")
@@ -27,6 +35,24 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                 ".css": "text/css; charset=utf-8", ".woff2": "font/woff2", ".svg": "image/svg+xml",
                 ".png": "image/png", ".txt": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8"}
+LOOPBACK_NAMES = {"localhost", "127.0.0.1", "[::1]"}
+
+
+def host_name(host: str) -> str:
+    """'localhost:8080' -> 'localhost', '[::1]:8080' -> '[::1]' (lower case)."""
+    h = host.strip().lower()
+    if h.startswith("["):
+        return h[:h.find("]") + 1] if "]" in h else h
+    return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+
+
+def same_origin(hdr: dict) -> bool:
+    """No Origin: not a browser (allowed). Else it must be http(s)://<the request's Host>."""
+    origin = hdr.get("origin")
+    if origin is None:
+        return True
+    u = urlsplit(origin)
+    return u.scheme in ("http", "https") and bool(u.netloc) and u.netloc.lower() == hdr.get("host", "").strip().lower()
 
 
 def contract_view(dep: dict, env: dict[str, str]) -> dict:
@@ -52,9 +78,10 @@ def contract_view(dep: dict, env: dict[str, str]) -> dict:
 
 
 class Hub:
-    def __init__(self, state: DashState, web: Path, contract: dict, aas_loader):
+    def __init__(self, state: DashState, web: Path, contract: dict, aas_loader, loopback_only: bool = True):
         self.state = state
         self.web = web.resolve()
+        self.loopback_only = loopback_only          # False with --host 0.0.0.0 (LAN): any Host accepted
         self.contract = contract
         self.aas_loader = aas_loader
         self.clients: set[asyncio.StreamWriter] = set()
@@ -110,7 +137,11 @@ class Hub:
         path = target.split("?", 1)[0]
         if method != "GET":
             return await self.respond(writer, 405, b"read-only", "text/plain")
+        if self.loopback_only and host_name(hdr.get("host", "")) not in LOOPBACK_NAMES:
+            return await self.respond(writer, 403, b"localhost only", "text/plain")
         if path == "/ws" and hdr.get("upgrade", "").lower() == "websocket":
+            if not same_origin(hdr):
+                return await self.respond(writer, 403, b"cross-origin WebSocket refused", "text/plain")
             return await self.websocket(reader, writer, hdr)
         if path == "/api/state":
             body = json.dumps({"state": self.state.summary(), "contract": self.contract}, default=str).encode()
@@ -120,12 +151,12 @@ class Hub:
             return await self.respond(writer, 200, body, "application/json")
         rel = "index.html" if path in ("/", "") else path.lstrip("/")
         f = (self.web / rel).resolve()
-        if not str(f).startswith(str(self.web)) or not f.is_file() or f.suffix not in STATIC_TYPES:
+        if not f.is_relative_to(self.web) or not f.is_file() or f.suffix not in STATIC_TYPES:
             return await self.respond(writer, 404, b"not found", "text/plain")
         await self.respond(writer, 200, f.read_bytes(), STATIC_TYPES.get(f.suffix) or mimetypes.guess_type(f.name)[0])
 
     async def respond(self, writer, code: int, body: bytes, ctype: str) -> None:
-        reason = {200: "OK", 404: "Not Found", 405: "Method Not Allowed"}.get(code, "")
+        reason = {200: "OK", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed"}.get(code, "")
         writer.write(f"HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
                      f"Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
                      f"Content-Security-Policy: default-src 'self'; connect-src 'self' ws: wss:; "

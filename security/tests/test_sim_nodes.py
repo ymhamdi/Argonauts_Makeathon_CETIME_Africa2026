@@ -194,6 +194,39 @@ def test_stm32_local_fallback_thermostat_bands():
     assert peltier == [0.5, 0.5, 0.0, 0.0, 0.5]
     assert stm.applied("chiller_1", T_drive=44.0, T_cold=12.5) == 0.0     # the gate still wins
 
+def test_stm32_interlocks_engaged_at_power_on_until_a_valid_reading_releases_them():
+    """As the firmware (control.c ctl_init / update_interlock, docs/uart.md section 5): after a
+    reset the heater waits for T_top <= 57 degC and the Peltier for T_drive >= 46 and T_cold >= 6.
+    Booting inside a hysteresis band keeps the actuator off."""
+    from rig_model import Stm32
+    acts = {"heater_1": {"type": "heater", "boot": 0.0}, "chiller_1": {"type": "chiller", "boot": 0.0}}
+    stm = Stm32(acts)
+    stm.setpoint("heater_1", 0.8, 0.0)
+    stm.setpoint("chiller_1", 0.5, 0.0)
+    assert stm.applied("heater_1", T_top=58.0) == 0.0                  # boots at 58: inside 57-59, held off
+    assert stm.applied("heater_1", T_top=57.0) == 0.8                  # released at 57
+    assert stm.applied("chiller_1", T_drive=45.5, T_cold=10.0) == 0.0  # boots at 45.5: inside 45-46, held off
+    assert stm.applied("chiller_1", T_drive=46.0, T_cold=10.0) == 0.5  # released at 46
+    assert stm.applied("chiller_1", T_drive=45.5, T_cold=10.0) == 0.5  # hysteresis: runs down to 45
+
+
+@pytest.mark.parametrize("missing", [None, float("nan")])
+def test_stm32_missing_interlock_sensor_holds_the_actuator_at_0(missing):
+    """As the firmware: a sensor an interlock needs that reads missing engages it (heater without
+    T_top; Peltier without T_drive or T_cold) until a valid reading releases it."""
+    from rig_model import Stm32
+    acts = {"heater_1": {"type": "heater", "boot": 0.0}, "chiller_1": {"type": "chiller", "boot": 0.0}}
+    stm = Stm32(acts)
+    stm.setpoint("heater_1", 0.8, 0.0)
+    stm.setpoint("chiller_1", 0.5, 0.0)
+    assert stm.applied("heater_1", T_top=50.0) == 0.8 and stm.applied("chiller_1", T_drive=50.0, T_cold=10.0) == 0.5
+    assert stm.applied("heater_1", T_top=missing) == 0.0
+    assert stm.applied("heater_1", T_top=58.0) == 0.0                  # latched: 58 does not release (<= 57 does)
+    assert stm.applied("heater_1", T_top=56.0) == 0.8
+    assert stm.applied("chiller_1", T_drive=missing, T_cold=10.0) == 0.0
+    assert stm.applied("chiller_1", T_drive=50.0, T_cold=missing) == 0.0
+    assert stm.applied("chiller_1", T_drive=50.0, T_cold=10.0) == 0.5
+
 
 def test_stm32_modes_boot_safe_remote_local_fallback():
     s = sim(plan=None)

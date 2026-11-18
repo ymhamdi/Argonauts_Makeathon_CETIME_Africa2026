@@ -1,6 +1,8 @@
 """Digital twin (site3): divergence alerts, and simulated data kept out of real records."""
 import json
 
+import pytest
+
 from argogw.service import Gateway
 from argogw.twin import TwinMonitor
 from gwfakes import DEP, T0, FakeAnchor, FakeGraph, tsubj
@@ -20,6 +22,8 @@ def test_divergence_raised_once_on_both_sites_then_cleared(settings, devices):
     assert alerts(send(gw, devices, "esp32-01", "tank_hot_1", T0, hot)) == []
     assert alerts(send(gw, devices, "esp32-03", "twin_tank_hot_1", T0 + 1, {**hot, "T_top": 56.5})) == []
 
+    # next window: the measured reading first (nothing to compare it with yet), then the twin's
+    assert alerts(send(gw, devices, "esp32-01", "tank_hot_1", T0 + 5, hot)) == []
     got = alerts(send(gw, devices, "esp32-03", "twin_tank_hot_1", T0 + 5, {**hot, "T_top": 58.3}))
     assert [s for s, _ in got] == ["argonauts.site1.alert", "argonauts.site3.alert"]
     a = got[0][1]
@@ -28,6 +32,7 @@ def test_divergence_raised_once_on_both_sites_then_cleared(settings, devices):
                  "unit": "degC", "measured": 55.0, "simulated": 58.3, "diff": 3.3, "threshold": 2.0}
 
     # still diverging: no repeated alert every 5 s
+    assert alerts(send(gw, devices, "esp32-01", "tank_hot_1", T0 + 10, hot)) == []
     assert alerts(send(gw, devices, "esp32-03", "twin_tank_hot_1", T0 + 10, {**hot, "T_top": 58.5})) == []
     # the measured side catches up: cleared
     got = alerts(send(gw, devices, "esp32-01", "tank_hot_1", T0 + 12, {**hot, "T_top": 57.9}))
@@ -42,7 +47,7 @@ def test_power_flow_and_duty_thresholds():
     a = tm.observe("twin_heater_1", {"duty": 0.75}, 2500, 2500)                             # 0.15 > 0.1
     assert [(x["variable"], x["unit"], x["threshold"]) for x in a] == [("duty", "ratio", 0.1)]
     tm.observe("meter_in_2", {"flow": 1.2}, 0, 0)
-    a = tm.observe("meter_in_3", {"flow": 1.6}, 3000, 3000)
+    a = tm.observe("meter_in_3", {"flow": 1.6}, 2000, 2000)                                 # same 5 s window
     assert a and a[0]["machine"] == "meter_in_2" and a[0]["threshold"] == 0.3
 
 
@@ -161,12 +166,12 @@ def test_slow_drift_below_the_divergence_threshold_raises_twin_drift_then_clears
 
 def test_drift_steps_once_per_twin_reading_not_per_real_reading():
     tm = TwinMonitor(DEP)
-    tm.observe("twin_tank_hot_1", {"T_top": 52.0}, 0, 0)
+    tm.observe("twin_tank_hot_1", {"T_top": 52.0}, 0, 0)                      # no real reading of its window yet
     for k in range(5):                                                         # the real side updates 5 times
         tm.observe("tank_hot_1", {"T_top": 50.5}, 1000 + k, 1000 + k)
-    assert tm.cusum.get(("twin_tank_hot_1", "T_top"), 0.0) == 0.0
+    assert tm.cusum[("twin_tank_hot_1", "T_top")] == 0.5                       # the twin reading stepped ONCE
     tm.observe("twin_tank_hot_1", {"T_top": 52.0}, 2000, 2000)
-    assert tm.cusum[("twin_tank_hot_1", "T_top")] == 0.5
+    assert tm.cusum[("twin_tank_hot_1", "T_top")] == 1.0
 
 
 def test_drift_cusum_only_on_twin_sites_and_margin_below_threshold():
@@ -180,3 +185,43 @@ def test_drift_cusum_only_on_twin_sites_and_margin_below_threshold():
     twin = next(s for s in dep["sites"] if s["source"] == "simulated")
     twin["drift_cusum"]["degC"]["margin"] = 2.5
     assert any("must be below the divergence threshold" in e for e in validate_site(dep))
+
+
+# ----------------------------------------------------------------------------- pairing by window
+def big_step(tm, twin_first):
+    """Window 1: heater at 16 W; window 2: the plan steps it to 146 W, twin and real alike
+    (the MPC's first big step in PlantSim, and the demo run of 17 Nov)."""
+    out = []
+    for t, real, twin, duty in ((0, 16.1, 16.7, 0.056), (5000, 146.1, 146.5, 0.488)):
+        reads = [("heater_1", {"P_heater": real, "duty": duty}, t + 10),
+                 ("twin_heater_1", {"P_heater": twin, "duty": duty}, t + 40)]
+        for m, v, rx in (reads[::-1] if twin_first else reads):
+            out += tm.observe(m, v, t, rx)
+    return out
+
+
+@pytest.mark.parametrize("twin_first", [False, True])
+def test_a_big_plan_step_is_not_a_divergence_whatever_the_arrival_order(twin_first):
+    """Regression: the first reading of a new window was compared with the other side's reading
+    of the PREVIOUS window (5 s old, inside freshness_s): raised, then cleared ms later."""
+    tm = TwinMonitor(DEP)
+    assert big_step(tm, twin_first) == []
+    assert tm.cusum_ts[("twin_heater_1", "P_heater")] == 5000              # both twin readings stepped once
+
+
+@pytest.mark.parametrize("phase_ms", [0, 1000, 2400, 2600, 4000])
+def test_boards_out_of_phase_are_still_compared_and_stepped(phase_ms):
+    """The real board's windows end phase_ms after the twin's: every twin reading still has one
+    real reading within half a window, so a divergence is raised and the CUSUM steps once per
+    twin reading (1.5 degC residual, margin 1: +0.5 per twin reading)."""
+    tm = TwinMonitor(DEP)
+    for k in range(10):
+        tm.observe("twin_tank_hot_1", {"T_top": 51.5}, k * 5000, k * 5000)
+        tm.observe("tank_hot_1", {"T_top": 50.0}, k * 5000 + phase_ms, k * 5000 + phase_ms)
+    s = tm.cusum[("twin_tank_hot_1", "T_top")]
+    assert s == pytest.approx(0.5 * (10 if phase_ms <= 2500 else 9))  # >2.5 s: the twin's first reading has no pair
+    out = []
+    for k in range(10, 12):
+        out += tm.observe("twin_tank_hot_1", {"T_top": 54.0}, k * 5000, k * 5000)
+        out += tm.observe("tank_hot_1", {"T_top": 50.0}, k * 5000 + phase_ms, k * 5000 + phase_ms)
+    assert [(a["type"], a["state"]) for a in out] == [("twin_divergence", "raised")]
