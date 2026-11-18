@@ -90,9 +90,9 @@ The last column is how the ESP32 turns the 5 samples of a window into the signed
 | # | Field | Type | Scale | Unit | Maps to | 5 s value |
 |---|---|---|---|---|---|---|
 | 1 | `t_ms` | `uint32` | 1 | ms | STM32 uptime (frame time; not sent to the laptop) | – |
-| 2 | `flags` | `uint8` | bit0 | bool | `heater_1.cutoff_tripped` (status bit: GPIO after the KSD301, debounced; bits 1–7 reserved, 0) | any |
+| 2 | `flags` | `uint8` | bit0 | bool | `heater_1.cutoff_tripped` (bit0, status bit: GPIO after the KSD301, debounced); bit1 = `tank_hot_1.leak` (drip-tray leak sensor, only if `present` bit2; any); bit2 / bit3 = mode `safe` latched by the **leak** / by **overheat** (the heartbeat's `trip`, §5.2; last frame); bits 4–7 reserved, 0 | any |
 | 3 | `mode` | `uint8` | 1 | – | node control mode (§5.2), sent in the heartbeat of every machine of the node | last |
-| 4 | `present` | `uint8` | bits | – | optional sensors fitted: bit0 `pump_1.vib_rms`, bit1 `teg_1.V_teg` (bits 2–7 reserved, 0) | – |
+| 4 | `present` | `uint8` | bits | – | optional sensors fitted: bit0 `pump_1.vib_rms`, bit1 `teg_1.V_teg`, bit2 `tank_hot_1.leak` (bits 3–7 reserved, 0) | – |
 | 5 | `P_heater` | `uint16` | 0.1 | W | `heater_1.P_heater` (**INA226** on the heater supply) | mean |
 | 6 | `duty` | `uint16` | 0.0001 | ratio | `heater_1.duty` (applied; 0 while `cutoff_tripped` or at the clamp, §5) | last |
 | 7 | `T_top` | `int16` | 0.01 | degC | `tank_hot_1.T_top` | mean |
@@ -338,7 +338,17 @@ interlocks: a setpoint is a request, not a command. Hot side, three limits in a 
 
 Cold side: **the Peltier duty is forced to 0 while `T_drive < T_drive_min` (45 °C)**,
 `T_drive` being node 2's pipe inlet probe (`meter_in_2.T_supply`, same board), released
-at `T_drive_min + 1` (46 °C); also at `T_min` (5 °C) of the cold tank.
+at `T_drive_min + 1` (46 °C); also at `T_min` (5 °C) of the cold tank. On the rig as
+built (`ctl_config_node2`): also while the drive flow `meter_in_2.flow` is below
+`flow_range_min` (1.0 L/min), and the Peltier is on a **relay**: a duty ≥ 0.5 closes it
+(applied duty 1.0, 17 W), below it stays open (0).
+
+**Safety trip (node 1, mode `safe`):** the drip-tray leak sensor reads wet, or `T_top`
+reads above `control.T_safe_trip` (55 °C, a missing reading never trips): the STM32
+latches mode `safe` (code 3), every actuator of the node at 0, every setpoint answered
+with status 2 (timer untouched), until an explicit reset (`ctl_reset`: button / power
+cycle → `boot_safe`). The reason goes in `flags` bit2 (leak) / bit3 (overheat) and the
+ESP32 puts it in the heartbeat: `{"mode": "safe", "trip": "leak"}`.
 
 **Firmware summary (STM32, v4):**
 
@@ -348,6 +358,8 @@ at `T_drive_min + 1` (46 °C); also at `T_min` (5 °C) of the cold tank.
 | Heater while `cutoff_tripped` (KSD301 open, ≥ 60 °C) | duty 0 | contact closed again (≈ 50 °C) | `heater_1.T_max` |
 | Peltier gate on `T_drive` = `meter_in_2.T_supply` | < **45 °C** (`T_drive_min`) | ≥ **46 °C** | `chiller_1` params |
 | Peltier gate on `tank_cold_1.T_cold` | ≤ **5 °C** (`T_min`) | ≥ **6 °C** | `tank_cold_1` params |
+| Peltier gate on the drive flow `meter_in_2.flow` (rig as built) | < **1.0 L/min** (`flow_range_min`) | ≥ **1.0 L/min** | `meter_in_2` params |
+| Mode `safe` (node 1): leak sensor wet, or `T_top` > **55 °C** (`T_safe_trip`) | every actuator 0, latched | explicit reset only | `control.T_safe_trip`, `tank_hot_1.leak` |
 
 | Mode | Heater | Pumps | Peltier |
 |---|---|---|---|
@@ -386,11 +398,15 @@ permissions protect it); the STM32 clipping is what keeps the rig safe.
 | `0` | `boot_safe` | after power-on / reset, until the first valid setpoint | each at its `duty_boot_safe` (`site.json`): **heater 0, pumps 0.3, Peltier 0** |
 | `1` | `remote` | a valid setpoint arrived less than 60 s ago | the controller's setpoints (an actuator without one yet keeps its boot-safe duty) |
 | `2` | `local_fallback` | no valid setpoint for **60 s** (`ttl_s`) | the STM32's **local fixed schedule** (in its firmware; not all-off): **heater 0.6, pumps 0.6, Peltier 0.25** |
+| `3` | `safe` | node 1: leak sensor wet or `T_top` > `control.T_safe_trip` (55 °C); latched until an explicit reset | **every actuator 0** (heater, pump); setpoints refused (ack status 2); the reason in `flags` bits 2–3 and the heartbeat `trip` |
 
 * The 60 s timer restarts on every valid setpoint frame of the node; the keep-alive
   (every 10 s) means 6 lost setpoints in a row before the fallback. The next valid
   setpoint switches `local_fallback` back to `remote`. Only a reset returns to
-  `boot_safe`.
+  `boot_safe`; it is also the only way out of `safe`.
+* A frame's `ttl_s` may shorten the timeout, never lengthen it (`control.c`): the jury demo
+  runs the keeper with `--ttl-s 30` (dev mode only) so a cut board falls back after 30 s;
+  the contract keeps `setpoint_timeout_s` 60.
 * Interlocks win in every mode: `cutoff_tripped` → heater duty 0; heater 0 from
   `T_clamp` (59 °C); Peltier 0 while `T_drive < T_drive_min` (45 °C); and the KSD301 cuts
   the heater by itself at 60 °C.

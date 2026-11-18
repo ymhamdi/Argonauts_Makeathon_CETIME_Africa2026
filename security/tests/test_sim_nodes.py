@@ -35,7 +35,8 @@ def test_every_declared_variable_is_simulated_with_its_unit():
         assert set(vals) == set(IDX)
         for mid, info in IDX.items():
             sent = [n for n, s in info["var_specs"].items()           # pump_2: no flowmeter, no ADXL345
-                    if not s.get("shared") and (mid, n) not in {("pump_2", "flow_rate"), ("pump_2", "vib_rms")}]
+                    if not s.get("shared") and (mid, n) not in {("pump_2", "flow_rate"), ("pump_2", "vib_rms")}
+                    and n != "leak"]                     # leak sensor: the prototype profile only (optional)
             # ESP32-computed values are in every window (chiller Q_drive, COP_used, Q_cold)
             assert all(vals[mid][n] is not None for n, s in info["var_specs"].items() if s["agg"] == "formula")
             assert list(vals[mid]) == sent, mid
@@ -81,7 +82,7 @@ def _published_balance(ws, step=5):
     heat in (heater) vs stored in the hot tank + lost through UA_loss + sent (meter_out_1)."""
     tank, meter = IDX["tank_hot_1"]["params"], IDX["meter_out_1"]["params"]
     C = tank["volume_m3"] * 1000 * meter["rho"] * meter["c_p"]
-    names = list(IDX["tank_hot_1"]["variables"])                      # 4 layers (site.json v4)
+    names = [v for v, u in IDX["tank_hot_1"]["variables"].items() if u == "degC"]   # 4 layers (site.json v4)
     n = len(names)
     layers = lambda w: sum(w["tank_hot_1"][x] for x in names)  # noqa: E731
     heat_in = sum(w["heater_1"]["P_heater"] for w in ws) * step
@@ -123,7 +124,7 @@ def test_steady_state_numbers_are_those_of_the_rig():
         assert 170 < ch["Q_drive"] < 250 < w["heater_1"]["P_heater"] + 40
         assert ch["Q_drive"] < w["heater_1"]["P_heater"] - 10            # minus tank + pipe losses
         assert ch["Q_cold"] == pytest.approx(0.7 * ch["Q_drive"], abs=1e-3)
-        assert ch["P_peltier"] == pytest.approx(60 * ch["duty"], abs=1e-3)     # estimated: P_nominal * duty
+        assert ch["P_peltier"] == pytest.approx(IDX["chiller_1"]["params"]["P_nominal"] * ch["duty"], abs=1e-3)  # estimated
         h = w["tank_hot_1"]
         # stratified: heat enters at the top; the return water (~51.5) enters at the bottom, so
         # the two lower layers sit within a few tenths of each other
@@ -131,20 +132,22 @@ def test_steady_state_numbers_are_those_of_the_rig():
         assert abs(h["T_lower"] - h["T_bot"]) < 0.3
         # T_drive is the pipe inlet probe (shared_sensor): signed once, as meter_in_2.T_supply
         assert "T_drive" not in ch and 45 < w["meter_in_2"]["T_supply"] < 60
-        assert 9 < w["tank_cold_1"]["T_cold"] < 14
+        # the can (0.33 L) under the prototype Peltier (17 W) at the v4 demo plan's duty 0.2 (3.4 W):
+        # below the room, above T_cold_nominal (the jury plan runs it on the relay: profile prototype)
+        assert 9 < w["tank_cold_1"]["T_cold"] < w["ambient_2"]["T_amb"] - 2
         assert 1 < w["pump_1"]["vib_rms"] < 2 and 0 < w["teg_1"]["V_teg"] < 1.5   # optional, logged only
 
 
 def test_heater_full_on_never_reaches_the_cutoff():
     """Plan asks for 100 % heater for 2 h: the STM32 clamps it at T_clamp (59 degC), the
-    KSD301 (T_max 60 degC) never opens, the tank heats at a rate its 2 L allow (< P / C)."""
+    KSD301 (T_max 60 degC) never opens, the tank heats at a rate its volume allows (< P / C)."""
     s = sim(plan={**DEMO_PLAN, "heater_1": 1.0}, seed=4)
     ws = windows(s, 1440)
     tops = [w["tank_hot_1"]["T_top"] for w in ws]
     assert max(tops) < 60.0 and s.max_T_hot < 60.0
     assert not any(w["heater_1"]["cutoff_tripped"] for w in ws)
     assert any(w["heater_1"]["duty"] == 0.0 for w in ws)              # interlock used
-    C = 2 * 4186
+    C = IDX["tank_hot_1"]["params"]["volume_m3"] * 1000 * 4186
     assert max(b - a for a, b in zip(tops, tops[1:])) < 300 / C * 5 + 0.2
 
 
@@ -154,7 +157,9 @@ def test_tanks_and_ambient_change_at_realistic_rates():
     ws = windows(s, 720)
     hot = [w["tank_hot_1"]["T_top"] for w in ws]
     amb = [w["ambient_1"]["T_amb"] for w in ws]
-    assert hot[0] - hot[-1] > 10 and max(a - b for a, b in zip(hot, hot[1:])) < 0.5     # cools, no jumps
+    C = IDX["tank_hot_1"]["params"]["volume_m3"] * 1000 * 4186                         # J/K (1 L thermos)
+    # cools, no jumps: at most what ~250 W of pipe draw can take out of the tank in one 5 s window
+    assert hot[0] - hot[-1] > 10 and max(a - b for a, b in zip(hot, hot[1:])) < 250 / C * 5 + 0.3
     assert max(amb) - min(amb) < 1.5                                                      # T_amb drifts slowly
     # Peltier stops below T_drive_min (the emulated chiller cannot run without drive heat)
     assert ws[-1]["meter_in_2"]["T_supply"] < 45 and ws[-1]["chiller_1"]["duty"] == 0.0

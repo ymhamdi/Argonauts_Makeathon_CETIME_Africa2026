@@ -137,7 +137,7 @@ def test_agg_rules(dep):
 def test_control_timings_and_boot_safe_duties(dep):
     assert {k: v for k, v in dep["control"].items() if k != "description"} == \
         {"decision_period_s": 300, "setpoint_keepalive_s": 10, "setpoint_timeout_s": 60, "setpoint_request_stale_s": 900,
-         "T_max_mpc": 55}
+         "T_max_mpc": 55, "T_safe_trip": 55}
     idx = machine_index(dep)
     boot = {m: i["params"]["duty_boot_safe"] for m, i in idx.items() if "duty_boot_safe" in i["params"]}
     assert {m: d for m, d in boot.items() if not m.startswith("twin_")} == \
@@ -167,11 +167,16 @@ def test_keeper_stale_limit_must_cover_a_decision_period(dep):
 
 
 def test_heartbeat_carries_only_the_control_mode():
-    assert CONTROL_MODES == ("boot_safe", "remote", "local_fallback")       # index = UART code
+    assert CONTROL_MODES == ("boot_safe", "remote", "local_fallback", "safe")       # index = UART code
     for ok in ({}, {"mode": "remote"}, {"mode": "local_fallback"}, {"mode": "boot_safe"}, {"mode": None}):
         assert check_heartbeat_values(ok) is None, ok
-    assert check_heartbeat_values({"mode": "auto"}) == "mode 'auto' is not one of boot_safe, remote, local_fallback"
-    assert check_heartbeat_values({"P_heater": 300.0}) == "a heartbeat carries only 'mode', not 'P_heater'"
+    assert check_heartbeat_values({"mode": "auto"}) ==         "mode 'auto' is not one of boot_safe, remote, local_fallback, safe"
+    assert check_heartbeat_values({"P_heater": 300.0}) ==         "a heartbeat carries only 'mode' (and 'trip' in mode safe), not 'P_heater'"
+    # mode safe says why it tripped (the STM32 latched reason), and only mode safe does
+    for ok in ({"mode": "safe"}, {"mode": "safe", "trip": "leak"}, {"mode": "safe", "trip": "overheat"}):
+        assert check_heartbeat_values(ok) is None, ok
+    assert check_heartbeat_values({"mode": "remote", "trip": "leak"}) == "'trip' only comes with mode safe"
+    assert check_heartbeat_values({"mode": "safe", "trip": "fire"}) == "trip 'fire' is not one of leak, overheat"
 
 
 def test_telemetry_never_carries_strings(dep):

@@ -61,6 +61,14 @@ pipe inlet probe (shared sensor), `P_heater` measured by an INA226, `P_peltier`
 estimated by default, optional `pump_1.vib_rms` and `teg_1.V_teg`, YF-S201 flow range,
 55 / 59 / 60 °C limits. Field-by-field changes: [last section](#renamed-and-added-in-v4).
 
+**v4, rig as built (18 Nov, jury demo)**, still `"version": 4` (additive, older v4 files stay
+valid): optional status bit `tank_hot_1.leak` (drip-tray leak sensor), `control.T_safe_trip`
+55 °C and the STM32 mode `safe`, and the prototype's parameters: `chiller_1.P_nominal` 17 W
+(TEC1-12706 on a relay, 6 V × 2.8 A), `tank_hot_1.volume_m3` 0.001 (1 L thermos),
+`tank_cold_1.volume_m3` 0.00033 (33 cl can). The prototype has **no heating element**: see
+[`heater`](#heater-12-v-heating-element-chp-heat-stand-in). New contract hash: tell the team
+before merging.
+
 ## `heater`: 12 V heating element (CHP heat stand-in)
 
 Pure input → output, no internal state of its own.
@@ -81,7 +89,17 @@ thermostat closes again; it answers a heater setpoint with ack status 2 (interlo
 **Three hot limits, in this order** (config check: `T_max_mpc < T_clamp < T_max`):
 `control.T_max_mpc` **55 °C** = the MPC's hard bound on `T_top`; `T_clamp` **59 °C** =
 the STM32 forces the heater duty to 0 from there (released at 57 °C); `T_max` **60 °C**
-= the KSD301 opens by itself.
+= the KSD301 opens by itself. On top of them, the **safety trip** `control.T_safe_trip`
+**55 °C** (config check: `T_max_mpc <= T_safe_trip < T_clamp`): a `T_top` reading above it
+latches the node in mode `safe` (every actuator 0) until an explicit reset. It is not a
+planning bound (`T_max_mpc`) nor the heater clamp (`T_clamp`).
+
+**Rig as built (jury prototype): virtual heater.** Node 1 is a 1 L thermos pre-filled with
+hot water and has **no heating element**. `heater_1.duty` is still commanded by the planner
+and signed (it lights the "heating" LED and is shown on the dashboard), but it brings no
+heat: `P_heater` reads about 0 W (the INA226 sees only the LED). The tank cools (~1 K/min
+while the pump runs) and is refilled between demo acts. The twin models the same (no heat
+from `heater_1`), so it raises no divergence in normal operation.
 
 Parameters (not live): `P_nominal` W (datasheet), `T_out_nominal` °C (design),
 `T_max` °C (datasheet: the KSD301 cutoff; rule `T_out_nominal <= T_max`), `T_clamp` °C
@@ -99,8 +117,12 @@ review; v3 had 3 with `T_mid`).
 | `T_upper` | `degC` | measured | mean | STM32: sensor in the upper middle | MPC (SOC, gradient shape), RLS, twin, dashboard |
 | `T_lower` | `degC` | measured | mean | STM32: sensor in the lower middle | MPC (SOC, gradient shape), RLS, twin, dashboard |
 | `T_bot` | `degC` | measured | mean | STM32: sensor at the bottom (return water inflow) | MPC (SOC), RLS, twin, dashboard |
+| `leak` | `bool` | status | any | STM32: drip-tray leak sensor under the tank (GPIO, debounced), UART flags bit1 if fitted (`present` bit2). **Optional** (the twin and boards without it never send it) | dashboard safety indicator, records (fraction of the period wet); the STM32 itself latches mode `safe` on it (the bit only reports it) |
 
-Parameters: `volume_m3` m³ (0.002, `to_measure`: confirm on the rig), `UA_loss` W/K (**estimated_by: rls**, the value
+The prototype has one probe in the thermos (`T_tank` on the board): it is `T_top`; the
+other layers read about the same in a 1 L well-mixed thermos.
+
+Parameters: `volume_m3` m³ (0.001: the 1 L thermos, `to_measure`), `UA_loss` W/K (**estimated_by: rls**, the value
 in site.json is the prior), `T_in_min`, `T_out_nominal` °C (design), `T_max` °C
 (datasheet). `T_out_nominal` is what the type-check compares with the chiller's
 `T_drive_min` across `pipe_12`.
@@ -114,7 +136,7 @@ gradient worth measuring, one temperature.
 |---|---|---|---|---|---|
 | `T_cold` | `degC` | measured | mean | STM32: one temperature sensor in the tank | MPC (cold SOC), RLS (UA_loss, COP), twin, dashboard |
 
-Parameters: `volume_m3` m³ (0.001, **design** guess, `to_measure`), `UA_loss` W/K
+Parameters: `volume_m3` m³ (0.00033: the 33 cl can on the Peltier, **design**, `to_measure`), `UA_loss` W/K
 (estimated_by: rls), `T_in_max` °C (design), `T_min` °C (datasheet; rule `T_min < T_in_max`).
 `"to_measure": true` on a parameter = a placeholder still to be measured on the rig.
 
@@ -176,6 +198,14 @@ name, unit and UART field, no code change.
 
 **Interlock:** the STM32 of node 2 forces the Peltier duty to **0 while
 `T_drive < T_drive_min` (45 °C)**, released at 46 °C, and at the cold tank's `T_min`.
+On the rig as built it is also off while the drive flow `meter_in_2.flow` is below
+`flow_range_min` (1.0 L/min: no drive water, no chiller), so node 2 stops the Peltier by
+itself when node 1 stops its pump (mode `safe`).
+
+**Relay (rig as built):** the TEC1-12706 is switched by a relay, not PWM: a commanded
+duty **≥ 0.5 closes it** (full power, `duty` reported 1.0, `P_peltier` = `P_nominal` =
+17 W = 6 V × 2.8 A), below 0.5 it is open (0, 0 W). The local schedule (0.25) leaves it
+open.
 
 Parameters: `COP_nominal` ratio (**estimated_by: rls**, prior 0.7), `T_drive_min` °C
 (datasheet; scaled to 45 °C on the rig because the thermostat caps water at 60 °C),
@@ -259,6 +289,12 @@ Decided (§7 of `docs/uart.md`); timings in `site.json` → `control`:
   * `local_fallback`: no valid setpoint for **60 s** (`setpoint_timeout_s`): the STM32
     runs its own local fixed schedule (not all-off). The next valid setpoint returns to
     `remote`.
+  * `safe` (node 1, code 3): the drip-tray sensor `tank_hot_1.leak` reads wet, or
+    `T_top` reads above `control.T_safe_trip` (55 °C). **Latched**: every actuator of the
+    node at 0 (heater, pump), setpoints refused, until an explicit reset (button / power
+    cycle → `boot_safe`). It wins over `remote` and `local_fallback`. The heartbeat says
+    why: `{"mode": "safe", "trip": "leak" | "overheat"}`; the gateway raises a
+    `safety_trip` alert.
 * In every mode the interlocks win: `cutoff_tripped` forces heater duty 0, the heater
   is clamped at `T_clamp` (59 °C), the Peltier is off while `T_drive < T_drive_min`
   (45 °C), and the KSD301 cuts the heater by itself (60 °C). The MPC itself stays under
@@ -299,3 +335,5 @@ has the 4 layers; `twin_chiller_1.T_drive` is its own pipe inlet `meter_in_3.T_s
 | (none) | type `teg`, machine `teg_1` (site1, esp32-01), `V_teg` V (optional) |
 | `volume_m3` source datasheet | `tank_cold_1` / `twin_tank_cold_1`: source **design**; `"to_measure": true` on both tanks' `volume_m3` |
 | `"version": 3` | `"version": 4` (schema const), new units `m/s2`, `V` |
+| (none) | 18 Nov, rig as built: `tank_hot_1.leak` bool status (optional, drip-tray sensor); `control.T_safe_trip` 55 °C; STM32 mode `safe` (code 3) with `trip` in the heartbeat |
+| `chiller_1.P_nominal` 60 W, `tank_hot_1.volume_m3` 0.002, `tank_cold_1.volume_m3` 0.001 | 18 Nov, rig as built: 17 W (relay, 6 V × 2.8 A), 0.001 (1 L thermos), 0.00033 (33 cl can); same on the twins |

@@ -172,7 +172,7 @@ def test_present_bitmask_absent_vs_null():
     del v["teg_1"]
     got = decode(encode(0x12, v, seq=1))
     assert got["pump_1"] == {"duty": 0.6, "vib_rms": None} and "teg_1" not in got
-    assert present_bits("Telemetry node 1") == {"pump_1.vib_rms": 0, "teg_1.V_teg": 1}
+    assert present_bits("Telemetry node 1") == {"pump_1.vib_rms": 0, "teg_1.V_teg": 1, "tank_hot_1.leak": 2}
 
 
 def test_field_order_follows_the_contract_one_field_per_sensor():

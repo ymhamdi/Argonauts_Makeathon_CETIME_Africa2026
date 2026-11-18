@@ -179,6 +179,14 @@
               "kind": "measured",
               "agg": "mean",
               "description": "bottom layer (return water inflow)"
+            },
+            {
+              "name": "leak",
+              "unit": "bool",
+              "kind": "status",
+              "agg": "any",
+              "optional": true,
+              "description": "leak sensor on the drip tray under the tank (GPIO, debounced). The STM32 of the node latches mode safe (every actuator 0) while it reads true, until an explicit reset; this bit only reports it"
             }
           ]
         },
@@ -497,12 +505,13 @@
     }
   },
   "control": {
-    "description": "Setpoints: the planner (MPC or fixed schedule) publishes setpoint_request at any rate; the setpoint keeper validates it and republishes the current setpoint of every actuator every 10 s (keep-alive), for at most setpoint_request_stale_s after the last request, so a dead planner leads to local_fallback on purpose. An STM32 without a valid setpoint for 60 s falls back to its local fixed schedule (mode local_fallback); before the first one it runs boot_safe (duty_boot_safe of each machine). docs/uart.md section 5, docs/dashboard-api.md section 10. T_max_mpc (degC): hard upper bound on the hot tank top layer for the MPC; it must stay below every heater's STM32 clamp T_clamp, itself below the KSD301 cutoff T_max (config check).",
+    "description": "Setpoints: the planner (MPC or fixed schedule) publishes setpoint_request at any rate; the setpoint keeper validates it and republishes the current setpoint of every actuator every 10 s (keep-alive), for at most setpoint_request_stale_s after the last request, so a dead planner leads to local_fallback on purpose. An STM32 without a valid setpoint for 60 s falls back to its local fixed schedule (mode local_fallback); before the first one it runs boot_safe (duty_boot_safe of each machine). docs/uart.md section 5, docs/dashboard-api.md section 10. T_max_mpc (degC): hard upper bound on the hot tank top layer for the MPC; it must stay below every heater's STM32 clamp T_clamp, itself below the KSD301 cutoff T_max (config check). T_safe_trip (degC, optional): the STM32 of the hot tank's node latches mode safe (every actuator 0, until an explicit reset) when the tank top reads above it, or when the tank leak sensor reads true; T_max_mpc <= T_safe_trip < every T_clamp (config check). It is a safety trip, not a planning bound (T_max_mpc) nor the heater clamp (T_clamp).",
     "decision_period_s": 300,
     "setpoint_keepalive_s": 10,
     "setpoint_timeout_s": 60,
     "setpoint_request_stale_s": 900,
-    "T_max_mpc": 55
+    "T_max_mpc": 55,
+    "T_safe_trip": 55
   },
   "sites": [
     {
@@ -550,10 +559,11 @@
           "device": "esp32-01",
           "params": {
             "volume_m3": {
-              "value": 0.002,
+              "value": 0.001,
               "unit": "m3",
               "source": "datasheet",
-              "to_measure": true
+              "to_measure": true,
+              "note": "1 L thermos, pre-filled with hot water (rig as built)"
             },
             "UA_loss": {
               "value": 0.5,
@@ -685,9 +695,10 @@
               "source": "design"
             },
             "P_nominal": {
-              "value": 60,
+              "value": 17,
               "unit": "W",
-              "source": "datasheet"
+              "source": "datasheet",
+              "note": "TEC1-12706 on a relay at 6 V x 2.8 A (rig as built): on = 17 W, off = 0"
             },
             "T_max": {
               "value": 60,
@@ -708,11 +719,11 @@
           "device": "esp32-02",
           "params": {
             "volume_m3": {
-              "value": 0.001,
+              "value": 0.00033,
               "unit": "m3",
               "source": "design",
               "to_measure": true,
-              "note": "small insulated container on the cold loop: volume to measure on the rig"
+              "note": "33 cl can on the Peltier cold side (rig as built): volume to measure on the rig"
             },
             "UA_loss": {
               "value": 0.3,
@@ -867,10 +878,11 @@
           "device": "esp32-03",
           "params": {
             "volume_m3": {
-              "value": 0.002,
+              "value": 0.001,
               "unit": "m3",
               "source": "datasheet",
-              "to_measure": true
+              "to_measure": true,
+              "note": "1 L thermos, pre-filled with hot water (rig as built)"
             },
             "UA_loss": {
               "value": 0.5,
@@ -919,9 +931,10 @@
               "source": "design"
             },
             "P_nominal": {
-              "value": 60,
+              "value": 17,
               "unit": "W",
-              "source": "datasheet"
+              "source": "datasheet",
+              "note": "TEC1-12706 on a relay at 6 V x 2.8 A (rig as built): on = 17 W, off = 0"
             },
             "T_max": {
               "value": 60,
@@ -943,11 +956,11 @@
           "device": "esp32-03",
           "params": {
             "volume_m3": {
-              "value": 0.001,
+              "value": 0.00033,
               "unit": "m3",
               "source": "design",
               "to_measure": true,
-              "note": "small insulated container on the cold loop: volume to measure on the rig"
+              "note": "33 cl can on the Peltier cold side (rig as built): volume to measure on the rig"
             },
             "UA_loss": {
               "value": 0.3,

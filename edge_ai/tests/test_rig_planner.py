@@ -93,7 +93,8 @@ def test_model_tracks_the_stack_rig_open_loop(spec):
     th = RigTheta.from_spec(spec)
     real = dict(heater="heater_1", tank_hot="tank_hot_1", pump_1="pump_1", chiller="chiller_1",
                 tank_cold="tank_cold_1", pump_2="pump_2", meter="meter_out_1")
-    rig = Rig(RigParams.from_index(machine_index(load_site(CONTRACT_DIR / "site.example.json")), **real))
+    from edge_ai.rig import default_contract_path
+    rig = Rig(RigParams.from_index(machine_index(load_site(default_contract_path())), **real))  # the design rig (conftest)
     rig.settle(T0, {"heater": .72, "pump_1": .6, "chiller": .2, "pump_2": .6})
     x = np.array([*reversed(rig.T), rig.T_cold])
     err = drv = 0.0

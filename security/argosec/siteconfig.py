@@ -74,7 +74,12 @@ STATUS_KIND = "status"
 METER_NS = "meter"           # formula namespace: the pipe meter on the machine's own site port
 AGGS = ("mean", "last", "any", "formula")
 # Control mode of a node's STM32 (heartbeat `mode`); the index is the UART code (docs/uart.md)
-CONTROL_MODES = ("boot_safe", "remote", "local_fallback")
+CONTROL_MODES = ("boot_safe", "remote", "local_fallback", "safe")
+# Why a node latched mode safe (heartbeat `trip`, only with mode safe): the hot tank's leak sensor, or
+# its top above control.T_safe_trip. The STM32 keeps the reason until the explicit reset.
+SAFE_MODE = "safe"
+SAFE_TRIPS = ("leak", "overheat")
+SAFE_TRIP_PARAM = "T_safe_trip"     # control: the STM32 safety trip on the hot tank top
 _FORMULA_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 
 
@@ -221,12 +226,19 @@ def below_range(info: Mapping[str, Any], values: Mapping[str, Any]) -> list[str]
 
 
 def check_heartbeat_values(values: dict[str, Any]) -> str | None:
-    """A heartbeat carries nothing, or the node's control mode: {"mode": "remote"}."""
+    """A heartbeat carries nothing, or the node's control mode: {"mode": "remote"}; in mode
+    safe also why it tripped: {"mode": "safe", "trip": "leak"}."""
     for k, v in values.items():
-        if k != "mode":
-            return f"a heartbeat carries only 'mode', not {k!r}"
-        if v is not None and v not in CONTROL_MODES:
-            return f"mode {v!r} is not one of {', '.join(CONTROL_MODES)}"
+        if k == "mode":
+            if v is not None and v not in CONTROL_MODES:
+                return f"mode {v!r} is not one of {', '.join(CONTROL_MODES)}"
+        elif k == "trip":
+            if values.get("mode") != SAFE_MODE:
+                return "'trip' only comes with mode safe"
+            if v is not None and v not in SAFE_TRIPS:
+                return f"trip {v!r} is not one of {', '.join(SAFE_TRIPS)}"
+        else:
+            return f"a heartbeat carries only 'mode' (and 'trip' in mode safe), not {k!r}"
     return None
 
 
@@ -776,6 +788,14 @@ def _check_control(dep) -> list[str]:
         if isinstance(clamp, (int, float)) and not c["T_max_mpc"] < clamp:
             errors.append(f"control: T_max_mpc ({c['T_max_mpc']} degC) must be below {m['id']}.{CLAMP_PARAM} "
                           f"({clamp} degC): the MPC bound sits under the STM32 clamp, itself under the KSD301 cutoff")
+        trip = c.get(SAFE_TRIP_PARAM)
+        if isinstance(clamp, (int, float)) and isinstance(trip, (int, float)) and not trip < clamp:
+            errors.append(f"control: {SAFE_TRIP_PARAM} ({trip} degC) must be below {m['id']}.{CLAMP_PARAM} "
+                          f"({clamp} degC): the safety trip comes before the heater clamp")
+    trip = c.get(SAFE_TRIP_PARAM)
+    if isinstance(trip, (int, float)) and not c["T_max_mpc"] <= trip:
+        errors.append(f"control: {SAFE_TRIP_PARAM} ({trip} degC) must not be below T_max_mpc ({c['T_max_mpc']} degC): "
+                      f"a plan inside the MPC bound must never trip the node")
     return errors
 
 

@@ -25,7 +25,7 @@
         "values": {
           "type": "object",
           "additionalProperties": { "type": ["number", "boolean", "string", "null"], "maxLength": 32 },
-          "description": "Telemetry: variable name -> number / true|false (bool units) / null, names as declared in site.json. Heartbeat: {} or {\"mode\": \"boot_safe\" | \"remote\" | \"local_fallback\"} (the node's control mode, docs/uart.md section 5)."
+          "description": "Telemetry: variable name -> number / true|false (bool units) / null, names as declared in site.json. Heartbeat: {} or {\"mode\": \"boot_safe\" | \"remote\" | \"local_fallback\" | \"safe\"} (the node's control mode, docs/uart.md section 5), plus {\"trip\": \"leak\" | \"overheat\"} only with mode safe."
         }
       }
     }

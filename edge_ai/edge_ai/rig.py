@@ -165,7 +165,7 @@ class RigSpec:
         meter_in = one(lambda i: i["type"] == "pipe_meter" and i["site"] == s_cold, "pipe meter on the cold site")
         amb_hot = one(lambda i: i["type"] == "ambient" and i["site"] == s_hot, "ambient on the hot site")
         amb_cold = one(lambda i: i["type"] == "ambient" and i["site"] == s_cold, "ambient on the cold site")
-        layers = tuple(real[tank_hot]["var_specs"])  # contract order: top ... bottom
+        layers = tuple(v for v, s in real[tank_hot]["var_specs"].items() if s["unit"] == "degC")  # top ... bottom (not the leak bit)
         if len(layers) < 2:
             raise ValueError(f"contract: hot tank has {len(layers)} layer variables, the planner needs >= 2")
         (cold_var,) = tuple(real[tank_cold]["var_specs"])

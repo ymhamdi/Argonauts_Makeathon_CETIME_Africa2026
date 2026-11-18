@@ -90,7 +90,8 @@
         "setpoint_keepalive_s": { "type": "number", "exclusiveMinimum": 0, "description": "the controller republishes the current setpoint of every actuator this often" },
         "setpoint_timeout_s": { "type": "number", "exclusiveMinimum": 0, "description": "STM32: no valid setpoint for this long -> mode local_fallback (local fixed schedule)" },
         "setpoint_request_stale_s": { "type": "number", "exclusiveMinimum": 0, "description": "setpoint keeper: stop republishing a machine's setpoint this long after its last valid setpoint_request (and cap of a request's ttl_s), so the STM32 falls back to local_fallback instead of following a stale plan" },
-        "T_max_mpc": { "type": "number", "description": "degC: hard upper bound on the hot tank top layer for the MPC. Config check: below every heater's STM32 clamp T_clamp, itself below the KSD301 cutoff T_max" }
+        "T_max_mpc": { "type": "number", "description": "degC: hard upper bound on the hot tank top layer for the MPC. Config check: below every heater's STM32 clamp T_clamp, itself below the KSD301 cutoff T_max" },
+        "T_safe_trip": { "type": "number", "description": "degC, optional (v4 files without it stay valid): the STM32 of the hot tank's node latches mode safe (every actuator 0, until an explicit reset) when the tank top reads above it. Config check: T_max_mpc <= T_safe_trip < every heater's T_clamp" }
       }
     },
     "var_ref": { "type": "string", "pattern": "^[a-z][a-z0-9_]*\\.[A-Za-z][A-Za-z0-9_]*$", "description": "<machine>.<variable>" },

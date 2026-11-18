@@ -180,7 +180,8 @@ def test_machine_index(dep):
 # ----------------------------------------------------------------------------- types / units
 EXPECTED_VARS = {
     "heater_1": {"P_heater": "W", "duty": "ratio", "cutoff_tripped": "bool"},
-    "tank_hot_1": {"T_top": "degC", "T_upper": "degC", "T_lower": "degC", "T_bot": "degC"},   # v4: 4 layers
+    "tank_hot_1": {"T_top": "degC", "T_upper": "degC", "T_lower": "degC", "T_bot": "degC",   # v4: 4 layers
+                   "leak": "bool"},                                         # + drip-tray leak sensor (status)
     "pump_1": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio", "vib_rms": "m/s2"},
     "pump_2": {"flow_rate": "L/min", "P_pump": "W", "duty": "ratio", "vib_rms": "m/s2"},
     "teg_1": {"V_teg": "V"},
@@ -212,9 +213,12 @@ def test_variables_and_units_come_from_the_machine_type(dep):
 
 def test_parameters_carry_unit_and_provenance(dep):
     tank = machine(dep, "tank_hot_1")["params"]
-    assert tank["volume_m3"] == {"value": 0.002, "unit": "m3", "source": "datasheet", "to_measure": True}
+    assert tank["volume_m3"] == {"value": 0.001, "unit": "m3", "source": "datasheet", "to_measure": True,
+                                 "note": "1 L thermos, pre-filled with hot water (rig as built)"}
+    leak = machine_index(dep)["tank_hot_1"]["var_specs"]["leak"]
+    assert (leak["unit"], leak["kind"], leak["agg"], leak["optional"]) == ("bool", "status", "any", True)
     cold = machine(dep, "tank_cold_1")["params"]["volume_m3"]
-    assert (cold["value"], cold["source"], cold["to_measure"]) == (0.001, "design", True)
+    assert (cold["value"], cold["source"], cold["to_measure"]) == (0.00033, "design", True)   # 33 cl can (rig as built)
     assert tank["UA_loss"] == {"value": 0.5, "unit": "W/K", "estimated_by": "rls"}
     ch = machine(dep, "chiller_1")["params"]
     assert ch["COP_nominal"] == {"value": 0.7, "unit": "ratio", "estimated_by": "rls"}
