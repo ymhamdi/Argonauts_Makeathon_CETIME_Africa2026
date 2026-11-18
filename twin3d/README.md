@@ -21,6 +21,8 @@ twin3d\.venv\Scripts\twin3d.exe run --scenario main     # bake (~40 s) + render 
 twin3d\.venv\Scripts\twin3d.exe bench                    # every scenario's assertions, headless (~3 min)
 ```
 
+**While a render runs, keep the PyBullet window visible (not minimised).** A minimised window makes the GPU return black frames; the renderer now waits up to 30 s, then stops with a resumable message (`--from-frame N`, then `twin3d join --parts a.mp4,b.mp4 --out full.mp4`).
+
 Other commands:
 - `twin3d bake --scenario X`: simulate only.
 - `twin3d render --scenario X --lang en`: render an already baked timeline, in English.

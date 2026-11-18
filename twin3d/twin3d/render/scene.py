@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import replace
 from typing import Any
 
@@ -21,6 +22,7 @@ from .colors import Colors
 log = logging.getLogger("twin3d")
 Q_X = p.getQuaternionFromEuler([0, math.pi / 2, 0])      # a cylinder along +x
 SEGMENTS = 16
+BLACK_RETRIES = 60      # x 0.5 s: wait up to 30 s for the window to be restored
 
 
 def leg_profile(rig_params: Any, flow: float, T_start: float, T_amb: float, n: int = SEGMENTS) -> list[float]:
@@ -243,9 +245,17 @@ class RigScene:
         view = p.computeViewMatrix(list(eye), list(target), [0, 0, 1])
         proj = p.computeProjectionMatrixFOV(fov, w / h, 0.01, 20)
         rw, rh = round(w * supersample), round(h * supersample)
-        img = p.getCameraImage(rw, rh, view, proj, renderer=self.renderer, flags=p.ER_NO_SEGMENTATION_MASK,
-                               shadow=1, lightDirection=[0.4, -0.6, 1.0])
-        rgb = np.reshape(np.asarray(img[2], dtype=np.uint8), (rh, rw, 4))[:, :, :3]
+        for attempt in range(BLACK_RETRIES):
+            img = p.getCameraImage(rw, rh, view, proj, renderer=self.renderer, flags=p.ER_NO_SEGMENTATION_MASK,
+                                   shadow=1, lightDirection=[0.4, -0.6, 1.0])
+            rgb = np.reshape(np.asarray(img[2], dtype=np.uint8), (rh, rw, 4))[:, :, :3]
+            if rgb.max() >= 12:          # the scene always has a light floor: an all-black image is a failed GL frame
+                break
+            if attempt == 0:
+                log.warning("[RENDER] black GPU frame (PyBullet window minimised?): retrying")
+            time.sleep(0.5)
+        else:
+            raise RuntimeError("the GPU render stays black: keep the PyBullet window visible (not minimised)")
         if (rw, rh) != (w, h):
             rgb = np.asarray(Image.fromarray(rgb).resize((w, h), Image.LANCZOS))
         return rgb, list(view), list(proj)

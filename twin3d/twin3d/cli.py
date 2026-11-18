@@ -79,10 +79,11 @@ def _render(a, stills_at: list[float] | None = None) -> None:
         writer = imageio_ffmpeg.write_frames(str(out), (W, H), fps=fps, codec="libx264", quality=8,
                                              pix_fmt_out="yuv420p", macro_block_size=8)
         writer.send(None)
-    t_start, done = time.perf_counter(), 0
+    t_start, progress = time.perf_counter(), {"done": 0}   # survives an exception: frames already written
     try:
-        done = _frames(a, times, states, director, scene, hud, anchors, rc, W, H, scale, writer, sc, t_start, first)
+        _frames(a, times, states, director, scene, hud, anchors, rc, W, H, scale, writer, sc, t_start, first, progress)
     except Exception as e:                       # e.g. the PyBullet window was closed: keep what is rendered
+        done = progress["done"]
         log.error("[RENDER] stopped at frame %d: %s. The MP4 holds frames %d..%d; resume with "
                   "--from-frame %d, then join the parts (twin3d join)", first + done, e, first, first + done - 1,
                   first + done)
@@ -96,7 +97,8 @@ def _render(a, stills_at: list[float] | None = None) -> None:
     scene.close()
 
 
-def _frames(a, times, states, director, scene, hud, anchors, rc, W, H, scale, writer, sc, t_start, first) -> int:
+def _frames(a, times, states, director, scene, hud, anchors, rc, W, H, scale, writer, sc, t_start, first,
+            progress: dict) -> int:
     prev, fps = None, rc["fps"]
     for k, tv in enumerate(times):
         s = timeline.sample(states, director.sim_time(tv))
@@ -112,6 +114,7 @@ def _frames(a, times, states, director, scene, hud, anchors, rc, W, H, scale, wr
         frame = hud.draw(rgb, s, apx, speed=director.speed(tv), show_panels=director.show_panels(tv))
         if writer:
             writer.send(frame.tobytes())
+            progress["done"] = k + 1
         else:
             dst = PKG / "media" / "stills" / f"{sc.id}_{a.lang}_{tv:05.1f}s.png"
             dst.parent.mkdir(parents=True, exist_ok=True)
