@@ -1,0 +1,9 @@
+.venv/
+build/
+media/*.mp4
+media/frames/
+media/*.png
+!media/stills/
+*.timeline.json.gz
+__pycache__/
+*.egg-info/

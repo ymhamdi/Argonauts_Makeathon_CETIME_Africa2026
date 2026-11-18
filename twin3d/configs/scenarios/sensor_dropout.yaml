@@ -1,0 +1,10 @@
+# the T_top DS18B20 of site1 reads "missing" for 5 min: the STM32 interlock holds the heater at 0 (firmware control.c)
+id: sensor_dropout
+hours: 0.3
+events:
+  - {from_s: 300, to_s: 600, sensor_dropout: [site1]}
+captions:
+  - {from_s: 300, to_s: 600, fr: "Sonde T_top absente : le verrou tient la résistance à 0 (panne injectée)", en: "T_top probe missing: the interlock holds the heater at 0 (injected fault)"}
+asserts:
+  - {kind: duty_zero, machine: heater_1, during: [305, 600]}
+  - {kind: mode, site: site1, is: remote, during: [0, 1080]}

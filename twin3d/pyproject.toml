@@ -1,0 +1,29 @@
+[project]
+name = "twin3d"
+version = "0.1.0"
+description = "ARGONAUTS 3D digital twin: the stack's own plant model, planner and proof chain, rendered (no physics in the engine)"
+requires-python = ">=3.12"
+# the stack is installed editable from this repo (see README): security[tools], gateway, edge_ai
+dependencies = ["numpy>=1.26", "pybullet>=3.2.6", "pillow>=10", "imageio-ffmpeg>=0.5", "pyyaml>=6",
+                "fonttools>=4.50", "brotli>=1.1"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+twin3d = "twin3d.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["twin3d", "twin3d.sources", "twin3d.render"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: closed-loop runs (tens of seconds)"]
+filterwarnings = ["ignore:Solution may be inaccurate"]
+
+[tool.ruff]
+line-length = 120

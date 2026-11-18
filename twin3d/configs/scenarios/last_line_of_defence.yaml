@@ -1,0 +1,10 @@
+# injected, in-process only: heater forced to 100 % and the STM32's 59 degC clamp lifted -> only the KSD301
+# bimetal thermostat is left: it opens at 60 degC (heater T_max) and closes at 50 degC (rig_model)
+id: last_line_of_defence
+hours: 3.0
+events:
+  - {from_s: 0, to_s: 10800, force_heater: 1.0, clamp_off: 99}
+captions:
+  - {from_s: 0, to_s: 10800, fr: "Panne injectée : résistance forcée à 100 %, verrou logiciel levé ; le KSD301 coupe seul à 60 °C", en: "Injected fault: heater forced to 100 %, software clamp lifted; the KSD301 alone cuts at 60 °C"}
+asserts:
+  - {kind: ksd301, max_T_top: 60.5, recloses: true, during: [0, 10800]}
