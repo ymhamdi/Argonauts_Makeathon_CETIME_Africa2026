@@ -160,3 +160,18 @@ test("nearest sample within a tolerance", () => {
   const r = { t: [10, 20, 30], rows: [{ a: 1 }, { a: 2 }, { a: 3 }] };
   assert.deepStrictEqual(S.nearest(r, [9, 21, 50], (x) => x.a, 5), [1, 2, null]);
 });
+
+test("the planner's descaling alert in plain French, in the timeline, no identifiers", () => {
+  const c = { machines: { chiller_1: { site: "site2", type: "chiller" } } };
+  const a = { type: "descaling", state: "raised", severity: "warning", site: "site2", machine: "chiller_1", variable: "UA_drive",
+    drop_pct: 18.2, threshold_pct: 15.0, cleanliness_factor: 0.818, ts: 1000 };
+  const t = S.alertText(a, c);
+  assert.match(t, /Encrassement probable de l'échangeur du groupe froid : efficacité 82 % de sa référence \(alerte sous 85 %\)/);
+  assert.match(S.alertText({ ...a, state: "cleared", drop_pct: 3 }, c), /revenu près de sa référence/);
+  assert.strictEqual(S.alertSource(a), "maintenance (IA)");
+  assert.strictEqual(S.alertTone(a), "caution");
+  const ev = S.timeline({ alerts: [a], plans: [], batches: [], settlements: [] }, c, [], 6);
+  assert.strictEqual(ev[0].kind, "health");
+  assert.doesNotMatch(ev[0].text, /chiller_1|UA_drive|descaling/);
+  assert.match(ev[0].tech, /chiller_1\.UA_drive/);
+});

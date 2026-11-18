@@ -239,6 +239,12 @@
         return a.state === "cleared"
           ? `Thermostat de sécurité refermé : chauffage de nouveau alimenté`
           : `Thermostat de sécurité ouvert : chauffage coupé (sécurité matérielle)`;
+      case "descaling": {
+        const w = a.machine ? machineLabel(contract, a.machine) : "groupe froid";
+        return a.state === "cleared"
+          ? `Échangeur du ${w} revenu près de sa référence (efficacité ${pct(100 - (a.drop_pct || 0), 0)})`
+          : `Encrassement probable de l'échangeur du ${w} : efficacité ${pct(100 - a.drop_pct, 0)} de sa référence (alerte sous ${pct(100 - a.threshold_pct, 0)}), à détartrer`;
+      }
       case "config_rejected":
         return `Configuration refusée${a.file ? " (" + a.file.split(/[\\/]/).pop() + ")" : ""} : ${(a.reasons || [])[0] || "voir le terminal"}`;
       default:
@@ -259,6 +265,7 @@
     if (a.type === "twin_divergence" || a.type === "twin_drift") return "jumeau";
     if (a.type === "cutoff_tripped") return "sécurité matérielle";
     if (a.type === "config_rejected") return "contrat";
+    if (a.type === "descaling") return "maintenance (IA)";
     return a.type;
   }
 
@@ -389,6 +396,10 @@
         ev.push({ ts: a.ts, kind: "reject", group: grp });
       } else if (a.type === "cutoff_tripped") {
         ev.push({ ts: a.ts, kind: "safety", tone: a.state === "cleared" ? "ok" : "warning", text: alertText(a, contract), tech: a.machine });
+      } else if (a.type === "descaling") {
+        ev.push({ ts: a.ts, kind: "health", tone: a.state === "cleared" ? "ok" : "caution",
+          text: a.state === "cleared" ? `Échangeur du groupe froid de nouveau propre` : `Encrassement de l'échangeur du groupe froid : à détartrer (efficacité ${pct(100 - a.drop_pct, 0)})`,
+          tech: [`${a.machine}.${a.variable}`, a.cleanliness_factor !== undefined ? `facteur de propreté ${num(a.cleanliness_factor, 3)}` : "", a.source || ""].filter(Boolean).join(" · ") });
       } else if (a.type === "config_rejected") {
         ev.push({ ts: a.ts, kind: "config", tone: "warning", text: `Configuration refusée par la passerelle${a.file ? " : " + a.file.split(/[\\/]/).pop() : ""}`, tech: (a.reasons || []).join(" · ") });
       }

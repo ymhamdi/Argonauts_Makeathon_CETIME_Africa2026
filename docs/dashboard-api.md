@@ -393,6 +393,16 @@ W: 12.5 / 150, L/min: 0.15 / 1.8, ratio: 0.05 / 0.6). A residual exactly at the 
 threshold is flagged in 60 s, one at 75 % of it in 2 min, one under the margin never (why:
 `docs/models.md` §4). The dashboard draws the same CUSUM from the verified values.
 
+**`descaling`** (the planner's health alert, `edge_ai/health.py`, published by the planner, not the
+gateway, on `argonauts.<site>.alert` with `--publish-alerts`; `infra/gen_auth.py` lets it publish
+there only for the measured sites that have a chiller: `site2`). It is raised when the chiller's
+drive-exchanger UA, estimated from verified telemetry, falls to 85 % of its baseline over 2 bins of
+30 min, and cleared at 92.5 %. It needs about 7 h of data for its baseline. Same shape as above (`type`, `state`, `severity`, `site`,
+`machine`, `variable`, `ts`) plus `unit` `"W/K"`, `baseline`, `estimate`, `cleanliness_factor`,
+`drop_pct`, `threshold_pct`, `trend`, `slope_per_day`, `slope_ci95`, `hours_to_drop_pct`, `advice`
+and `source` ("estimated, not measured"). The dashboard shows it in French ("Encrassement probable
+de l'échangeur du groupe froid…"), active while raised, in the timeline, with an outline on site2.
+
 ## 9. Security rejects
 
 `argonauts.site1.security.reject`

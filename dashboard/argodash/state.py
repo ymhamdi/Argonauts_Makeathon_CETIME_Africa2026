@@ -330,6 +330,13 @@ class DashState:
             else:
                 self.active.pop(key, None)
             dedupe = f"{key}:{d.get('state')}:{d.get('ts')}"
+        elif t == "descaling":                       # the planner's health alert (edge_ai/health.py)
+            key = f"{t}:{site}:{d.get('machine')}:{d.get('variable')}"
+            if d.get("state") == "raised":
+                self.active[key] = a
+            else:
+                self.active.pop(key, None)
+            dedupe = f"{key}:{d.get('state')}:{d.get('ts')}"
         elif t == "settlement_mismatch":
             dedupe = f"{t}:{d.get('settlement')}"
         else:

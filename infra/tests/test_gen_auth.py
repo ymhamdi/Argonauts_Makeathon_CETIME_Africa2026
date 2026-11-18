@@ -47,7 +47,8 @@ def test_keeper_and_planner():
     c, pl = p["controller"], p["planner"]
     assert c["sub"] == [f"argonauts.site{i}.*.setpoint_request" for i in (1, 2, 3)] and c["allow_responses"]
     assert pl["pub"] == ["argonauts.site1.heater_1.setpoint_request", "argonauts.site1.pump_1.setpoint_request",
-                         "argonauts.site2.chiller_1.setpoint_request", "argonauts.site2.pump_2.setpoint_request"]
+                         "argonauts.site2.chiller_1.setpoint_request", "argonauts.site2.pump_2.setpoint_request",
+                         "argonauts.site2.alert"]   # its health alert (descaling): the chiller's site only
     assert not any(s.endswith(".setpoint") for s in pl["pub"])
     assert "argonauts.site1.*.setpoint" in pl["sub"] and "argonauts.site1.*.verified" in pl["sub"]
     assert "_INBOX.>" in pl["sub"]                     # replies to nats request()
