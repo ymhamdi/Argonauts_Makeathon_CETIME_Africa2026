@@ -198,8 +198,10 @@ class Stm32:
         self.setpoints: dict[str, float] = {}
         self.last_valid: float | None = None
         self.ttl_s = timeout_s
-        self.heater_inhibit = False
-        self.chiller_inhibit = False
+        # engaged at power-on until a valid reading releases them (firmware control.c ctl_init:
+        # the heater needs T_top <= T_clamp - CLAMP_RELEASE_K, the Peltier T_drive >= 46 and T_cold >= 6)
+        self.heater_inhibit = True
+        self.chiller_inhibit = True
 
     def setpoint(self, machine: str, value: Any, t: float, ttl_s: float | None = None) -> tuple[int, float | None]:
         """A setpoint frame: returns the ack (status, applied): 0 applied, 1 clipped,
@@ -234,20 +236,24 @@ class Stm32:
         """The duty after the interlocks (they win in every mode). Heater: 0 from T_clamp
         (heater param, below the KSD301 cutoff T_max), released CLAMP_RELEASE_K lower, and
         while the KSD301 is open. Peltier: 0 while T_drive < T_drive_min (T_drive =
-        meter_in_2.T_supply) or at T_min, released at T_drive_min + DRIVE_RELEASE_K."""
+        meter_in_2.T_supply) or at T_min, released at T_drive_min + DRIVE_RELEASE_K.
+        A missing (None / non-finite) reading of a sensor an interlock needs engages it, as the
+        firmware does (control.c update_interlock): heater without T_top, Peltier without T_drive
+        or T_cold. The interlock stays engaged until a valid reading releases it."""
+        ok = lambda v: v is not None and math.isfinite(v)  # noqa: E731
         d = self.commanded(machine)
         kind = self.actuators[machine]["type"]
-        if kind == "heater" and T_top is not None:
-            if T_top >= T_clamp:
+        if kind == "heater":
+            if not ok(T_top) or T_top >= T_clamp:
                 self.heater_inhibit = True
             elif T_top <= T_clamp - CLAMP_RELEASE_K:
                 self.heater_inhibit = False
             if self.heater_inhibit or ksd301_open:
                 return 0.0
-        if kind == "chiller" and T_drive is not None:
-            if T_drive < T_drive_min or (T_cold is not None and T_cold <= T_min):
+        if kind == "chiller":
+            if not ok(T_drive) or not ok(T_cold) or T_drive < T_drive_min or T_cold <= T_min:
                 self.chiller_inhibit = True
-            elif T_drive >= T_drive_min + DRIVE_RELEASE_K and (T_cold is None or T_cold >= T_min + 1):
+            elif T_drive >= T_drive_min + DRIVE_RELEASE_K and T_cold >= T_min + 1:
                 self.chiller_inhibit = False
             if self.chiller_inhibit:
                 return 0.0
