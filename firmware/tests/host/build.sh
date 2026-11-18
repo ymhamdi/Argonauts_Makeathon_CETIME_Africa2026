@@ -42,6 +42,7 @@ $CC $FLAGS "$HERE/test_control.c" "$UP" "$CTL" -o "$OUT/test_control$EXE" -lm
 $CC $FLAGS "$HERE/test_stm32_app.c" "$UP" "$CTL" "$APP" "$SENS" -o "$OUT/test_stm32_app$EXE" -lm
 $CC $FLAGS "$HERE/test_esp32_app.c" "$UP" "$LOGIC" -o "$OUT/test_esp32_app$EXE" -lm
 $CC $FLAGS "$HERE/fuzz_setpoint.c" "$UP" "$LOGIC" -o "$OUT/fuzz_setpoint$EXE" -lm
+$CC $FLAGS -I"$FW/config" "$HERE/test_board_config.c" "$SENS" -o "$OUT/test_board_config$EXE" -lm
 $CC $FLAGS "$HERE/host_window.c" "$UP" "$WIN" -o "$OUT/host_window$EXE" -lm
 echo "built in $OUT"
 
@@ -53,6 +54,7 @@ fail=0
 "$OUT/test_stm32_app$EXE" || fail=1
 "$OUT/test_esp32_app$EXE" || fail=1
 "$OUT/fuzz_setpoint$EXE" 300000 || fail=1
+"$OUT/test_board_config$EXE" || fail=1
 $PY "$HERE/gen_uart_vectors.py" --check || fail=1
 $PY "$HERE/check_window.py" "$OUT/host_window$EXE" --windows 600 || fail=1
 $PY "$HERE/check_fake_stm32.py" "$OUT/host_window$EXE" || fail=1
