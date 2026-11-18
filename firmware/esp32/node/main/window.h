@@ -50,6 +50,8 @@ typedef struct {
     uint16_t frames;
     uint8_t mode; /* of the last frame */
     bool cutoff_any;
+    bool leak_seen, leak_any; /* tank_hot_1.leak: sensor fitted in a frame, wet in any frame */
+    uint8_t trip_flags;       /* UP_FLAG_TRIP_* of the last frame (mode safe reason) */
     win_mean p_heater, t_top, t_upper, t_lower, t_bot, vib_rms, flow, t_supply, t_return, t_amb, v_teg;
     win_last heater_duty, pump_duty;
 } win_node1;
@@ -89,6 +91,9 @@ size_t win_node2_render(const win_node2 *w, const win_chiller_params *p, win_mac
 /* The heartbeat values of every machine of the node: {"mode":"remote"} (mode of the last
  * frame). Returns false if there was no frame in the window. */
 bool win_heartbeat_json(uint16_t frames, uint8_t mode, char *out, size_t cap);
+/* The same, in mode safe with the reason: {"mode":"safe","trip":"leak"} (trip: up_trip_name of
+ * the last frame's flags; NULL = none). */
+bool win_heartbeat_json_trip(uint16_t frames, uint8_t mode, const char *trip, char *out, size_t cap);
 
 #ifdef __cplusplus
 }

@@ -273,7 +273,8 @@ static void window_task(void *arg)
         if (g == PUB_OK) {
             n = s_node->telemetry_type == UP_TYPE_TLM_NODE1 ? win_node1_render(&s_w1, m, &dropped)
                                                             : win_node2_render(&s_w2, &chiller, m, &dropped);
-            win_heartbeat_json(frames, mode, hb, sizeof hb);
+            const char *trip = s_node->telemetry_type == UP_TYPE_TLM_NODE1 ? up_trip_name(s_w1.trip_flags) : NULL;
+            win_heartbeat_json_trip(frames, mode, trip, hb, sizeof hb);
         }
         win_node1_reset(&s_w1);
         win_node2_reset(&s_w2);

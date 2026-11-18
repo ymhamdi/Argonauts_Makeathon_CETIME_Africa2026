@@ -33,6 +33,8 @@ typedef struct {               /* node 1, one 1 Hz sample; NAN = missing */
     double vib_rms;            /* m/s2 */
     bool teg_fitted;           /* TEG fitted (present bit1) */
     double v_teg;              /* V */
+    bool leak_fitted;          /* drip-tray leak sensor fitted (present bit2) */
+    bool leak;                 /* leak sensor GPIO, debounced: true = wet (tank_hot_1.leak) */
 } node1_meas;
 
 typedef struct {               /* node 2, one 1 Hz sample; NAN = missing */

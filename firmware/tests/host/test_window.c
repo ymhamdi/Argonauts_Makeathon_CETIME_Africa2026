@@ -93,6 +93,51 @@ static void test_node1_examples(void)
     CHECK(!win_heartbeat_json(w.frames, w.mode, hb, sizeof hb));
 }
 
+/* the drip-tray leak sensor (present bit2, flags bit1, agg any) and mode safe with its reason
+ * (flags bit2 leak / bit3 overheat) in the heartbeat */
+static void test_node1_leak_and_safe(void)
+{
+    win_node1 w;
+    win_machine m[WIN_MAX_MACHINES];
+    up_tlm_node1 t;
+    char hb[48];
+    const uart_vector *a = vec("node1a");
+
+    win_node1_reset(&w);
+    CHECK(up_unpack_node1(a->frame + 6, a->frame[5], &t));
+    t.present |= UP_PRESENT_LEAK; /* fitted, dry */
+    win_node1_add(&w, &t);
+    t.flags |= UP_FLAG_LEAK;      /* wet in the 2nd frame: the STM32 latches safe (leak) */
+    t.mode = UP_MODE_SAFE;
+    t.flags |= UP_FLAG_TRIP_LEAK;
+    win_node1_add(&w, &t);
+    size_t n = win_node1_render(&w, m, NULL);
+    CHECK_EQ_STR(find(m, n, "tank_hot_1"),
+                 "{\"T_top\":53.84,\"T_upper\":52.13,\"T_lower\":51.38,\"T_bot\":51.41,\"leak\":true}");
+    CHECK(win_heartbeat_json_trip(w.frames, w.mode, up_trip_name(w.trip_flags), hb, sizeof hb));
+    CHECK_EQ_STR(hb, "{\"mode\":\"safe\",\"trip\":\"leak\"}");
+
+    /* overheat: the reason of the last frame */
+    win_node1_reset(&w);
+    t.flags = UP_FLAG_TRIP_OVERHEAT;
+    win_node1_add(&w, &t);
+    n = win_node1_render(&w, m, NULL);
+    CHECK_EQ_STR(find(m, n, "tank_hot_1"),
+                 "{\"T_top\":53.84,\"T_upper\":52.13,\"T_lower\":51.38,\"T_bot\":51.41,\"leak\":false}");
+    CHECK(win_heartbeat_json_trip(w.frames, w.mode, up_trip_name(w.trip_flags), hb, sizeof hb));
+    CHECK_EQ_STR(hb, "{\"mode\":\"safe\",\"trip\":\"overheat\"}");
+
+    /* sensor not fitted: no leak variable; outside mode safe no trip, whatever the flags */
+    win_node1_reset(&w);
+    CHECK(up_unpack_node1(a->frame + 6, a->frame[5], &t));
+    t.flags |= UP_FLAG_LEAK;
+    win_node1_add(&w, &t);
+    n = win_node1_render(&w, m, NULL);
+    CHECK_EQ_STR(find(m, n, "tank_hot_1"), "{\"T_top\":53.84,\"T_upper\":52.13,\"T_lower\":51.38,\"T_bot\":51.41}");
+    CHECK(win_heartbeat_json_trip(w.frames, w.mode, "leak", hb, sizeof hb));
+    CHECK_EQ_STR(hb, "{\"mode\":\"remote\"}");
+}
+
 static void test_node2_q_cold(void)
 {
     win_node2 w;
@@ -174,6 +219,7 @@ int main(void)
 {
 #if WIN_JSON_MAX >= 128
     test_node1_examples();
+    test_node1_leak_and_safe();
     test_node2_q_cold();
     test_worst_case_fits();
     return test_summary("test_window");

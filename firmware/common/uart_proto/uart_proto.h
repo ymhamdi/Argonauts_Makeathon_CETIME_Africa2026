@@ -61,13 +61,19 @@ enum up_type {
 #define UP_SCALE_V 1000.0
 
 /* control mode byte (section 5.2) */
-enum up_mode { UP_MODE_BOOT_SAFE = 0, UP_MODE_REMOTE = 1, UP_MODE_LOCAL_FALLBACK = 2 };
-const char *up_mode_name(uint8_t mode); /* "boot_safe" | "remote" | "local_fallback", NULL if unknown */
+enum up_mode { UP_MODE_BOOT_SAFE = 0, UP_MODE_REMOTE = 1, UP_MODE_LOCAL_FALLBACK = 2, UP_MODE_SAFE = 3 };
+const char *up_mode_name(uint8_t mode); /* "boot_safe" | "remote" | "local_fallback" | "safe", NULL if unknown */
 
 /* node 1 flags / present bits */
 #define UP_FLAG_CUTOFF_TRIPPED 0x01 /* heater_1.cutoff_tripped (KSD301 status, never the interlock) */
+#define UP_FLAG_LEAK 0x02           /* tank_hot_1.leak: the drip-tray sensor reads wet (if present bit2) */
+#define UP_FLAG_TRIP_LEAK 0x04      /* mode safe, latched by the leak sensor */
+#define UP_FLAG_TRIP_OVERHEAT 0x08  /* mode safe, latched by T_top > control.T_safe_trip */
+#define UP_PRESENT_LEAK 0x04        /* tank_hot_1.leak sensor fitted */
 #define UP_PRESENT_VIB_RMS 0x01     /* pump_1.vib_rms fitted (ADXL345) */
 #define UP_PRESENT_V_TEG 0x02       /* teg_1.V_teg fitted (TEG) */
+/* why a node is in mode safe, from the flags of its frame: "leak" | "overheat", NULL if none */
+const char *up_trip_name(uint8_t flags);
 
 /* setpoint var, ack status */
 #define UP_VAR_DUTY 0x01

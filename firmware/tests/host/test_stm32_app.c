@@ -55,22 +55,29 @@ static void test_doc_frames(void)
     setpoint(&a, 100000, UP_IDX_HEATER_OR_CHILLER, 0.72);
     setpoint(&a, 100000, UP_IDX_PUMP, 0.6);
     a.tx_seq = 0x2A;
-    node1_meas m1a = {216.0, false, 53.84, 52.13, 51.38, 51.41, 1.2, 53.84, 51.46, 23.4, true, 1.35, true, 0.756};
+    node1_meas m1a = {216.0, false, 53.84, 52.13, 51.38, 51.41, 1.2, 53.84, 51.46, 23.4, true, 1.35, true, 0.756,
+                      false, false};
     n = node_app_tick_node1(&a, 123456, &m1a, out, sizeof out);
     check_frame("node1a", out, n);
 
     /* node 1 example B: local_fallback (60 s without a setpoint), KSD301 open (cutoff) at
-     * 60.12 degC: heater forced to 0, pump on its schedule 0.6, no optional sensor fitted */
+     * 60.12 degC: heater forced to 0, pump on its schedule 0.6, no optional sensor fitted. The doc
+     * frames describe the v4 design rig (heater up to 60 degC): no T_safe_trip there */
+    c.t_safe_trip = 0.0;
     node_app_init(&a, &c);
     setpoint(&a, 0, UP_IDX_PUMP, 0.6);
     a.tx_seq = 0x2B;
-    node1_meas m1b = {0.0, true, 60.12, 58.4, 55.03, 52.6, 1.2, 60.1, 57.47, 24.1, false, NAN, false, NAN};
+    node1_meas m1b = {0.0, true, 60.12, 58.4, 55.03, 52.6, 1.2, 60.1, 57.47, 24.1, false, NAN, false, NAN, false, false};
     n = node_app_tick_node1(&a, 123456, &m1b, out, sizeof out);
     CHECK_EQ_INT(a.ctl.mode, UP_MODE_LOCAL_FALLBACK);
     check_frame("node1b", out, n);
 
-    /* node 2 example A: remote, Peltier 0.2 (P_peltier estimated 12.0 W), pump 0.6 */
+    /* node 2 example A: remote, Peltier 0.2 (P_peltier estimated 12.0 W), pump 0.6: the doc frame
+     * of the v4 design rig (PWM Peltier, 60 W); the rig as built (relay, 17 W) is in test_control */
     ctl_config_node2(&c);
+    c.relay_on = 0.0;
+    c.flow_min = 0.0;
+    c.p_nominal_main = 60.0;
     node_app_init(&a, &c);
     setpoint(&a, 100000, UP_IDX_HEATER_OR_CHILLER, 0.2);
     setpoint(&a, 100000, UP_IDX_PUMP, 0.6);

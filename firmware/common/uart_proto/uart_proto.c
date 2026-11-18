@@ -41,8 +41,16 @@ const char *up_mode_name(uint8_t mode)
     case UP_MODE_BOOT_SAFE: return "boot_safe";
     case UP_MODE_REMOTE: return "remote";
     case UP_MODE_LOCAL_FALLBACK: return "local_fallback";
+    case UP_MODE_SAFE: return "safe";
     default: return NULL;
     }
+}
+
+const char *up_trip_name(uint8_t flags)
+{
+    if (flags & UP_FLAG_TRIP_LEAK) return "leak";
+    if (flags & UP_FLAG_TRIP_OVERHEAT) return "overheat";
+    return NULL;
 }
 
 static int16_t to_i16(double v, double scale)

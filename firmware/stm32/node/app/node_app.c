@@ -17,9 +17,11 @@ void node_app_fill_node1(const ctl_state *s, uint32_t t_ms, const node1_meas *m,
 {
     memset(t, 0, sizeof *t);
     t->t_ms = t_ms;
-    t->flags = m->cutoff_tripped ? UP_FLAG_CUTOFF_TRIPPED : 0;
+    t->flags = (uint8_t)((m->cutoff_tripped ? UP_FLAG_CUTOFF_TRIPPED : 0) |
+                         (m->leak_fitted && m->leak ? UP_FLAG_LEAK : 0) | ctl_trip_flags(s));
     t->mode = s->mode;
-    t->present = (uint8_t)((m->vib_fitted ? UP_PRESENT_VIB_RMS : 0) | (m->teg_fitted ? UP_PRESENT_V_TEG : 0));
+    t->present = (uint8_t)((m->vib_fitted ? UP_PRESENT_VIB_RMS : 0) | (m->teg_fitted ? UP_PRESENT_V_TEG : 0) |
+                           (m->leak_fitted ? UP_PRESENT_LEAK : 0));
     t->p_heater = up_w_raw(m->p_heater);
     t->heater_duty = up_ratio_raw(s->applied[CTL_MAIN]); /* applied, never the setpoint */
     t->t_top = up_degc_raw(m->t_top);
@@ -53,7 +55,7 @@ void node_app_fill_node2(const ctl_state *s, uint32_t t_ms, const node2_meas *m,
 
 size_t node_app_tick_node1(node_app *a, uint32_t now_ms, const node1_meas *m, uint8_t *out, size_t cap)
 {
-    ctl_inputs in = {m->cutoff_tripped, m->t_top, NAN, NAN};
+    ctl_inputs in = {m->cutoff_tripped, m->t_top, NAN, NAN, m->leak_fitted && m->leak, NAN};
     ctl_step(&a->ctl, now_ms, &in);
     up_tlm_node1 t;
     uint8_t payload[UP_LEN_TLM_NODE1];
@@ -65,7 +67,7 @@ size_t node_app_tick_node1(node_app *a, uint32_t now_ms, const node1_meas *m, ui
 
 size_t node_app_tick_node2(node_app *a, uint32_t now_ms, const node2_meas *m, uint8_t *out, size_t cap)
 {
-    ctl_inputs in = {false, NAN, m->t_supply, m->t_cold}; /* T_drive = the pipe inlet probe */
+    ctl_inputs in = {false, NAN, m->t_supply, m->t_cold, false, m->flow}; /* T_drive = the pipe inlet probe */
     ctl_step(&a->ctl, now_ms, &in);
     up_tlm_node2 t;
     uint8_t payload[UP_LEN_TLM_NODE2];

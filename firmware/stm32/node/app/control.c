@@ -19,6 +19,7 @@ void ctl_config_node1(ctl_config *c)
     c->timeout_ms = 60000;            /* control.setpoint_timeout_s */
     c->t_clamp = 59.0;                /* heater_1.T_clamp */
     c->clamp_release_k = 2.0;
+    c->t_safe_trip = 55.0;            /* control.T_safe_trip */
 }
 
 void ctl_config_node2(ctl_config *c)
@@ -36,7 +37,9 @@ void ctl_config_node2(ctl_config *c)
     c->drive_release_k = 1.0;
     c->t_min_cold = 5.0;               /* tank_cold_1.T_min */
     c->cold_release_k = 1.0;
-    c->p_nominal_main = 60.0;          /* chiller_1.P_nominal */
+    c->p_nominal_main = 17.0;          /* chiller_1.P_nominal: TEC1-12706 at 6 V x 2.8 A */
+    c->flow_min = 1.0;                 /* meter_in_2.flow_range_min: no drive water, no chiller */
+    c->relay_on = 0.5;                 /* the Peltier is on a relay (rig as built) */
 }
 
 void ctl_init(ctl_state *s, const ctl_config *c)
@@ -46,7 +49,7 @@ void ctl_init(ctl_state *s, const ctl_config *c)
     s->mode = UP_MODE_BOOT_SAFE;
     s->ttl_ms = c->timeout_ms;
     s->main_inhibit = true; /* until the first valid reading says otherwise */
-    s->in.t_top = s->in.t_drive = s->in.t_cold = NAN;
+    s->in.t_top = s->in.t_drive = s->in.t_cold = s->in.flow = NAN;
     s->applied[CTL_MAIN] = 0.0;
     s->applied[CTL_PUMP] = c->boot_duty[CTL_PUMP];
 }
@@ -66,8 +69,9 @@ static void update_interlock(ctl_state *s)
         if (!isfinite(in->t_top) || in->t_top >= c->t_clamp) s->main_inhibit = true;
         else if (in->t_top <= c->t_clamp - c->clamp_release_k) s->main_inhibit = false;
     } else {
+        bool no_flow = c->flow_min > 0.0 && !(in->flow >= c->flow_min); /* also NAN */
         if (!isfinite(in->t_drive) || !isfinite(in->t_cold) || in->t_drive < c->t_drive_min ||
-            in->t_cold <= c->t_min_cold)
+            in->t_cold <= c->t_min_cold || no_flow)
             s->main_inhibit = true;
         else if (in->t_drive >= c->t_drive_min + c->drive_release_k && in->t_cold >= c->t_min_cold + c->cold_release_k)
             s->main_inhibit = false;
@@ -82,6 +86,7 @@ static bool main_blocked(const ctl_state *s)
 static double commanded(const ctl_state *s, int a)
 {
     switch (s->mode) {
+    case UP_MODE_SAFE: return 0.0;
     case UP_MODE_REMOTE: return s->has_sp[a] ? s->sp[a] : s->cfg.boot_duty[a];
     case UP_MODE_LOCAL_FALLBACK: return s->cfg.fallback_duty[a];
     default: return s->cfg.boot_duty[a];
@@ -92,6 +97,18 @@ static void apply(ctl_state *s)
 {
     for (int a = 0; a < 2; a++) s->applied[a] = clip(commanded(s, a), s->cfg.max_duty[a]);
     if (main_blocked(s)) s->applied[CTL_MAIN] = 0.0;
+    else if (s->cfg.relay_on > 0.0) s->applied[CTL_MAIN] = s->applied[CTL_MAIN] >= s->cfg.relay_on ? 1.0 : 0.0;
+}
+
+/* node 1: latch mode safe on a wet leak sensor or T_top above T_safe_trip (a missing T_top never trips) */
+static void update_safe(ctl_state *s)
+{
+    const ctl_config *c = &s->cfg;
+    if (s->mode == UP_MODE_SAFE || c->node != CTL_NODE1 || !(c->t_safe_trip > 0.0)) return;
+    if (s->in.leak) s->trip = CTL_TRIP_LEAK;
+    else if (isfinite(s->in.t_top) && s->in.t_top > c->t_safe_trip) s->trip = CTL_TRIP_OVERHEAT;
+    else return;
+    s->mode = UP_MODE_SAFE;
 }
 
 static void update_mode(ctl_state *s, uint32_t now_ms)
@@ -104,8 +121,21 @@ void ctl_step(ctl_state *s, uint32_t now_ms, const ctl_inputs *in)
 {
     s->in = *in;
     update_mode(s, now_ms);
+    update_safe(s);
     update_interlock(s);
     apply(s);
+}
+
+void ctl_reset(ctl_state *s)
+{
+    ctl_config c = s->cfg;
+    ctl_init(s, &c);
+}
+
+uint8_t ctl_trip_flags(const ctl_state *s)
+{
+    if (s->mode != UP_MODE_SAFE) return 0;
+    return s->trip == CTL_TRIP_LEAK ? UP_FLAG_TRIP_LEAK : s->trip == CTL_TRIP_OVERHEAT ? UP_FLAG_TRIP_OVERHEAT : 0;
 }
 
 up_ack ctl_on_setpoint(ctl_state *s, uint32_t now_ms, const up_setpoint *sp)
@@ -113,6 +143,11 @@ up_ack ctl_on_setpoint(ctl_state *s, uint32_t now_ms, const up_setpoint *sp)
     up_ack ack = {sp->setpoint_id, UP_ACK_UNKNOWN, UP_MISSING_U16};
     int a = sp->machine_idx == UP_IDX_HEATER_OR_CHILLER ? CTL_MAIN : sp->machine_idx == UP_IDX_PUMP ? CTL_PUMP : -1;
     if (a < 0 || sp->var != UP_VAR_DUTY || sp->value == UP_MISSING_U16) return ack; /* status 3, timer untouched */
+    if (s->mode == UP_MODE_SAFE) { /* latched: refused, timer untouched, only ctl_reset() leaves it */
+        ack.status = UP_ACK_INTERLOCK;
+        ack.applied = up_ratio_raw(0.0);
+        return ack;
+    }
 
     double requested = sp->value / UP_SCALE_RATIO;
     double v = clip(requested, 1.0);

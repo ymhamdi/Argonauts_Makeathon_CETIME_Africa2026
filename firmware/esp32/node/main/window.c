@@ -47,6 +47,11 @@ void win_node1_add(win_node1 *w, const up_tlm_node1 *t)
     w->frames++;
     w->mode = t->mode;
     w->cutoff_any |= (t->flags & UP_FLAG_CUTOFF_TRIPPED) != 0;
+    if (t->present & UP_PRESENT_LEAK) {
+        w->leak_seen = true;
+        w->leak_any |= (t->flags & UP_FLAG_LEAK) != 0;
+    }
+    w->trip_flags = (uint8_t)(t->flags & (UP_FLAG_TRIP_LEAK | UP_FLAG_TRIP_OVERHEAT));
     add_mean_u16(&w->p_heater, t->p_heater, UP_SCALE_W);
     add_last(&w->heater_duty, t->heater_duty);
     add_mean_i16(&w->t_top, t->t_top, UP_SCALE_DEGC);
@@ -174,6 +179,10 @@ size_t win_node1_render(const win_node1 *w, win_machine out[WIN_MAX_MACHINES], s
     put_mean(&j, "T_upper", &w->t_upper, "%.2f");
     put_mean(&j, "T_lower", &w->t_lower, "%.2f");
     put_mean(&j, "T_bot", &w->t_bot, "%.2f");
+    if (w->leak_seen) { /* optional: only when the drip-tray sensor is fitted; agg any */
+        jw_key(&j, "leak");
+        jw_raw(&j, w->leak_any ? "true" : "false");
+    }
     k += jw_end(&j, dropped);
 
     j = jw_begin(&out[k], "pump_1"); /* flow_rate: shared (meter_out_1.flow); P_pump: no field in v4 */
@@ -250,8 +259,14 @@ size_t win_node2_render(const win_node2 *w, const win_chiller_params *p, win_mac
 
 bool win_heartbeat_json(uint16_t frames, uint8_t mode, char *out, size_t cap)
 {
+    return win_heartbeat_json_trip(frames, mode, NULL, out, cap);
+}
+
+bool win_heartbeat_json_trip(uint16_t frames, uint8_t mode, const char *trip, char *out, size_t cap)
+{
     const char *name = up_mode_name(mode);
     if (!frames || !name) return false;
-    int n = snprintf(out, cap, "{\"mode\":\"%s\"}", name);
+    int n = mode == UP_MODE_SAFE && trip ? snprintf(out, cap, "{\"mode\":\"%s\",\"trip\":\"%s\"}", name, trip)
+                                         : snprintf(out, cap, "{\"mode\":\"%s\"}", name);
     return n > 0 && (size_t)n < cap;
 }
