@@ -1,11 +1,21 @@
-"""Twin divergence: compare the digital twin (site3, simulated) with the measured
-machines it mirrors (`twin_of` in site.json), live, on every verified telemetry.
+"""Twin divergence and twin drift: compare the digital twin (site3, simulated) with the
+measured machines it mirrors (`twin_of` in site.json), live, on every verified telemetry.
 
-A variable diverges when |simulated - measured| > the twin site's threshold for that
-unit (`divergence_thresholds`, e.g. 2 degC, 25 W, 0.3 L/min), comparing only values
-that are fresh together (signed timestamps at most `freshness_s` apart). One alert
-when it starts diverging ("raised") and one when it is back within the threshold
-("cleared"), not one every 5 s.
+* **Divergence** (fast): |simulated - measured| > the twin site's threshold for that unit
+  (`divergence_thresholds`, e.g. 2 degC, 25 W, 0.3 L/min), comparing only values that are
+  fresh together (signed timestamps at most `freshness_s` apart).
+* **Drift** (slow, CUSUM): a residual that stays under the divergence threshold but above
+  the normal twin error accumulates in a one-sided CUSUM per variable,
+  S <- min(cap, max(0, S + min(|simulated - measured|, divergence threshold) - margin)), one
+  step per twin reading. The residual is clipped at the divergence threshold: a jump (e.g. the
+  twin's mirrored setpoint landing one sample after the real one) is the divergence check's
+  business, the CUSUM only collects small residuals that persist.
+  `twin_drift` is raised when S > threshold and cleared when S < threshold / 2; S is capped
+  at 1.5 x threshold so a cleared drift recovers in bounded time. Margin and threshold per
+  unit: the twin site's `drift_cusum` (docs/models.md section 4 for the values).
+
+For both: one alert when it starts ("raised") and one when it is back ("cleared"), not one
+every 5 s.
 """
 from __future__ import annotations
 
@@ -13,6 +23,15 @@ import math
 from typing import Any
 
 from argosec.siteconfig import machine_index, site_index
+
+CUSUM_CAP = 1.5          # S is capped at CUSUM_CAP x threshold
+CUSUM_CLEAR = 0.5        # cleared below CUSUM_CLEAR x threshold (hysteresis)
+
+
+def cusum_step(s: float, residual: float, margin: float, threshold: float, clip: float = math.inf) -> float:
+    """One CUSUM step on |residual| clipped at `clip` (the divergence threshold); the same law
+    runs in the gateway (alerts) and on the dashboard (curve)."""
+    return min(CUSUM_CAP * threshold, max(0.0, s + min(abs(residual), clip) - margin))
 
 
 class TwinMonitor:
@@ -27,22 +46,31 @@ class TwinMonitor:
         self.site = {m: i["site"] for m, i in idx.items()}
         # variables compared: same name and same unit on both sides, with a threshold
         self.compared: dict[str, dict[str, tuple[str, float]]] = {}
+        self.drift: dict[str, dict[str, tuple[float, float]]] = {}      # twin -> var -> (margin, threshold)
         for t, m in self.twin_of.items():
-            thr = sites[idx[t]["site"]].get("divergence_thresholds", {})
+            site = sites[idx[t]["site"]]
+            thr = site.get("divergence_thresholds", {})
+            cus = site.get("drift_cusum", {})
             mine, theirs = idx[t]["variables"], idx[m]["variables"]
             self.compared[t] = {v: (u, float(thr[u])) for v, u in mine.items()
                                 if theirs.get(v) == u and u in thr}
+            self.drift[t] = {v: (float(cus[u]["margin"]), float(cus[u]["threshold"]))
+                             for v, (u, _) in self.compared[t].items() if u in cus}
         self.last: dict[str, dict[str, tuple[float, int]]] = {}
         self.active: set[tuple[str, str]] = set()
+        self.cusum: dict[tuple[str, str], float] = {}
+        self.drifting: set[tuple[str, str]] = set()
 
     def observe(self, machine: str, values: dict[str, Any], ts_ms: int, now_ms: int) -> list[dict[str, Any]]:
         """Record a verified reading; return the alerts it triggers."""
         if machine not in self.twin_of and machine not in self.twins_of:
             return []
         mem = self.last.setdefault(machine, {})
+        fresh_vars = set()
         for k, v in values.items():
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
                 mem[k] = (float(v), ts_ms)
+                fresh_vars.add(k)
         pairs = ([(machine, self.twin_of[machine])] if machine in self.twin_of
                  else [(t, machine) for t in self.twins_of[machine]])
         out = []
@@ -60,7 +88,26 @@ class TwinMonitor:
                 elif abs(diff) <= thr and key in self.active:
                     self.active.discard(key)
                     out.append(self._alert("cleared", twin, real, var, unit, b[0], a[0], diff, thr, now_ms))
+                # CUSUM: one step per twin reading (the real side refreshes the comparison only)
+                if machine == twin and var in fresh_vars and var in self.drift.get(twin, {}):
+                    out += self._drift(twin, real, var, unit, b[0], a[0], diff, thr, now_ms)
         return out
+
+    def _drift(self, twin, real, var, unit, measured, simulated, diff, div_thr, now_ms) -> list[dict[str, Any]]:
+        margin, h = self.drift[twin][var]
+        key = (twin, var)
+        s = self.cusum[key] = cusum_step(self.cusum.get(key, 0.0), diff, margin, h, div_thr)
+        if s > h and key not in self.drifting:
+            self.drifting.add(key)
+            state = "raised"
+        elif s < CUSUM_CLEAR * h and key in self.drifting:
+            self.drifting.discard(key)
+            state = "cleared"
+        else:
+            return []
+        a = self._alert(state, twin, real, var, unit, measured, simulated, diff, h, now_ms)
+        a.update(type="twin_drift", cusum=round(s, 4), margin=margin)
+        return [a]
 
     def _alert(self, state, twin, real, var, unit, measured, simulated, diff, thr, now_ms) -> dict[str, Any]:
         return {"type": "twin_divergence", "state": state, "severity": "warning" if state == "raised" else "info",

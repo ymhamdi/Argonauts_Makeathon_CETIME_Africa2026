@@ -133,8 +133,9 @@ class Gateway:
             out.append(self._status(acc.machine, now))
         if acc.kind == "telemetry":
             for a in self.twin.observe(acc.machine, acc.verified.values, acc.verified.ts, int(now * 1000)):
-                log.warning("twin divergence %s: %s.%s twin %.3f vs measured %.3f (threshold %s %s)", a["state"],
-                            a["machine"], a["variable"], a["simulated"], a["measured"], a["threshold"], a["unit"])
+                log.warning("%s %s: %s.%s twin %.3f vs measured %.3f (threshold %s %s%s)", a["type"], a["state"],
+                            a["machine"], a["variable"], a["simulated"], a["measured"], a["threshold"], a["unit"],
+                            f", CUSUM {a['cusum']}" if "cusum" in a else "")
                 for site in dict.fromkeys((a["site"], a["twin_site"])):
                     out.append((self.subject(site, "alert"), _j(a)))
         return out

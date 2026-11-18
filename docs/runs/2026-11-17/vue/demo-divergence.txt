@@ -1,0 +1,5 @@
+      twin model biased by +4 degC on the hot tank
+PASS  twin_divergence RAISED
+      tank_hot_1.T_top: twin 53.928 vs measured 49.439 (threshold 2.0 degC)
+PASS  twin back in line: divergence CLEARED
+PASS  divergence (10 s)

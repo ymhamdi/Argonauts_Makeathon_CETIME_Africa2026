@@ -122,3 +122,45 @@ The simulated twin (`site3`) runs the same 4-layer rig model with its own parame
 (`UA_loss` +10 %, `UA_drive` −3 %), fed with the mirrored setpoints; it has no pumps, so
 it assumes pump duty 0.6 in `remote`. It stays within the divergence thresholds of
 `site3` (2 °C, 25 W, 0.3 L/min, 0.1) unless `demo.py divergence` biases it.
+
+### Twin residuals: divergence and drift (gateway `argogw/twin.py`)
+
+Residual r = twin − measured, per variable compared (same name and unit on both sides),
+values at most 15 s apart. Two detectors, both "raised" once and "cleared" once:
+
+| Detector | Rule | Catches |
+|---|---|---|
+| `twin_divergence` | \|r\| > divergence threshold (`divergence_thresholds`) | a jump: sensor fault, wrong plan, the `divergence` demo |
+| `twin_drift` (CUSUM) | S ← min(1.5·h, max(0, S + min(\|r\|, divergence threshold) − k)), one step per twin reading (5 s); raised when S > h, cleared when S < h/2 | a small residual that persists: fouling, a slow leak, a parameter (UA, COP) drifting, which never crosses the divergence threshold |
+
+**Parameters** (`site3.drift_cusum` in `site.json`), all with the same rule
+**k = ½ × divergence threshold, h = 12 × k**:
+
+| Unit | Divergence threshold | Margin k | Threshold h | Normal twin error measured live (17 Nov, 30 min, 3 sims) |
+|---|---|---|---|---|
+| °C | 2.0 | 1.0 | 12 | median 0.54, p95 0.66, max 0.70 (tank layers, pipe supply/return, cold tank) |
+| W | 25 | 12.5 | 150 | Q_drive median 1.6, max 6.4; Q_cold max 4.5; plan-change transients up to 115 W for 1–2 samples |
+| L/min | 0.3 | 0.15 | 1.8 | pipe flow max 0.018 |
+| ratio | 0.1 | 0.05 | 0.6 | duty 0, plan-change transients up to 0.38 for 1–2 samples |
+
+Why these values:
+
+* **Margin k above the normal error.** The twin is a model: it carries a steady error (0.5–0.7 °C
+  on every temperature here). k is 1.4× the largest normal error seen in °C, 2× in W, 8× in L/min,
+  so S stays at 0 in normal operation (5 min of the nominal simulator: no alert, tested in
+  `gateway/tests/test_twin.py`).
+* **h = 12 k gives readable delays.** Each step adds at most (divergence threshold − k) = k
+  (residual clipped), so the fastest drift alarm takes 12 twin readings = **60 s**; a residual at
+  75 % of the divergence threshold takes 24 readings = **2 min**, at 62.5 % **4 min**; under k,
+  never. Slower than the divergence alert on purpose: the CUSUM watches what stays *under* it.
+* **Clipping at the divergence threshold.** A plan change reaches the twin one sample after the
+  real board (mirrored setpoint), giving 1–2 samples of up to 115 W / 0.38 duty. Unclipped, two
+  of them would be a false drift; clipped they add at most 2k = h/6 (tested).
+* **Clear at h/2, cap 1.5 h.** Hysteresis (no raise/clear flapping around h, like the Peltier
+  gates), and a bounded recovery: back to the normal error (≈ 0.55 k in °C) a drift clears in
+  ≈ 70 s from h and at most ≈ 2.5 min from the cap.
+
+Demo: `python scripts\demo.py drift` biases the twin's hot tank by +1.2 °C (residual ≈ 1.75 °C,
+under the 2 °C divergence threshold): `twin_drift` raised after ≈ 1.5 min, no divergence; then
+the bias is removed and it clears. The dashboard (screen "Jumeau vs réel") draws S and h per
+variable with the same function (`argogw.twin.cusum_step`).
