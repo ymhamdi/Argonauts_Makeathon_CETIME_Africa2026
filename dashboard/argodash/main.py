@@ -68,6 +68,7 @@ async def files_loop(state: DashState, hub: Hub) -> None:
             state.planner_log(kind, S.read_planner_log(DEMO / "planner.log"))
             state.keeper_rejects(S.read_keeper_rejects(DEMO / "keeper.log"))
             state.demo_events_update(S.read_events(DEMO / "events.jsonl"))
+            state.sim24 = S.read_sim24(ROOT / S.SIM24)
             hub.changed()
         except Exception as e:  # noqa: BLE001
             log.warning("local files: %s", e)

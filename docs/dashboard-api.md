@@ -60,7 +60,7 @@ draw the tiles and the pipe; `twin_of` tells you which real machine each twin mi
 | `argonauts.<site>.proof.status` | batch or settlement proof state (§6) | every state change |
 | `argonauts.<site>.settlement` | pipe settlement, real (§7) | once per period, site1 and site2 |
 | `argonauts.<site>.settlement_sim` | twin settlement (§7) | once per period, **site3 only** |
-| `argonauts.<site>.alert` | `settlement_mismatch`, `twin_divergence`, `twin_drift` (§8) | when it happens |
+| `argonauts.<site>.alert` | `settlement_mismatch`, `twin_divergence`, `twin_drift`, `safety_trip` (§8) | when it happens |
 | `argonauts.<site>.security.reject` | rejected packet (§9) | every rejection |
 | `argonauts.<site>.<machine>.setpoint_request` | the planner's request (§10) | every decision (5 min) |
 | `argonauts.<site>.<machine>.setpoint` | the setpoint the board follows (§10) | on a change + every 10 s |
@@ -121,8 +121,12 @@ the twin's `drift_cusum` (section 8), the only change)
   flowmeter: `flow_rate` is absent or `null` (optional).
 * **Contract v4:** the hot tank has 4 layers (`T_top`, `T_upper`, `T_lower`, `T_bot`);
   optional, logged-only `pump_1.vib_rms` (m/s²) and `teg_1.V_teg` (V) may be absent.
+* **Rig as built (18 Nov):** `tank_hot_1.leak` (bool, optional): the drip-tray leak sensor,
+  show it as a safety light ("sec" / "FUITE"). The prototype has no heating element:
+  `heater_1.duty` is the command (it lights an LED), `P_heater` reads about 0 W.
 * **Heartbeat** (the raw signed packet, shown above) `values`: `{"mode": "remote"}` on the
-  real nodes: the STM32's control mode (§4); `{}` on the twin. Use it for the mode
+  real nodes: the STM32's control mode (§4); `{}` on the twin. In mode `safe` also the
+  reason: `{"mode": "safe", "trip": "leak" | "overheat"}`. Use it for the mode
   badge; the gateway's verdict on liveness and mode is `.status` (§4).
 * `source`: `"measured"` (site1/site2) or `"simulated"` (site3 twin, also on `*.verified`:
   verified means "checked", not "measured"). Show twin values as *predictions*, never as
@@ -146,9 +150,13 @@ Also published whenever `mode` changes.
 | `"remote"` | the controller's setpoints arrive (republished every 10 s) | normal (green) |
 | `"local_fallback"` | no valid setpoint for **60 s** (network cut, keeper down, or the planner silent for 15 min): the STM32 runs its own fixed schedule | warning: controller lost (amber) |
 | `"boot_safe"` | STM32 just started, no setpoint yet: heater 0, pumps 0.3, Peltier 0 | starting (grey) |
+| `"safe"` | safety trip of node 1 (`trip` in the status: `"leak"` = the drip-tray sensor is wet, `"overheat"` = `T_top` above `control.T_safe_trip` 55 °C): every actuator of the node at 0, **latched until a manual reset** (then `boot_safe`, then `remote`) | red **SAFE** badge with the reason, alert `safety_trip` |
 | `null` | never reported (the twin has no STM32) | nothing |
 
-All machines of a node report the same mode; show it once per site tile.
+All machines of a node report the same mode; show it once per site tile. In mode `safe` the
+status also carries `"trip": "leak" | "overheat"`. Node 2 has no safe trip of its own: when
+node 1 stops its pump, node 2's Peltier stops by its drive-flow gate (`P_peltier` 0 W) while
+node 2 stays `remote`.
 
 ## 5. Record (verified period summary, real sites only)
 
@@ -384,7 +392,17 @@ that stays **under** the divergence threshold but above the twin's normal error
   "margin": 1.0
 }
 ```
-Per variable, one step per twin reading (5 s):
+Safety trip (`argonauts.site1.alert`): node 1's STM32 latched mode `safe`
+```json
+{"type": "safety_trip", "state": "raised", "severity": "critical", "site": "site1", "device": "esp32-01",
+ "reason": "leak", "mode": "safe", "ts": 1794821945000}
+```
+`reason`: `"leak"` | `"overheat"` (the heartbeat's `trip`; `"unknown"` if a board sent none).
+Once when the node enters `safe` (`"critical"`), once `"cleared"` (`"severity": "info"`,
+`mode` = the mode it reports after the manual reset, usually `"boot_safe"`). Show it red,
+with the reason; it stays active until `"cleared"`.
+
+Twin drift, per variable, one step per twin reading (5 s):
 `cusum ← min(1.5·threshold, max(0, cusum + min(|diff|, divergence threshold) − margin))`;
 `"raised"` when `cusum > threshold`, `"cleared"` (`"severity": "info"`) when `cusum < threshold / 2`.
 Here `threshold` is the CUSUM threshold (unit × samples), not the divergence threshold; `margin`
@@ -455,7 +473,10 @@ Until then it shows "en attente des données du planificateur" (edge_ai does not
 ## 11. Checklist for the dashboard
 
 - 3 site tiles (`site3` visibly marked as *digital twin*), machines online/offline from `.status`,
-  and the node's control **mode** badge (`remote` / `local_fallback` / `boot_safe`, §4) on site1 and site2.
+  and the node's control **mode** badge (`remote` / `local_fallback` / `boot_safe` / `safe`, §4) on site1 and site2;
+  `safe` = red badge with the reason (`trip`) and the `safety_trip` alert.
+- The 24 h simulation panel (`edge_ai/results/2026-11-16_v4/summary.json`, MPC vs fixed plan) is
+  labelled **simulation, not a measurement** and never mixed with live values or totals.
 - Pipe `pipe_12`: last settlement (`e_sent_kwh`, `e_received_kwh`, `loss_pct`, status colour).
 - Twin vs reality: plot twin and measured telemetry of each `twin_of` pair; show `twin_divergence` and
   `twin_drift` alerts (with the CUSUM curve and its threshold).

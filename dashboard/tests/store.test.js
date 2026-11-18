@@ -160,3 +160,17 @@ test("nearest sample within a tolerance", () => {
   const r = { t: [10, 20, 30], rows: [{ a: 1 }, { a: 2 }, { a: 3 }] };
   assert.deepStrictEqual(S.nearest(r, [9, 21, 50], (x) => x.a, 5), [1, 2, null]);
 });
+
+test("mode safe: red site status, French alert text with the reason, timeline entry", () => {
+  const c = { machines: { a: { site: "site1" } } };
+  const st = { machines: { a: { online: true } }, sites: { site1: { mode: { mode: "safe", trip: "leak" } } } };
+  assert.strictEqual(S.siteStatus(st, c, "site1"), "safe");
+  assert.strictEqual(S.MODE_FR.safe.tone, "warning");
+  const up = { type: "safety_trip", state: "raised", severity: "critical", site: "site1", device: "esp32-01", reason: "leak", mode: "safe", ts: 1 };
+  assert.match(S.alertText(up), /ARRÊT DE SÉCURITÉ site1 : fuite détectée/);
+  assert.match(S.alertText({ ...up, reason: "overheat" }), /surchauffe du ballon/);
+  assert.match(S.alertText({ ...up, state: "cleared", severity: "info", mode: "boot_safe" }), /sorti du mode SAFE/);
+  assert.strictEqual(S.alertTone(up), "warning");
+  assert.strictEqual(S.alertSource(up), "sécurité (SAFE)");
+  assert.match(S.alertTech(up), /esp32-01 · mode safe · leak/);
+});

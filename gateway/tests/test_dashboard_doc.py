@@ -36,7 +36,7 @@ def key_of(d):
         return "record"
     if d.get("kind") in ("batch", "settlement"):
         return f"proof:{d['kind']}"
-    if d.get("type") in ("settlement_mismatch", "twin_divergence", "twin_drift"):
+    if d.get("type") in ("settlement_mismatch", "twin_divergence", "twin_drift", "safety_trip"):
         return d["type"]
     if "body" in d:
         return "envelope"
@@ -73,6 +73,10 @@ def published(settings, devices):
     reply, pubs = keeper.request("argonauts.site1.heater_1.setpoint_request", json.dumps(request).encode(),
                                  int(T0 * 1000))
     out += [request, reply] + [json.loads(p) for _, p in pubs]
+    # a safety trip: node 1's STM32 reports mode safe (leak) in its heartbeat
+    out += [json.loads(p) for _, p in gw.on_message("argonauts.site1.heater_1.heartbeat", devices.env(
+        "esp32-01", "heater_1", T0 + 125, {"mode": "safe", "trip": "leak"}), now=T0 + 125)
+            if json.loads(p).get("type") == "safety_trip"]
     e = devices.env("esp32-01", "heater_1", T0 + 130, {"P_heater": 290.0})
     gw.on_message("argonauts.site1.heater_1.telemetry", e, now=T0 + 130)
     out += [json.loads(p) for _, p in gw.on_message("argonauts.site1.heater_1.telemetry", e, now=T0 + 130)]
@@ -87,7 +91,7 @@ def test_every_doc_example_has_exactly_the_published_fields(settings, devices):
             inner = msg["settlement" if "settlement" in msg else "record"]
             real.setdefault(key_of(msg) + ":inner", set(inner))
     examples = doc_examples()
-    assert len(examples) == 14
+    assert len(examples) == 15
     seen = set()
     for ex in examples:
         k = key_of(ex)

@@ -144,6 +144,11 @@
     if (!md) return `<span class="tag">mode : ${S.WAIT}</span>`;
     const x = S.MODE_FR[md] || { text: md, tone: "muted" };
     const o = S.siteOnline(state, contract, site);
+    if (md === "safe" && !(o.known && o.on === 0)) {
+      const trip = state.sites[site].mode.trip;
+      return badge(`SAFE · ${S.TRIP_FR[trip] || trip || "arrêt de sécurité"}`, "warning", true) +
+        ` <span class="muted">tout à 0, verrouillé jusqu'au reset</span>`;
+    }
     if (o.known && o.on === 0) {
       const last = S.siteLastSeen(state, contract, site);
       return badge(`STM32 injoignable (dernier mode : ${x.text})`, "warning") + (last ? ` <span class="muted">dernière valeur ${S.ago(last, state.now)}</span>` : "");
@@ -380,6 +385,7 @@
     const out = { site1: false, site2: false, site3: null, gw: false, pipe: false, hedera: false };
     for (const a of state.active || []) {
       if (a.type === "cutoff_tripped") out[a.site || "site1"] = true;
+      if (a.type === "safety_trip" && a.site in out) out[a.site] = true;
       if (a.type === "twin_divergence") out.site3 = "alert";
       if (a.type === "twin_drift" && out.site3 !== "alert") out.site3 = "drift";
     }
@@ -401,7 +407,7 @@
   function siteNodeUpdate(site, tank, vars, colorFn, valueVar, alerts) {
     const g = $("n-" + site);
     const st = S.siteStatus(state, contract, site);
-    nodeClass(g, alerts[site] ? "alert" : st === "unknown" ? "offline" : st);
+    nodeClass(g, alerts[site] || st === "safe" ? "alert" : st === "unknown" ? "offline" : st);
     const v = L(tank);
     vars.forEach((name, k) => {
       const x = v ? v[name] : null;
@@ -412,7 +418,7 @@
     const md = ((state.sites[site] || {}).mode || {}).mode;
     const stale = staleAgo(site);
     setText("c-" + site, stale !== null ? "dernière valeur" : site === "site1" ? "haut de cuve" : "eau froide");
-    setText("s-" + site, { online: "● en ligne", local: "● mode local", offline: "● hors ligne", unknown: S.WAIT.split(" ")[0] + "…" }[st]);
+    setText("s-" + site, { online: "● en ligne", local: "● mode local", safe: "● SAFE", offline: "● hors ligne", unknown: S.WAIT.split(" ")[0] + "…" }[st]);
     setText("m-" + site, stale !== null ? stale : md ? (S.MODE_FR[md] || { text: md }).text.split(" (")[0] : "");
     const o = S.siteOnline(state, contract, site);
     const lines = [`${site} · carte physique (STM32) · ${o.on}/${o.total} machines en ligne`];
@@ -709,7 +715,10 @@
     const act = state.active || [];
     $("alert-active").innerHTML = act.length ? act.map((a) => alertLi(a, true)).join("") : `<li class="tone-muted"><span></span><span>aucune alerte active</span></li>`;
     const ev = state.demo_events || [];
-    const EV = { start: "démarrage de la pile", sim: "nœuds simulés lancés", tamper: "démo falsification", overclaim: "démo surdéclaration (site1)", netcut: "démo coupure réseau", divergence: "démo divergence du jumeau", drift: "démo dérive lente du jumeau", badconfig: "démo configuration invalide", step: "étape" };
+    const EV = { start: "démarrage de la pile", sim: "nœuds simulés lancés", tamper: "démo falsification", overclaim: "démo surdéclaration (site1)", netcut: "démo coupure réseau", divergence: "démo divergence du jumeau", drift: "démo dérive lente du jumeau", badconfig: "démo configuration invalide", step: "étape",
+      jury_start: "jury : démarrage (cartes en REMOTE)", jury_act1: "jury : acte 1, fonctionnement normal", jury_tamper: "jury : falsification de la base",
+      jury_netcut: "jury : coupure réseau du nœud 1", jury_leak: "jury : fuite détectée, mode SAFE", jury_overheat: "jury : surchauffe, mode SAFE",
+      jury_reset: "jury : remise à zéro (reset, ballon à 54 °C)", jury_all: "jury : répétition complète" };
     $("demo-events").innerHTML = ev.length
       ? ev.map((e) => `<li><time>${S.time(e.ts)}</time><span>${esc(EV[e.kind] || e.kind)}${e.phase ? " : " + esc(e.phase) : ""}${e.detail ? ` <span class="muted">${esc(e.detail)}</span>` : ""}</span></li>`).join("")
       : `<li><span></span><span class="muted">aucune étape de démo lancée</span></li>`;
@@ -756,6 +765,26 @@
             <div class="muted" style="font-size:14px">résolu en ${S.num(x.solve_s, 2)}${NB}s${rules.length ? " · règles : " + esc(rules.join(", ")) : ""}${slack.length ? " · marges : " + esc(slack.join(", ")) : ""}</div></span></li>`;
         }).join("")}</ul>`
       : `<span class="muted">${pl.kind === "edge_ai" ? S.WAIT : "pas de journal MPC (planificateur : " + esc(kind) + ")"}</span>`);
+    renderSim24();
+  }
+
+  /** edge_ai 24 h run (edge_ai/results/2026-11-16_v4/summary.json): a SIMULATION, never mixed
+   * with the measured values; labelled as such. Nothing shown if the file is missing. */
+  function renderSim24() {
+    const s = state.sim24;
+    if (!s) {
+      $("ia-modes").innerHTML = `<h2 class="label">Simulation 24 h</h2><span class="muted">résultat de simulation absent (edge_ai/results/2026-11-16_v4/summary.json)</span>`;
+      return;
+    }
+    const kwh = (wh) => S.num(wh / 1000, 2) + NB + "kWh";
+    $("ia-modes").innerHTML = `<h2 class="label">Simulation 24 h : MPC vs planning fixe ${badge("SIMULATION, PAS UNE MESURE", "sim", true)}</h2>
+      <div class="kpis">
+        ${kpi("Électricité (MPC)", (s.saving_pct > 0 ? "−" : "+") + S.num(Math.abs(s.saving_pct), 0) + NB + "%", `${kwh(s.energy_wh.mpc)} au lieu de ${kwh(s.energy_wh.fixed)} (planning fixe)`, "tone-ok")}
+        ${kpi("Coût (tarif fictif)", (s.cost_saving_pct > 0 ? "−" : "+") + S.num(Math.abs(s.cost_saving_pct), 0) + NB + "%", esc(s.tariff || ""), "small")}
+        ${kpi("Confort (dans la bande)", S.num((s.in_band_pct || {}).mpc, 0) + NB + "%", "chaud et froid, " + S.num(s.hours, 0) + NB + "h", "small")}
+        ${kpi("Ballon chaud max (MPC)", S.num((s.T_top_max || {}).mpc, 1) + NB + "°C", "borne dure " + esc(contract.control.T_max_mpc) + NB + "°C", "small")}
+      </div>
+      <p class="muted" style="font-size:14px;margin-top:8px">Simulation (${esc(s.track || "PlantSim")}, ${esc(s.t0_utc || "")}) sur le banc de conception v4 : ces chiffres ne viennent PAS des cartes et n'entrent dans aucun total, preuve ou règlement. <span class="mono">${esc(s.command || "")}</span></p>`;
   }
 
   // ------------------------------------------------------------------ f. twin vs real
@@ -868,10 +897,14 @@
         return `<div style="background:${tempColor(x)}">${S.isNum(x) ? S.num(x, 1) : "—"}<span>${S.varLabel(v)}</span></div>`;
       }).join("");
       const cut = L("heater_1") ? L("heater_1").cutoff_tripped : undefined;
+      const leak = t ? t.leak : undefined;                  // optional drip-tray sensor (prototype)
+      const ph = L("heater_1") ? L("heater_1").P_heater : null;
+      const virt = S.isNum(ph) && ph < 1 && S.isNum((L("heater_1") || {}).duty) && L("heater_1").duty > 0;
       return `<div class="panel synth ${off ? "off" : ""} mode-${md}">${head("source de chaleur")}
         <div class="strat"><div class="layers" title="tank_hot_1 : 4 couches (°C)">${layers}</div>
           <div class="kpis" style="flex:1">
-            ${kpi("Chauffage (heater_1)", val("heater_1", "P_heater"), "consigne " + (val("heater_1", "duty") || "—"))}
+            ${kpi("Chauffage (heater_1)", val("heater_1", "P_heater"), "consigne " + (val("heater_1", "duty") || "—") + (virt ? " · LED seulement (prototype sans résistance)" : ""))}
+            ${leak === undefined ? "" : kpi("Capteur de fuite", leak ? "FUITE" : "sec", "bac sous le thermos", leak ? "tone-warning" : "small")}
             ${kpi("Thermostat KSD301", cut === undefined ? null : cut ? "OUVERT" : "fermé", "coupe seul à 60" + NB + "°C", cut ? "tone-warning" : "small")}
             ${kpi("Pompe 1 débit", val("pump_1", "flow_rate", 2), "de meter_out_1 · consigne " + (val("pump_1", "duty") || "—"))}
             ${kpi("Ambiante (ambient_1)", val("ambient_1", "T_amb"), null, "small")}

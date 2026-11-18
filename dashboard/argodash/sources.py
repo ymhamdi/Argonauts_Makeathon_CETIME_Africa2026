@@ -270,6 +270,33 @@ def read_events(path: Path, n: int = 40) -> list[dict]:
     return out[-n:]
 
 
+SIM24 = Path("edge_ai") / "results" / "2026-11-16_v4" / "summary.json"
+
+
+def read_sim24(path: Path) -> dict | None:
+    """The edge_ai 24 h simulation (PlantSim in-process, fixed plan vs MPC): a SIMULATION,
+    never a measurement. Only the numbers the panel shows, None if the file is missing or
+    has no fixed + mpc runs."""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        runs = {r["policy"]: r for r in d["runs"] if float(r.get("theta_scale", 1.0)) == 1.0}
+        fixed, mpc = runs["fixed"]["metrics"], runs["mpc"]["metrics"]
+        ef, em = float(fixed["energy_Wh"]["total"]), float(mpc["energy_Wh"]["total"])
+        cf, cm = float(fixed["cost"]["tariff"]), float(mpc["cost"]["tariff"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return {"source": str(path.as_posix()), "kind": "simulation", "hours": d.get("hours"), "t0_utc": d.get("t0_utc"),
+            "track": (d.get("provenance") or {}).get("track"), "tariff": d.get("tariff"), "command": d.get("command"),
+            "energy_wh": {"fixed": round(ef, 1), "mpc": round(em, 1)},
+            "saving_pct": round((ef - em) / ef * 100, 1) if ef else None,
+            "cost": {"fixed": round(cf, 3), "mpc": round(cm, 3)},
+            "cost_saving_pct": round((cf - cm) / cf * 100, 1) if cf else None,
+            "in_band_pct": {p: round(100 * r["metrics"]["in_band_s"]["both"] / r["metrics"]["time_s"], 1)
+                            for p, r in runs.items() if p in ("fixed", "mpc")},
+            "T_top_max": {p: round(float(r["metrics"]["T_top_max"]), 2) for p, r in runs.items()
+                          if p in ("fixed", "mpc")}}
+
+
 # ---------------------------------------------------------------------------- verifier
 class Verifier:
     """security/verify.py on the live database (read-only), against the Hedera mirror node:

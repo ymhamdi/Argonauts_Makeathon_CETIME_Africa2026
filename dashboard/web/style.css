@@ -1290,6 +1290,10 @@ a {
 .synth.mode-local_fallback {
   border-top-color: var(--caution);
 }
+.synth.mode-safe {
+  border-top-color: var(--warning);
+  box-shadow: inset 0 0 0 2px var(--warning);
+}
 .synth.twin {
   border: 2px dashed var(--sim);
   border-top-width: 4px;

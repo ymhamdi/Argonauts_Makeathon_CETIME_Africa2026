@@ -342,3 +342,29 @@ def test_twin_gap_pairs_readings_of_the_same_window_only(st):
                   env("twin_heater_1", {"P_heater": twin}, t, t, "esp32-03", "simulated"))
     diffs = [v["P_heater"] for _, v in st.series["gap:twin_heater_1"] if "P_heater" in v]
     assert diffs == [pytest.approx(0.6), pytest.approx(0.4)]
+
+
+def test_mode_safe_with_its_trip_and_the_safety_trip_alert_stays_active_until_cleared(st):
+    hb = {"v": 1, "kid": "esp32-01", "sig": "x",
+          "body": json.dumps({"device": "esp32-01", "machine": "pump_1", "seq": 1, "ts": T0,
+                              "values": {"mode": "safe", "trip": "leak"}})}
+    st.handle("argonauts.site1.pump_1.heartbeat", hb, T0)
+    assert st.summary()["sites"]["site1"]["mode"] == {"mode": "safe", "rx": T0, "trip": "leak"}
+    up = {"type": "safety_trip", "state": "raised", "severity": "critical", "site": "site1", "device": "esp32-01",
+          "reason": "leak", "mode": "safe", "ts": T0}
+    assert st.handle("argonauts.site1.alert", up, T0)
+    s = st.summary()
+    assert [a["type"] for a in s["active"]] == ["safety_trip"] and s["alerts"][0]["reason"] == "leak"
+    st.handle("argonauts.site1.alert", {**up, "state": "cleared", "severity": "info", "mode": "boot_safe",
+                                        "ts": T0 + 60_000}, T0 + 60_000)
+    s = st.summary()
+    assert s["active"] == [] and [a["state"] for a in s["alerts"]] == ["cleared", "raised"]
+
+
+def test_sim24_panel_reads_the_edge_ai_summary_and_says_it_is_a_simulation():
+    from argodash.sources import SIM24, read_sim24
+    s = read_sim24(ROOT / SIM24)
+    assert s["kind"] == "simulation" and s["hours"] == 24.0
+    assert s["energy_wh"]["mpc"] < s["energy_wh"]["fixed"]
+    assert round(s["saving_pct"]) == 21                      # 5645 Wh -> 4463 Wh: -21 % electricity
+    assert read_sim24(ROOT / "nope.json") is None            # missing: nothing invented
