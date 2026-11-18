@@ -9,8 +9,10 @@
  *   remote          a valid setpoint less than ttl_s ago (capped at setpoint_timeout_s, 60 s:
  *                   a frame can shorten the timeout, never lengthen it): the setpoints; an actuator
  *                   without one yet keeps its boot-safe duty
- *   local_fallback  no valid setpoint for ttl_s: the local fixed schedule
- *                   (heater 0.6 / Peltier 0.25, pumps 0.6). The next valid setpoint -> remote.
+ *   local_fallback  no valid setpoint for ttl_s: the local thermostat schedule, pumps 0.6;
+ *                   node 1 heater 1.0 at T_top <= 50 degC, 0 from 53 degC; node 2 Peltier 0.5
+ *                   from T_cold >= 12 degC, 0 at 10 degC (hysteresis, same sensors as the
+ *                   interlocks; docs/uart.md section 5.2). The next valid setpoint -> remote.
  *                   Only a reset returns to boot_safe.
  * Interlocks win in every mode, after the mode's duty (section 5):
  *   node 1 heater   0 while cutoff_tripped (KSD301 status; the KSD301 itself cuts the power,
@@ -40,7 +42,8 @@ enum { CTL_MAIN = 0, CTL_PUMP = 1 }; /* actuators: machine_idx 0 (heater_1 | chi
 typedef struct {
     ctl_node node;
     double boot_duty[2];     /* duty_boot_safe: main 0, pump 0.3 */
-    double fallback_duty[2]; /* local fixed schedule: heater 0.6 | Peltier 0.25, pump 0.6 */
+    double fallback_duty[2]; /* local_fallback: main actuator while its band is on (heater 1.0 | Peltier 0.5), pump 0.6 */
+    double fb_lo, fb_hi;     /* the band: node 1 T_top 50 / 53 degC (on / off), node 2 T_cold 10 / 12 degC (off / on) */
     double max_duty[2];      /* the node's own limit (1.0) */
     uint32_t timeout_ms;     /* control.setpoint_timeout_s, used when a setpoint carries ttl_s 0 */
     double t_clamp, clamp_release_k;     /* node 1: 59, 2 */
@@ -64,6 +67,7 @@ typedef struct {
     bool has_sp[2];
     double sp[2];
     bool main_inhibit;     /* heater clamp (node 1) / Peltier gate (node 2), latched with hysteresis */
+    bool fb_on;            /* local_fallback thermostat band of the main actuator */
     ctl_inputs in;         /* last inputs seen */
     double applied[2];     /* duties actually applied (to the PWM, and in the telemetry frame) */
 } ctl_state;
