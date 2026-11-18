@@ -104,11 +104,17 @@ def permissions(dep: dict) -> dict[str, dict]:
                     for x in ("*.telemetry", "*.heartbeat", "*.verified", "*.status", "security.reject")],
         },
     }
+    by_id = {m["id"]: m for s in dep["sites"] for m in s["machines"]}
     for kid, machines in device_machines(dep).items():
+        # a twin board also reads the verified telemetry of the real ACTUATORS it mirrors: their
+        # applied duty is its input when no plan reaches it (local_fallback); nothing else
+        mirrored = [by_id[m]["twin_of"] for m in machines
+                    if by_id[m].get("twin_of") and "duty" in _type_variables(dep, by_id[by_id[m]["twin_of"]])]
         users[kid] = {
             "types": ["MQTT"],
             "pub": [f"argonauts.{machine_site[m]}.{m}.{k}" for m in machines for k in ("telemetry", "heartbeat")],
-            "sub": [f"argonauts.{machine_site[m]}.{m}.setpoint" for m in machines],
+            "sub": [f"argonauts.{machine_site[m]}.{m}.setpoint" for m in machines]
+                   + [f"argonauts.{machine_site[r]}.{r}.verified" for r in mirrored],
         }
     return users
 

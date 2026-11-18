@@ -393,6 +393,13 @@ W: 12.5 / 150, L/min: 0.15 / 1.8, ratio: 0.05 / 0.6). A residual exactly at the 
 threshold is flagged in 60 s, one at 75 % of it in 2 min, one under the margin never (why:
 `docs/models.md` §4). The dashboard draws the same CUSUM from the verified values.
 
+**Twin in `local_fallback`.** When a board runs on its own (no plan), its thermostat decides its
+duty. Then:
+- **The twin's input:** the twin takes the duty the board applies, read from the board's verified telemetry (one 5 s window late), instead of running a second thermostat on its own predicted temperatures.
+- **Not compared:** that actuator's `duty` and electrical power (`P_heater`, `P_peltier`) are not predictions then, so the gateway does not compare them; it learns the mode from the heartbeats.
+- **Still compared:** temperatures, flows and heat, the CUSUM included.
+- **Order:** the boards publish each machine's heartbeat before its telemetry, so the gateway knows the mode before it compares that window. If a divergence was raised just before, the mode change clears it, with `reason` set.
+
 **`descaling`** (the planner's health alert, `edge_ai/health.py`, published by the planner, not the
 gateway, on `argonauts.<site>.alert` with `--publish-alerts`; `infra/gen_auth.py` lets it publish
 there only for the measured sites that have a chiller: `site2`). It is raised when the chiller's

@@ -416,3 +416,43 @@ def test_a_local_fallback_period_is_metered():
                          "body": make_body(kid_of[meter], meter, i + 1, t * 1000, v[meter], "measured")})
     st = build_settlement(p, DEP, t0, 60, sent, recv)
     assert st["status"] == "ok" and st["sent"]["below_range"] == st["received"]["below_range"] == 0
+
+
+@pytest.mark.parametrize("network", [False, True])
+def test_twin_follows_the_boards_applied_duty_in_local_fallback_no_false_divergence(network):
+    """The controller is gone: the boards and the twin all fall back. The boards run their own
+    thermostat; the twin must not run a second one on its own predicted temperatures (it would
+    switch at other moments: false divergences on duty, power and temperatures). It takes the
+    duty the board applies, from its signed telemetry: directly when the boards are simulated in
+    this process, over MQTT (observe_real_duty) when they are elsewhere (demo.py sim --real),
+    one window late. The gateway's TwinMonitor (told the boards' modes by their heartbeats) sees
+    no divergence from the cut to 20 min later: temperatures and heat track, and the duty and
+    power the boards decide themselves are not compared in local_fallback."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "gateway"))
+    from argogw.twin import TwinMonitor
+
+    s = sim(plan=None, seed=4)
+    if network:
+        s.twin_input = "network"
+    s.window(START)
+    for m in ("heater_1", "pump_1", "chiller_1", "pump_2"):            # one plan, mirrored like the keeper
+        for target in (m, *s.twins_of.get(m, ())):
+            s.setpoint(target, DEMO_PLAN[m], START)
+    mon = TwinMonitor(DEP)
+    raised, fallback_seen, switched = [], False, set()
+    for k in range(1, 240):                                             # 20 min of 5 s windows
+        t = START + 5 * k
+        w = s.window(t)
+        if network:                                                     # what the twin's MQTT login reads
+            for m in ("heater_1", "chiller_1"):
+                s.observe_real_duty(m, w[m]["duty"], t)
+        modes = set(s.modes().values())
+        fallback_seen |= modes == {"local_fallback"}
+        switched.add(w["heater_1"]["duty"])
+        for m, dev in s.board_of.items():                               # the heartbeats' mode, as the gateway
+            if not IDX[m].get("twin_of"):
+                mon.set_mode(m, s.modes()[dev])
+        for m, vals in w.items():
+            raised += [a for a in mon.observe(m, vals, t * 1000, t * 1000) if a["state"] == "raised"]
+    assert fallback_seen and {0.0, FALLBACK["heater"]} <= switched     # the thermostat really switched
+    assert raised == [], [(a["type"], a["machine"], a["variable"], round(a["diff"], 2)) for a in raised[:5]]

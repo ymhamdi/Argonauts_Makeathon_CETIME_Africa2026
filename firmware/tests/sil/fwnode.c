@@ -23,7 +23,7 @@
  *   J <machine> <json>      a message received on argonauts/<site>/<machine>/setpoint
  * stdout:
  *   D <main> <pump> <mode>  after every S: the duties the STM32 applies (its PWM outputs)
- *   P <topic> <envelope>    after W, one line per signed packet (telemetry then heartbeat)
+ *   P <topic> <envelope>    after W, one line per signed packet (heartbeat then telemetry)
  *   E <packets> <gate>      end of the window: packets signed, publish gate (ok | ...)
  *   A <setpoint_id> <status> <applied>  the STM32's ack, as the ESP32 decodes it (applied -1 = missing)
  *   R <machine> <reason>    a setpoint the ESP32 refused (node_logic.c)
@@ -171,9 +171,11 @@ static void cmd_window(char *p)
         bool have_hb = win_heartbeat_json(frames, mode, hb, sizeof hb);
         for (uint8_t i = 0; i < NODE->n_machines; i++) {   /* site.json order, like the boards */
             const char *mach = NODE->machines[i];
+            /* the heartbeat (the mode) BEFORE the telemetry: the gateway must know a board is in
+             * local_fallback before it compares that window's duty with the twin */
+            if (have_hb) sign_and_print(mach, "heartbeat", seq + used++, unix_ms, hb);
             for (size_t j = 0; j < k; j++)
                 if (!strcmp(m[j].machine, mach)) sign_and_print(mach, "telemetry", seq + used++, unix_ms, m[j].json);
-            if (have_hb) sign_and_print(mach, "heartbeat", seq + used++, unix_ms, hb);
         }
         if (dropped) printf("X dropped %zu\n", dropped);
     }

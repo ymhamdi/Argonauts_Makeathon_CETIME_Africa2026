@@ -72,6 +72,36 @@ class TwinMonitor:
         self.cusum: dict[tuple[str, str], float] = {}
         self.cusum_ts: dict[tuple[str, str], int] = {}                 # signed ts of the last twin reading stepped
         self.drifting: set[tuple[str, str]] = set()
+        # local_fallback: no plan reaches the twin; each board's own thermostat decides its duty and
+        # the twin can only copy it from the board's signed telemetry, one 5 s window late. Those
+        # decided variables (the actuator's duty and its electrical power) are not predictions then
+        # and are not compared; everything physical (temperatures, flows, heat) still is.
+        self.mode: dict[str, str] = {}
+        self.decided: dict[str, set[str]] = {
+            m: {v for v, u in i["variables"].items() if v == "duty" or (u == "W" and v.startswith("P_"))}
+            for m, i in idx.items() if "duty" in i["variables"] and not i["twin_of"]}
+
+    def set_mode(self, machine: str, mode: Any, now_ms: int = 0) -> list[dict[str, Any]]:
+        """The board's control mode, from its heartbeat (remote | local_fallback | boot_safe).
+        Entering local_fallback clears a divergence still active on a variable the board now decides
+        itself (raised just before: e.g. the first fallback window's telemetry reached the gateway
+        before the heartbeat saying so): it is no longer compared, so it must not stay raised."""
+        if not isinstance(mode, str):
+            return []
+        before, self.mode[machine] = self.mode.get(machine), mode
+        out: list[dict[str, Any]] = []
+        if mode == "local_fallback" and before != mode:
+            for twin in self.twins_of.get(machine, ()):
+                for var in sorted(self.decided.get(machine, set()) & set(self.compared.get(twin, {}))):
+                    if (twin, var) in self.active:
+                        self.active.discard((twin, var))
+                        unit, thr = self.compared[twin][var]
+                        a = self.last.get(twin, {}).get(var, (float("nan"), 0))[0]
+                        b = self.last.get(machine, {}).get(var, (float("nan"), 0))[0]
+                        alert = self._alert("cleared", twin, machine, var, unit, b, a, a - b, thr, now_ms)
+                        alert["reason"] = "local_fallback: decided by the board's own thermostat, not compared"
+                        out.append(alert)
+        return out
 
     def observe(self, machine: str, values: dict[str, Any], ts_ms: int, now_ms: int) -> list[dict[str, Any]]:
         """Record a verified reading; return the alerts it triggers."""
@@ -88,6 +118,8 @@ class TwinMonitor:
         out = []
         for twin, real in pairs:
             for var, (unit, thr) in self.compared[twin].items():
+                if self.mode.get(real) == "local_fallback" and var in self.decided.get(real, ()):
+                    continue                    # decided by the board's own thermostat: not a prediction
                 a = self.last.get(twin, {}).get(var)
                 b = self.last.get(real, {}).get(var)
                 if a is None or b is None or abs(a[1] - b[1]) > self.pair_ms:
@@ -101,7 +133,8 @@ class TwinMonitor:
                     self.active.discard(key)
                     out.append(self._alert("cleared", twin, real, var, unit, b[0], a[0], diff, thr, now_ms))
                 # CUSUM: one step per twin reading, at its first comparison
-                if var in self.drift.get(twin, {}) and a[1] > self.cusum_ts.get(key, -1)                         and var in fresh_vars:
+                if (var in self.drift.get(twin, {}) and var in fresh_vars
+                        and a[1] > self.cusum_ts.get(key, -1)):
                     self.cusum_ts[key] = a[1]
                     out += self._drift(twin, real, var, unit, b[0], a[0], diff, thr, now_ms)
         return out

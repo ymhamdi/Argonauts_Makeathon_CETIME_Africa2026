@@ -23,7 +23,12 @@ def test_least_privilege_per_device():
     assert sorted(e3["pub"]) == sorted(f"argonauts.site3.{m}.{k}" for m in SITE3 for k in ("telemetry", "heartbeat"))
     for kid, own in (("esp32-01", "site1"), ("esp32-02", "site2"), ("esp32-03", "site3")):
         subjects = p[kid]["pub"] + p[kid]["sub"]
-        assert all(s.startswith(f"argonauts.{own}.") for s in subjects), kid
+        assert all(s.startswith(f"argonauts.{own}.") for s in p[kid]["pub"]), kid     # publishes: own site only
+        outside = [s for s in p[kid]["sub"] if not s.startswith(f"argonauts.{own}.")]
+        # the ONE exception: the twin board reads the VERIFIED telemetry of the real actuators it
+        # mirrors (their applied duty is its input in local_fallback); real boards read nothing else
+        assert sorted(outside) == (["argonauts.site1.heater_1.verified", "argonauts.site2.chiller_1.verified"]
+                                   if kid == "esp32-03" else []), kid
         assert not any("*" in s or ">" in s for s in subjects), kid
 
 
