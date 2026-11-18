@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-labelledby="t d">
+  <title id="t">Proof chain</title>
+  <desc id="d">Every 5 seconds the board signs a packet and the gateway checks it; a bad packet goes to security.reject, a good one into the period's record. Every period the records form a Merkle batch whose root is anchored on Hedera, and anyone can recompute it with verify.py: UNTOUCHED or TAMPERED.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#59636e"/>
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#cf222e"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .row { font-size: 13px; font-weight: 600; fill: #59636e; letter-spacing: .06em; }
+    .h { font-size: 17px; font-weight: 600; }
+    .s { font-size: 13.5px; fill: #59636e; }
+    .box { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.5; }
+    .ok { fill: #1a7f37; font-weight: 700; }
+    .bad { fill: #cf222e; font-weight: 700; }
+    .line { stroke: #59636e; stroke-width: 2; fill: none; }
+  </style>
+  <rect x="1" y="1" width="958" height="388" rx="14" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+
+  <text class="row" x="32" y="40">EVERY 5 S</text>
+  <rect class="box" x="32" y="56" width="260" height="96" rx="10"/>
+  <rect x="32" y="56" width="6" height="96" rx="3" fill="#e8692e"/>
+  <text class="h" x="54" y="86">1 · The board signs</text>
+  <text class="s" x="54" y="110">ESP32, Ed25519 over the exact</text>
+  <text class="s" x="54" y="130">bytes of the body, seq in NVS</text>
+
+  <rect class="box" x="350" y="56" width="260" height="96" rx="10"/>
+  <rect x="350" y="56" width="6" height="96" rx="3" fill="#0969da"/>
+  <text class="h" x="372" y="86">2 · The gateway checks</text>
+  <text class="s" x="372" y="110">signature, kid ↔ machine, replay,</text>
+  <text class="s" x="372" y="130">clock, values against the contract</text>
+
+  <rect class="box" x="668" y="56" width="260" height="96" rx="10"/>
+  <rect x="668" y="56" width="6" height="96" rx="3" fill="#0969da"/>
+  <text class="h" x="690" y="86">3 · One record per period</text>
+  <text class="s" x="690" y="110">per machine; only verified data</text>
+  <text class="s" x="690" y="130">is republished (*.verified)</text>
+
+  <path class="line" d="M292,104 L344,104" marker-end="url(#a)"/>
+  <path class="line" d="M610,104 L662,104" marker-end="url(#a)"/>
+  <path d="M480,152 L480,186" stroke="#cf222e" stroke-width="2" fill="none" marker-end="url(#ar)"/>
+  <text class="s" x="494" y="182"><tspan class="bad">rejected</tspan> → security.reject (replay, bad signature…)</text>
+
+  <path class="line" d="M798,152 L798,206 L162,206 L162,244" marker-end="url(#a)"/>
+
+  <text class="row" x="32" y="236">EVERY PERIOD</text>
+  <text class="s" x="184" y="236" style="font-size:12.5px">(1 min in dev mode, 15 min in production)</text>
+  <rect class="box" x="32" y="250" width="260" height="104" rx="10"/>
+  <rect x="32" y="250" width="6" height="104" rx="3" fill="#8250df"/>
+  <text class="h" x="54" y="280">4 · Merkle batch</text>
+  <text class="s" x="54" y="304">the period's records → one root,</text>
+  <text class="s" x="54" y="324">chained to the previous batch</text>
+
+  <rect class="box" x="350" y="250" width="260" height="104" rx="10"/>
+  <rect x="350" y="250" width="6" height="104" rx="3" fill="#8250df"/>
+  <text class="h" x="372" y="280">5 · Anchored on Hedera</text>
+  <text class="s" x="372" y="304">public testnet topic 0.0.11444106,</text>
+  <text class="s" x="372" y="324">through an outbox (never blocks)</text>
+
+  <rect class="box" x="668" y="250" width="260" height="104" rx="10"/>
+  <rect x="668" y="250" width="6" height="104" rx="3" fill="#1a7f37"/>
+  <text class="h" x="690" y="280">6 · Anyone verifies</text>
+  <text class="s" x="690" y="304">verify.py recomputes the roots:</text>
+  <text class="s" x="690" y="326"><tspan class="ok">UNTOUCHED</tspan> or <tspan class="bad">TAMPERED</tspan></text>
+
+  <path class="line" d="M292,302 L344,302" marker-end="url(#a)"/>
+  <path class="line" d="M610,302 L662,302" marker-end="url(#a)"/>
+</svg>
