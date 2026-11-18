@@ -173,11 +173,18 @@ class Player:
 
     # ------------------------------------------------------------------ guided demo
     def start_demo(self) -> None:
+        """The button toggles: a press during a demo stops it (it never restarts on a second press)."""
+        if self.demo:
+            self.demo = None
+            self.run.log_command("DÉMO GUIDÉE : arrêtée")
+            self.demo_btn.configure(text="★  Démo guidée")
+            return
         steps = self.sc.playback.get("demo")
         if not steps:
             self.run.log_command("pas de démo guidée pour ce scénario")
             return
         self.demo, self.demo_t0 = [dict(x) for x in steps], self.sim_t
+        self.demo_btn.configure(text="■  Arrêter la démo")
         self.run.log_command("DÉMO GUIDÉE : départ")
 
     def _demo_tick(self) -> None:
@@ -199,6 +206,8 @@ class Player:
                 self.speed = float(step["speed"])
                 self.speed_var.set(math.log10(self.speed))
         if not self.demo:
+            self.demo = None
+            self.demo_btn.configure(text="★  Démo guidée")
             self.run.log_command("DÉMO GUIDÉE : fin")
 
     # ------------------------------------------------------------------ 3D window input + labels
@@ -328,9 +337,10 @@ class Player:
         self.pause_btn = tk.Button(row, text="⏸  Pause", command=self.toggle_pause, relief="flat", bg="#eef1f4", fg=ink,
                                    font=(font, 11), padx=10, pady=4, cursor="hand2")
         self.pause_btn.pack(side="left", padx=(0, 6))
-        tk.Button(row, text="★  Démo guidée", command=self.start_demo, relief="flat", bg=_hex(col["ai"]), fg="white",
-                  activebackground=_hex(col["ok"]), activeforeground="white", font=(font, 11, "bold"), padx=12, pady=4,
-                  cursor="hand2").pack(side="left")
+        self.demo_btn = tk.Button(row, text="★  Démo guidée", command=self.start_demo, relief="flat", bg=_hex(col["ai"]),
+                                  fg="white", activebackground=_hex(col["ok"]), activeforeground="white",
+                                  font=(font, 11, "bold"), padx=12, pady=4, cursor="hand2")
+        self.demo_btn.pack(side="left")
 
         logf = tk.Frame(root, bg=bg)
         logf.grid(row=1, column=0, sticky="nsew")
