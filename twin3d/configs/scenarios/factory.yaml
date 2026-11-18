@@ -7,7 +7,18 @@ hours: 12
 seed: 7
 policy: mpc
 proof_period_s: 60
-playback: {speed: 120}          # interactive: 2 simulated minutes per second (keys + / - in the 3D window)
+playback:                       # interactive: 2 simulated minutes per second (keys + / - in the 3D window)
+  speed: 120
+  demo:                         # Démo guidée: at_s = simulated seconds after the button is pressed
+    - {at_s: 0, speed: 120, caption: "Démo guidée : le MPC pilote l'usine (cogénération, stockage, froid)"}
+    - {at_s: 900, cmd: keeper, on: true}
+    - {at_s: 2700, cmd: keeper, on: false}
+    - {at_s: 3600, cmd: drift, on: true}
+    - {at_s: 5400, cmd: drift, on: false}
+    - {at_s: 6000, cmd: tamper}
+    - {at_s: 6900, cmd: cold_load, value: 1.6}
+    - {at_s: 10500, cmd: cold_load, value: 1.0}
+    - {at_s: 11400, caption: "Fin de la démo : tout ce qui s'affiche vient du code de la pile, rien d'inventé", hold_s: 1800}
 
 events:
   - {from_s: 21600, to_s: 23400, keeper_stop: true}      # the controller is gone 30 min at 6 h

@@ -31,7 +31,7 @@ TXT = {
            "agir_cap": "consigne › keeper › carte (appliqué)", "ttl": "repli local dans", "keeper_stop": "keeper arrêté",
            "proof": "Preuve", "local": "locale, non ancrée", "verified": "paquets signés vérifiés", "rejected": "rejet",
            "out_range": "hors plage", "waiting": "en attente de données", "soc": "SOC indicatif",
-           "solved": "MILP HiGHS, résolu en", "fixed": "plan fixe (démo)", "tampered": "ALTÉRÉ", "day": "J"},
+           "solved": "MILP HiGHS, résolu en", "fixed": "plan fixe (démo)", "operator": "CONSIGNE OPÉRATEUR · MPC suspendu", "tampered": "ALTÉRÉ", "day": "J"},
     "en": {"title": "ARGONAUTS · digital twin of the rig", "sim": "SIMULATION",
            "sub": "rig_model (PlantSim) · edge_ai planner · argogw twin: the demo's code, replayed",
            "site1": "Site 1 · heat", "site2": "Site 2 · cold", "pipe": "pipe_12", "twin": "Twin (site 3)",
@@ -40,7 +40,7 @@ TXT = {
            "agir_cap": "setpoint › keeper › board (applied)", "ttl": "local fallback in", "keeper_stop": "keeper stopped",
            "proof": "Proof", "local": "local, not anchored", "verified": "signed packets verified", "rejected": "rejected",
            "out_range": "out of range", "waiting": "waiting for data", "soc": "indicative SOC",
-           "solved": "MILP HiGHS, solved in", "fixed": "fixed plan (demo)", "tampered": "TAMPERED", "day": "D"},
+           "solved": "MILP HiGHS, solved in", "fixed": "fixed plan (demo)", "operator": "OPERATOR SETPOINT · MPC suspended", "tampered": "TAMPERED", "day": "D"},
 }
 
 
@@ -330,7 +330,8 @@ class Hud:
         f13 = self.font("400", int(14 * sc))
         if plan:
             d.text((lx, y0 + 72 * sc), plan.plan_id, font=self.font("600", int(15 * sc)), fill=col.u8(col["ink"]))
-            msg = t["fixed"] if plan.policy == "fixed" else f"{t['solved']} {self.num(plan.solve_time_s, 2, 's')}"
+            msg = {"fixed": t["fixed"], "operator": t["operator"]}.get(
+                plan.policy, f"{t['solved']} {self.num(plan.solve_time_s, 2, 's')}")
             d.text((lx, y0 + 94 * sc), msg, font=f13, fill=col.u8(col["ink2"]))
             yy = y0 + 124 * sc
             for m in (spec.heater, spec.pump_hot, spec.chiller, spec.pump_cold):

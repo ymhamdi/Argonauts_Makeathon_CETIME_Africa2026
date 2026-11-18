@@ -5,6 +5,16 @@ hours: 3.6
 seed: 7
 policy: mpc
 proof_period_s: 60
+playback:
+  speed: 120
+  demo:                         # Démo guidée: at_s = simulated seconds after the button is pressed
+    - {at_s: 0, speed: 120, caption: "Démo guidée : le MPC pilote le banc"}
+    - {at_s: 900, cmd: keeper, on: true}
+    - {at_s: 2700, cmd: keeper, on: false}
+    - {at_s: 3600, cmd: drift, on: true}
+    - {at_s: 5400, cmd: drift, on: false}
+    - {at_s: 6000, cmd: tamper}
+    - {at_s: 11400, caption: "Fin de la démo : tout ce qui s'affiche vient du code de la pile, rien d'inventé", hold_s: 1800}
 
 events:
   - {from_s: 7200, to_s: 8700, keeper_stop: true}        # the setpoint keeper is gone for 25 min

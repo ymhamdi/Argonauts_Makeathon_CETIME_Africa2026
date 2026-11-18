@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 import random
+import threading
 from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
@@ -82,6 +83,13 @@ class InProcessRun:
         self.last_env: dict[str, bytes] = {}
         self.plan: PlanView | None = None
         self.base_params = self.plant.rig.p
+        # live commands (interactive mode): merged over the scenario's events on every window
+        self.live: dict[str, Any] = {}
+        self.live_lock = threading.Lock()
+        self.live_caption: tuple[dict[str, str], float] | None = None    # (caption, until t_rel)
+        self.command_log: list[tuple[float, str]] = []
+        self._manual_sent: dict[str, float] = {}
+        self.t_rel = 0.0
         self.sensor_wrapped: dict[str, Any] = {}
         self.active_alerts: set[str] = set()
 
@@ -90,8 +98,13 @@ class InProcessRun:
         p = self.plant
         p.twin_offset = float(ev.get("twin_offset", 0.0))
         p.overclaim_pct = float(ev.get("overclaim", 0.0))
-        clamp = ev.get("clamp_off")
-        p.rig.p = replace(self.base_params, T_clamp=float(clamp)) if clamp else self.base_params
+        clamp, load = ev.get("clamp_off"), ev.get("cold_load")
+        params = self.base_params
+        if clamp:
+            params = replace(params, T_clamp=float(clamp))
+        if load:                  # the process cold load, through the model's own heat-gain term (the twin is NOT told)
+            params = replace(params, UA_cold=self.base_params.UA_cold * float(load))
+        p.rig.p = params
         for dev, stm in p.stm.items():
             want = dev in ev.get("sensor_dropout", ())
             if want and dev not in self.sensor_wrapped:
@@ -167,10 +180,23 @@ class InProcessRun:
             if e.source != "simulated":
                 board_machines.setdefault(e.device, []).append(m)
         while t < end:
-            ev = sc.active(t - t0)
+            ev = self._events(t - t0)
+            self.t_rel = t - t0
             self._apply_events(ev)
             cut = set(ev.get("netcut", ()))
-            if (t - t0) % self.period == 0 and not ev.get("planner_stop"):
+            manual = ev.get("manual") or {}
+            if manual:                                    # operator setpoints: through the keeper's own validation
+                for mach, v in manual.items():
+                    if self._manual_sent.get(mach) != v or (t - t0) % self.period == 0:
+                        r = self.keeper.request(mach, float(v), self.ttl, t)
+                        self._manual_sent[mach] = v
+                        if not r.get("ok"):
+                            self.log_command(f"keeper refuse {mach} = {v} : {r.get('reason')}")
+                self.plan = PlanView("operateur", t, {m: float(v) for m, v in manual.items()}, 0.0, float(self.period),
+                                     policy="operator", forecaster="-")
+            else:
+                self._manual_sent = {}
+            if (t - t0) % self.period == 0 and not ev.get("planner_stop") and not manual:
                 if sc.policy == "fixed":
                     duties = dict(self.DEMO_PLAN)
                     self.plan = PlanView("fixed", t, duties, 0.0, float(self.period), policy="fixed",
@@ -204,8 +230,49 @@ class InProcessRun:
                 (self.active_alerts.add if a["state"] == "raised" else self.active_alerts.discard)(key)
                 log.info("[TWIN] %s %s %s.%s diff %s", a["type"], a["state"], a.get("twin"), a.get("variable"),
                          a.get("diff"))
-            self._sign_and_verify(t, seen, tamper=bool(ev.get("tamper")) and not self.proof.tampered)
+            live_tamper = self._pop_live("tamper")
+            self._sign_and_verify(t, seen, tamper=live_tamper or (bool(ev.get("tamper")) and not self.proof.tampered))
             yield self._state(t, vals, seen, modes, alerts, ev)
+
+    # ------------------------------------------------------------------ live commands (interactive mode)
+    def command(self, key: str, value: Any, caption: dict[str, str] | None = None, hold_s: float = 900.0,
+                text: str | None = None) -> None:
+        """Set (or clear with value None / False) a live event knob; thread-safe."""
+        with self.live_lock:
+            if value in (None, False) or value == {} or value == set():
+                self.live.pop(key, None)
+            else:
+                self.live[key] = value
+            if caption:
+                self.live_caption = (caption, self.t_rel + hold_s)
+        self.log_command(text or f"{key} = {value}")
+
+    def log_command(self, text: str) -> None:
+        with self.live_lock:
+            self.command_log.append((self.t_rel, text))
+            del self.command_log[:-200]
+
+    def _pop_live(self, key: str) -> bool:
+        with self.live_lock:
+            return bool(self.live.pop(key, None))
+
+    def _events(self, t_rel: float) -> dict[str, Any]:
+        ev = self.sc.active(t_rel)
+        with self.live_lock:
+            for k, v in self.live.items():
+                if k == "tamper":
+                    continue                              # one-shot, consumed by _pop_live
+                if k in ("netcut", "sensor_dropout"):
+                    ev[k] = set(ev.get(k, set())) | set(v)
+                else:
+                    ev[k] = v
+        return ev
+
+    def _caption(self, t_rel: float) -> dict[str, str] | None:
+        with self.live_lock:
+            if self.live_caption and t_rel <= self.live_caption[1]:
+                return self.live_caption[0]
+        return self.sc.caption(t_rel)
 
     def _state(self, t, vals, seen, modes, alerts, ev) -> SceneState:
         p, sc = self.plant, self.sc
@@ -233,4 +300,4 @@ class InProcessRun:
             duties={m: float(v) for m, v in p.duty.items()}, modes=dict(modes), interlocks=inter, keeper=keeper,
             plan=self.plan, cusum=cus, alerts=alerts, active_alerts=sorted(self.active_alerts),
             proof=replace(self.proof), energy_Wh={k: v / 3600.0 for k, v in p.energy.items()},
-            events=sorted(k for k, v in ev.items() if v), caption=sc.caption(t - sc.t0))
+            events=sorted(k for k, v in ev.items() if v), caption=self._caption(t - sc.t0))
