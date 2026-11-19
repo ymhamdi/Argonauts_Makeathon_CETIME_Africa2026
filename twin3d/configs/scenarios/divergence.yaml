@@ -1,0 +1,12 @@
+# demo.py divergence, in-process: the twin's hot tank biased +4 degC for 5 min -> twin_divergence raised
+# (residual over the 2 degC threshold), then cleared when the bias is removed
+id: divergence
+hours: 0.5
+events:
+  - {from_s: 600, to_s: 900, twin_offset: 4.0}
+captions:
+  - {from_s: 600, to_s: 900, fr: "Jumeau biaisé de +4 °C : divergence immédiate (seuil 2 °C)", en: "Twin biased by +4 °C: immediate divergence (2 °C threshold)"}
+asserts:
+  - {kind: alert, type: twin_divergence, state: raised, expect: none, during: [0, 595]}
+  - {kind: alert, type: twin_divergence, state: raised, expect: some, during: [600, 640]}
+  - {kind: alert, type: twin_divergence, state: cleared, expect: some, during: [900, 1200]}

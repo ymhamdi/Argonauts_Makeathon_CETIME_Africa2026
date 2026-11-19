@@ -1,0 +1,55 @@
+# twin3d scene configuration. Every visual parameter lives here; physics, ids, units and thresholds
+# come from the stack (contract, rig_model, edge_ai), never from this file.
+
+palette:            # dashboard/web/style.css, light theme tokens
+  bg: "#eef1f4"
+  panel: "#ffffff"
+  ink: "#18222c"
+  ink2: "#4f5c68"
+  heat: "#e8590c"
+  cold: "#1971c2"
+  ai: "#0b7285"
+  proof: "#6741d9"
+  ok: "#2b8a3e"
+  caution: "#c26a00"
+  warning: "#c92a2a"
+  sim: "#8e7cc3"
+  muted: "#8a96a3"
+
+# dashboard/web/store.js heatColor / coldColor (HSL), checked against the JS in tests/test_colors.py
+colormaps:
+  heat: {t_lo: 30.0, t_hi: 60.0, h: [36, -34], s: [88, -10], l: [70, -26]}
+  cold: {t_lo: 4.0, t_hi: 20.0, h: [214, -6], s: [75, -25], l: [38, 38]}
+
+mode_colors:        # dashboard: boot_safe grey, remote green, local_fallback amber "secours local"
+  boot_safe: muted
+  remote: ok
+  local_fallback: caution
+  offline: warning
+
+# rig geometry, metres. APPROXIMATE (docs/LIMITS.md): only the tank volumes are in the contract
+geometry:
+  hot_tank: {x: 0.0, y: 0.0, radius: 0.065, height: 0.16}      # 2 L (contract volume_m3 0.002)
+  cold_tank: {x: 1.35, y: 0.05, radius: 0.05, height: 0.13}    # 1 L (contract volume_m3 0.001)
+  pipe: {x0: 0.11, x1: 1.12, supply_z: 0.15, return_z: 0.035, y: 0.0, radius: 0.007}
+  pump_1: {x: 0.30, y: 0.0}
+  meter_out_1: {x: 0.48}
+  meter_in_2: {x: 0.92}
+  drive_exchanger: {x: 1.12, y: 0.0, z: 0.09}
+  peltier: {x: 1.35, y: 0.05, z: 0.16}
+  board_site1: {x: 0.05, y: -0.28}
+  board_site2: {x: 1.25, y: -0.28}
+  twin_offset: {x: 0.0, y: 0.55}                              # the violet ghost of site3
+  floor: {size: 4.0}
+
+labels: {meter: "YF-S201", cutoff: "KSD301 (60 °C)", board: "STM32 + ESP32"}
+
+particles: {per_leg: 90, radius: 0.0045, speed_scale: 0.6}    # visual speed m/s per L/min (not physics)
+
+render:
+  width: 1920
+  height: 1080
+  fps: 30
+  still_scale: 2      # stills at 2 x (3840 x 2160)
+  supersample: 1.5    # video frames rendered 1.5 x larger, then downscaled (no AA in PyBullet's GL)
+  fov: 38

@@ -1,0 +1,57 @@
+# The main demo: Prévoir · Planifier · Agir on the rig, a lost controller, a slow twin drift, a forged packet.
+# Times: from_s / to_s are SIMULATED seconds since the start; video.* are VIDEO seconds.
+id: main
+hours: 3.6
+seed: 7
+policy: mpc
+proof_period_s: 60
+playback:
+  speed: 120
+  demo:                         # Démo guidée: at_s = simulated seconds after the button is pressed
+    - {at_s: 0, speed: 120, caption: "Démo guidée : le MPC pilote le banc"}
+    - {at_s: 900, cmd: keeper, on: true}
+    - {at_s: 2700, cmd: keeper, on: false}
+    - {at_s: 3600, cmd: drift, on: true}
+    - {at_s: 5400, cmd: drift, on: false}
+    - {at_s: 6000, cmd: tamper}
+    - {at_s: 11400, caption: "Fin de la démo : tout ce qui s'affiche vient du code de la pile, rien d'inventé", hold_s: 1800}
+
+events:
+  - {from_s: 7200, to_s: 8700, keeper_stop: true}        # the setpoint keeper is gone for 25 min
+  - {from_s: 9900, to_s: 11100, twin_offset: 1.2}        # twin hot tank biased +1.2 degC: under the 2 degC divergence threshold
+  - {from_s: 12000, to_s: 12010, tamper: true}           # one signed packet edited after signing
+
+captions:
+  - {from_s: 0, to_s: 600, fr: "Le banc ARGONAUTS, simulé par son propre modèle (rig_model)", en: "The ARGONAUTS rig, simulated by its own model (rig_model)"}
+  - {from_s: 600, to_s: 4500, fr: "Le MPC planifie toutes les 5 min sur 3 h : la cuve reste sous 55 °C", en: "The MPC plans every 5 min over 3 h: the tank stays under 55 °C"}
+  - {from_s: 4500, to_s: 7200, fr: "pipe_12 : l'eau chaude descend vers le site 2, mesurée par les deux YF-S201", en: "pipe_12: hot water flows to site 2, metered by both YF-S201"}
+  - {from_s: 7200, to_s: 7300, fr: "Le contrôleur disparaît : plus de consigne", en: "The controller is gone: no more setpoints"}
+  - {from_s: 7300, to_s: 8700, fr: "60 s plus tard, chaque STM32 passe en secours local (thermostat, coupe à 53 °C)", en: "60 s later each STM32 falls back locally (thermostat, cuts at 53 °C)"}
+  - {from_s: 8700, to_s: 9900, fr: "Retour du contrôleur : les cartes reprennent les consignes du MPC", en: "The controller is back: the boards follow the MPC again"}
+  - {from_s: 9900, to_s: 11400, fr: "Jumeau biaisé de 1,2 °C (sous le seuil de 2 °C) : le CUSUM l'accumule et lève une dérive", en: "Twin biased by 1.2 °C (under the 2 °C threshold): the CUSUM accumulates and raises a drift"}
+  - {from_s: 11400, to_s: 12000, fr: "Chaque valeur est signée par l'ESP32 et vérifiée (Ed25519)", en: "Every value is signed by the ESP32 and verified (Ed25519)"}
+  - {from_s: 12000, to_s: 13000, fr: "Un paquet modifié après signature est rejeté : bad_sig", en: "A packet edited after signing is rejected: bad_sig"}
+
+asserts:
+  - {kind: mode, site: site1, is: local_fallback, during: [7300, 8650]}
+  - {kind: mode, site: site2, is: local_fallback, during: [7300, 8650]}
+  - {kind: max_T_top, le: 55.0, during: [0, 7200]}
+  - {kind: max_T_top, le: 53.5, during: [7300, 8700]}
+  - {kind: mode, site: site1, is: remote, during: [8760, 12900]}
+  - {kind: alert, type: twin_drift, state: raised, expect: some, during: [9900, 11100]}
+  - {kind: alert, type: twin_divergence, state: raised, expect: none, during: [9900, 11100]}
+  - {kind: rejected, ge: 1, during: [12000, 12900]}
+
+video:
+  duration_s: 75
+  timemap: [[0, 0], [6, 60], [20, 7140], [32, 8700], [40, 9900], [55, 11700], [65, 12300], [75, 12950]]
+  panels: [[0, 75]]
+  shots:   # the HUD covers the right 22 % and the bottom 27 %: targets sit right of / below what the camera frames
+    - {from: 0, to: 6, eye: [[0.45, -2.15, 1.3], [0.95, -2.05, 1.2]], target: [[0.95, 0.2, -0.16], [0.95, 0.2, -0.16]]}
+    - {from: 6, to: 14, eye: [[0.5, -0.78, 0.46], [0.42, -0.66, 0.4]], target: [[0.16, 0.02, 0.0], [0.14, 0.02, 0.01]]}
+    - {from: 14, to: 20, eye: [[0.35, -0.95, 0.55], [1.05, -0.95, 0.55]], target: [[0.72, 0.05, -0.08], [1.42, 0.08, -0.08]]}
+    - {from: 20, to: 32, eye: [[0.6, -2.1, 1.22], [0.88, -1.98, 1.12]], target: [[0.98, 0.12, -0.2], [0.98, 0.12, -0.2]]}
+    - {from: 32, to: 40, eye: [[1.95, -0.85, 0.62], [1.82, -0.75, 0.56]], target: [[1.38, 0.08, -0.04], [1.38, 0.08, -0.04]]}
+    - {from: 40, to: 55, eye: [[-0.7, -1.05, 0.92], [-0.52, -1.22, 0.86]], target: [[0.62, 0.32, -0.12], [0.62, 0.32, -0.12]]}
+    - {from: 55, to: 65, eye: [[0.95, -2.05, 1.2], [1.0, -2.0, 1.18]], target: [[0.95, 0.2, -0.16], [0.95, 0.2, -0.16]]}
+    - {from: 65, to: 75.1, eye: [[1.0, -2.0, 1.18], [1.0, -3.2, 1.95]], target: [[0.95, 0.2, -0.16], [0.95, 0.25, -0.2]]}

@@ -1,0 +1,44 @@
+# Industrial-scale plant (configs/factory/sizing.yaml: SIZING ASSUMPTIONS): a dairy's CHP heat stored in a
+# 20 m3 buffer, sent to an absorption chiller's generator, a 10 m3 chilled-water store with the process load.
+# Same stack code as the rig. Times in SIMULATED seconds.
+id: factory
+plant: factory
+hours: 12
+seed: 7
+policy: mpc
+proof_period_s: 60
+playback:                       # interactive: 2 simulated minutes per second (keys + / - in the 3D window)
+  speed: 120
+  demo:                         # Démo guidée: at_s = simulated seconds after the button is pressed
+    - {at_s: 0, speed: 120, caption: "Démo guidée : le MPC pilote l'usine (cogénération, stockage, froid)"}
+    - {at_s: 900, cmd: keeper, on: true}
+    - {at_s: 2700, cmd: keeper, on: false}
+    - {at_s: 3600, cmd: drift, on: true}
+    - {at_s: 5400, cmd: drift, on: false}
+    - {at_s: 6000, cmd: tamper}
+    - {at_s: 6900, cmd: cold_load, value: 1.6}
+    - {at_s: 10500, cmd: cold_load, value: 1.0}
+    - {at_s: 11400, caption: "Fin de la démo : tout ce qui s'affiche vient du code de la pile, rien d'inventé", hold_s: 1800}
+
+events:
+  - {from_s: 21600, to_s: 23400, keeper_stop: true}      # the controller is gone 30 min at 6 h
+
+captions:
+  - {from_s: 0, to_s: 3600, fr: "Démarrage : stockage froid trop chaud (18 °C), le MPC lance le groupe à absorption", en: "Start-up: chilled-water store too warm (18 °C), the MPC runs the absorption chiller"}
+  - {from_s: 3600, to_s: 21600, fr: "Le MPC tient le ballon de 20 m³ au plus bas utile et le froid sous 12 °C", en: "The MPC keeps the 20 m³ buffer at its lowest useful level and the cold under 12 °C"}
+  - {from_s: 21600, to_s: 23400, fr: "Contrôleur perdu : chaque automate passe en secours local (thermostat)", en: "Controller lost: each controller falls back to its local thermostat"}
+  - {from_s: 23400, to_s: 43200, fr: "Retour du contrôleur : consignes du MPC", en: "Controller back: MPC setpoints"}
+
+asserts:
+  - {kind: max_T_top, le: 55.0, during: [3600, 21600]}
+  - {kind: mode, site: site1, is: remote, during: [0, 21640]}        # last keep-alive 21590 s + 60 s = fallback at 21650 s
+  - {kind: mode, site: site2, is: local_fallback, during: [21700, 23350]}
+  - {kind: mode, site: site1, is: remote, during: [23460, 43200]}
+  - {kind: alert, type: twin_divergence, state: raised, expect: none, during: [0, 21600]}
+  - {kind: max_T_cold, le: 12.5, during: [18000, 21600]}
+
+video:              # used by `twin3d stills` only (no video is rendered)
+  duration_s: 10
+  timemap: [[0, 0], [10, 43200]]
+  shots:
+    - {from: 0, to: 10.1, eye: [[0.2, -2.2, 1.35], [0.2, -2.2, 1.35]], target: [[0.75, 0.15, -0.12], [0.75, 0.15, -0.12]]}

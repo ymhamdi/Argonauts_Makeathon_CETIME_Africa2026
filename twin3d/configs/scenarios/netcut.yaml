@@ -1,0 +1,12 @@
+# demo.py netcut, in-process: site2 off the network 4 min -> local_fallback 60 s after the last keep-alive -> remote again
+id: netcut
+hours: 0.5
+events:
+  - {from_s: 300, to_s: 540, netcut: [site2]}
+captions:
+  - {from_s: 300, to_s: 540, fr: "Site 2 coupé du réseau : sa STM32 passe en secours local après 60 s", en: "Site 2 cut off: its STM32 falls back after 60 s"}
+asserts:
+  - {kind: mode, site: site2, is: remote, during: [0, 345]}            # last keep-alive reached at 290 s
+  - {kind: mode, site: site2, is: local_fallback, during: [355, 540]}   # 290 + 60 s: fallback at 350 s
+  - {kind: mode, site: site1, is: remote, during: [0, 1800]}
+  - {kind: mode, site: site2, is: remote, during: [560, 1800]}
