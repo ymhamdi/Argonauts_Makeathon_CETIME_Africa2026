@@ -145,6 +145,22 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
 .pratio{position:absolute;left:90px;right:90px;top:590px;padding:22px 30px;border-radius:16px;border:1px solid rgba(79,224,160,.45);background:rgba(79,224,160,.07);font:500 26px/1.35 var(--disp);text-transform:uppercase;text-align:center}
 .pratio b{color:var(--ok)}
 
+/* ===== chaleur valorisée : 3 usages, 3 industries ===== */
+.wh .bd{padding:20px 24px 16px}
+.whi{width:56px;height:56px;border-radius:50%;border:2px solid var(--acc);box-shadow:0 0 18px rgba(255,90,60,.45);display:grid;place-items:center;margin-bottom:12px}
+.whi svg{width:26px;height:26px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.whn{font:700 54px/1 var(--disp);margin:10px 0 0;white-space:nowrap}
+.whn small{font:600 15px var(--sans);color:var(--tx2);margin-left:12px;letter-spacing:.04em}
+.whl{margin:12px 0 0;padding-left:20px;font-size:17px;line-height:1.4;color:var(--tx2)}
+.whl li{margin-bottom:7px}
+.whl b{color:#fff}
+.whb{position:absolute;left:90px;right:90px;top:640px;padding:16px 26px;border-radius:16px;border:1px solid rgba(255,90,60,.6);background:rgba(255,90,60,.08);box-shadow:0 0 40px rgba(255,90,60,.18);font-size:21px;line-height:1.4}
+.whb .k{display:block;font:700 13px var(--sans);letter-spacing:.2em;color:var(--acc);text-transform:uppercase;margin-bottom:4px}
+.whb b{color:var(--acc)}
+.wht{position:absolute;left:90px;right:90px;top:770px;margin:0;font-size:18px;line-height:1.45;color:var(--tx2)}
+.wht b{color:#fff}
+.whs{position:absolute;left:90px;right:90px;top:814px;margin:0;font-size:13px;color:var(--tx3)}
+
 /* ===== before / after ===== */
 .ba{position:absolute;left:90px;right:90px;top:230px;display:grid;grid-template-columns:1fr 1fr;gap:26px}
 .ba .panel h3{font:700 40px var(--disp);text-transform:uppercase;margin:0 0 16px}
@@ -215,6 +231,50 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
   </div>
   <div class="orb pop" style="--d:1;right:110px;top:170px;width:560px;height:560px"><div class="r3"></div><div class="r2"></div><div class="r1"></div><div class="ph" style="background-image:url(img/vapeur.jpg)"></div></div>
   <aside class="notes">[15 s] Une laiterie chauffe pour pasteuriser : toute cette chaleur part dans l'air.</aside>
+</section>
+
+<!-- PREUVE · CHALEUR VALORISÉE : 3 usages, 3 industries -->
+<section class="slide" data-title="Preuve · chaleur valorisée" data-t="30">
+  <div class="lab pop">Preuve · <b>3 usages, 3 industries</b></div>
+  <h2 class="ttl">Récupérer la chaleur : <span>déjà prouvé</span></h2>
+  <div class="row wh" style="top:210px;grid-template-columns:repeat(3,minmax(0,1fr))">
+    <div class="icard pop" style="--d:1"><div class="bd">
+      <div class="whi"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></div>
+      <div class="k">Électricité · ORC · cimenterie</div>
+      <div class="whn">6,4 MWe<small>Çimko, Turquie</small></div>
+      <ul class="whl">
+        <li>Source : gaz du préchauffeur et air du refroidisseur à clinker, <b>250–400 °C</b></li>
+        <li>Chaleur → huile thermique ou eau pressurisée → turbine ORC → alternateur</li>
+        <li>Condenseur à air : <b>aucune eau consommée</b></li>
+      </ul>
+    </div></div>
+    <div class="icard pop" style="--d:2"><div class="bd">
+      <div class="whi"><svg viewBox="0 0 24 24"><path d="M12 2v20M4.9 6.5l14.2 11M19.1 6.5 4.9 17.5"/></svg></div>
+      <div class="k">Froid · absorption · laiterie</div>
+      <div class="whn">450 kW<small>Lactoprot, Allemagne</small></div>
+      <ul class="whl">
+        <li>Source : échappement et eau de refroidissement d'un moteur de cogénération, <b>~95 °C</b></li>
+        <li>Cogénération ~1,5 MWe + chiller à absorption : eau de process à <b>5 °C</b>, depuis 2014</li>
+        <li>Aussi : Joseph Gallo Farms (USA), absorption à l'ammoniac sur moteur biogaz, <b>~20 % de gaz</b> en moins</li>
+      </ul>
+    </div></div>
+    <div class="icard pop" style="--d:3"><div class="bd">
+      <div class="whi"><svg viewBox="0 0 24 24"><path d="M12 2c1 4 5 6 5 11a5 5 0 0 1-10 0c0-3 2-4 2-7 2 1 3 3 3 5 1-1 1-3 0-9z"/></svg></div>
+      <div class="k">Chaleur · échangeur · textile</div>
+      <div class="whn">94 %<small>de la chaleur récupérable</small></div>
+      <ul class="whl">
+        <li>Source : circuit d'huile des compresseurs d'air, jusqu'à <b>~90 °C</b></li>
+        <li>Autofil (Royaume-Uni) : préchauffe <b>50 000 L</b> d'eau à ~50 °C pour la teinture</li>
+        <li>Retour sur investissement typique : <b>1 à 3 ans</b></li>
+      </ul>
+    </div></div>
+  </div>
+  <div class="whb pop" style="--d:4"><span class="k">En Tunisie · ANME</span>Récupération de chaleur dans une cimenterie : ~40 MDT investis, <b>−30 % d'électricité</b>, ~15 MDT économisés par an, retour <b>&lt; 2 ans</b>. Potentiel du secteur cimentier : <b>80 MW</b>.</div>
+  <p class="wht pop" style="--d:5">La température décide de l'usage : <b>&gt; 250 °C → électricité</b> · <b>~90 °C → froid ou eau chaude</b>. Notre IA décide en temps réel où va la chaleur.</p>
+  <p class="whs pop" style="--d:5">Sources : Turboden, 2G Energy, Atlas Copco, California Energy Commission, ANME (La Presse / Webdo, août 2026)</p>
+  <div class="foot"><span>ARGONAUTS · <b>preuve</b></span><span class="pg"></span></div>
+  <aside class="notes">[30 s] Ces technologies ne sont pas expérimentales : elles tournent aujourd'hui dans des cimenteries, des laiteries et des usines textiles. Au-dessus de 250 °C, la chaleur fait de l'électricité ; vers 90 °C, du froid ou de l'eau chaude. La Tunisie a déjà son cas : une cimenterie, avec un retour sur investissement en moins de deux ans. Ce qui manque, c'est l'intelligence qui décide, minute par minute, si la chaleur doit devenir de l'électricité, du froid ou de l'eau chaude : c'est notre projet.
+Sources : https://www.turboden.com/case-histories/2444/cimko · https://2-g.com/en/case-studies/turning-milk-into-cheese~cs479 · https://www.energy.ca.gov/publications/2020/conversion-low-value-waste-heat-high-value-energy-savings · https://www.atlascopco.com/en-uk/compressors/news-and-stories/autofil-energy-recovery · https://www.atlascopco.com/en-us/compressors/news-and-stories/kao-group-japan · https://www.webdo.tn/fr/actualite/national/energie-en-tunisie-400-entreprises-concentrent-70-de-la-consommation-industrielle/402427/</aside>
 </section>
 
 <!-- 2 · PROBLÈME 2 -->
@@ -330,24 +390,9 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
   <aside class="notes">[Mayssam · 35 s] La blockchain stocke l'empreinte, pas les données : on ne peut plus réécrire l'historique sans que ça se voie. ≈ 28 $/an par site.</aside>
 </section>
 
-<!-- PROTOTYPE EN CHIFFRES (calculs : doc « ARGONAUTS prototype: cost, energy and CO2 for the BMC ») -->
-<section class="slide" data-title="Prototype en chiffres" data-t="20">
-  <div class="lab pop">06 · <b>Prototype en chiffres</b></div>
-  <h2 class="ttl">Notre prototype, <span>en chiffres</span></h2>
-  <div class="pnum">
-    <div class="panel pop" style="--d:1"><div class="ring"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v12M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.8 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.6-.6-3-1.6"/></svg></div><span>Coût</span><b>≈ 550 DT</b><p>de composants (cartes, capteurs, Peltier, pompe), dont ≈ 100 DT achetés pour le banc : le reste est réutilisé</p><div class="est">estimation, à remplacer par nos reçus</div></div>
-    <div class="panel pop" style="--d:2"><div class="ring"><svg viewBox="0 0 24 24"><path d="M12 2v20M4.9 7l14.2 10M4.9 17 19.1 7"/></svg></div><span>Énergie · par cycle de 8,4 min</span><b>8,6 → 6,0 Wh</b><p>La chaleur du thermos devient du froid.</p></div>
-    <div class="panel pop" style="--d:3"><div class="ring ok"><svg viewBox="0 0 24 24"><path d="M5 21c0-9 6-15 15-16-1 9-7 15-15 16zM5 21l8-8"/></svg></div><span>CO₂</span><b style="color:var(--ok)">0,08 à 0,13 kg</b><p>de CO₂ évités par kWh de chaleur récupérée</p></div>
-  </div>
-  <div class="pratio pop" style="--d:4">Chaque kWh de chaleur perdue → <b>0,7 kWh de froid</b> · <b>0,17 à 0,27 kWh</b> d'électricité évités · <b>0,05 à 0,08 DT</b> économisés</div>
-  <p class="small pop" style="--d:5;position:absolute;left:90px;right:90px;top:700px;margin:0">Simulation du prototype tel que construit (thermos 1 L à 54 °C, Peltier 17 W, canette 33 cl). Comparé à un groupe froid électrique (COP 4,10 à 2,58, minimums UE). Électricité : 0,2907 DT/kWh (STEG, prix moyen de vente 2025). Réseau : 0,468 kg CO₂/kWh (AIE 2023).</p>
-  <div class="foot"><span>ARGONAUTS · <b>prototype</b></span><span class="pg"></span></div>
-  <aside class="notes">[Mayssam · 20 s] « Notre prototype représente environ 550 dinars de composants, dont une centaine achetés pour le banc. À chaque cycle, 8,6 wattheures de chaleur deviennent 6 wattheures de froid. C'est petit, c'est une maquette. Mais le ratio, lui, passe à l'échelle : chaque kilowattheure de chaleur récupérée évite jusqu'à 0,27 kWh d'électricité et 0,13 kg de CO₂, et chaque kilowattheure est prouvé. »</aside>
-</section>
-
 <!-- 10 · BUSINESS MODEL CANVAS -->
 <section class="slide" data-title="Business Model Canvas" data-t="40">
-  <div class="lab pop">07 · <b>Business</b></div>
+  <div class="lab pop">06 · <b>Business</b></div>
   <h2 class="ttl">Business <span>Model Canvas</span></h2>
   <div class="bmc">
     <div class="b t2 pop" style="--d:1"><h4>Partenaires</h4><p>Intégrateurs<br>Chillers<br>Auditeurs</p></div>
@@ -365,7 +410,7 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
 
 <!-- 11 · IMPACT -->
 <section class="slide" data-title="Ce que l'usine gagne" data-t="40">
-  <div class="lab pop">08 · <b>Impact</b></div>
+  <div class="lab pop">07 · <b>Impact</b></div>
   <h2 class="ttl">Ce que l'usine <span>gagne</span></h2>
   <div class="calc">
     <div class="panel pop" style="--d:1">
@@ -386,7 +431,7 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
 
 <!-- 12 · ISO 50001 -->
 <section class="slide" data-title="ISO 50001" data-t="30">
-  <div class="lab pop">09 · <b>Preuve ISO 50001</b></div>
+  <div class="lab pop">08 · <b>Preuve ISO 50001</b></div>
   <h2 class="ttl">L'audit devient <span>une vérification</span></h2>
   <div class="ba">
     <div class="panel pop" style="--d:1"><h3 style="color:var(--tx3)">Aujourd'hui</h3><ul><li>Relevés manuels et tableurs</li><li>Données modifiables</li><li>Économies difficiles à prouver</li></ul></div>
@@ -398,7 +443,7 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
 
 <!-- 13 · ODD -->
 <section class="slide" data-title="Objectifs de développement durable" data-t="25">
-  <div class="lab pop">10 · <b>Développement durable</b></div>
+  <div class="lab pop">09 · <b>Développement durable</b></div>
   <h2 class="ttl">Quatre <span>ODD</span></h2>
   <div class="sdg">
     <div class="g pop" style="--d:1;--c:#E5B735"><div class="n">7</div><h3>Énergie propre et abordable</h3><p>La chaleur perdue devient utile.</p></div>
@@ -412,7 +457,7 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
 
 <!-- 14 · PROTOTYPE -->
 <section class="slide" data-title="Le prototype" data-t="40">
-  <div class="lab pop">11 · <b>Prototype</b></div>
+  <div class="lab pop">10 · <b>Prototype</b></div>
   <h2 class="ttl">Notre <span>prototype</span></h2>
   <div class="proto pop" style="--d:1"><img src="img/prototype.webp" alt="Schéma du démonstrateur de table ARGONAUTS" id="protoImg"></div>
   <div class="cap f" data-z=".5 .5 1"><div class="k">Vue d'ensemble</div><h3>Deux usines, un tuyau, un jumeau</h3><p>Notre démonstrateur de table. → pour zoomer.</p></div>
@@ -423,6 +468,21 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
   <div class="dots" id="protoDots"><i></i><i></i><i></i><i></i><i></i></div>
   <div class="foot"><span>ARGONAUTS · <b>démonstrateur</b></span><span class="pg"></span></div>
   <aside class="notes">[Ons · 40 s] Chaque → zoome sur une partie du schéma.</aside>
+</section>
+
+<!-- PROTOTYPE EN CHIFFRES (calculs : doc « ARGONAUTS prototype: cost, energy and CO2 for the BMC ») -->
+<section class="slide" data-title="Prototype en chiffres" data-t="20">
+  <div class="lab pop">11 · <b>Prototype en chiffres</b></div>
+  <h2 class="ttl">Notre prototype, <span>en chiffres</span></h2>
+  <div class="pnum">
+    <div class="panel pop" style="--d:1"><div class="ring"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v12M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.8 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.6-.6-3-1.6"/></svg></div><span>Coût</span><b>≈ 550 DT</b><p>de composants (cartes, capteurs, Peltier, pompe), dont ≈ 100 DT achetés pour le banc : le reste est réutilisé</p><div class="est">estimation, à remplacer par nos reçus</div></div>
+    <div class="panel pop" style="--d:2"><div class="ring"><svg viewBox="0 0 24 24"><path d="M12 2v20M4.9 7l14.2 10M4.9 17 19.1 7"/></svg></div><span>Énergie · par cycle de 8,4 min</span><b>8,6 → 6,0 Wh</b><p>La chaleur du thermos devient du froid.</p></div>
+    <div class="panel pop" style="--d:3"><div class="ring ok"><svg viewBox="0 0 24 24"><path d="M5 21c0-9 6-15 15-16-1 9-7 15-15 16zM5 21l8-8"/></svg></div><span>CO₂</span><b style="color:var(--ok)">0,08 à 0,13 kg</b><p>de CO₂ évités par kWh de chaleur récupérée</p></div>
+  </div>
+  <div class="pratio pop" style="--d:4">Chaque kWh de chaleur perdue → <b>0,7 kWh de froid</b> · <b>0,17 à 0,27 kWh</b> d'électricité évités · <b>0,05 à 0,08 DT</b> économisés</div>
+  <p class="small pop" style="--d:5;position:absolute;left:90px;right:90px;top:700px;margin:0">Simulation du prototype tel que construit (thermos 1 L à 54 °C, Peltier 17 W, canette 33 cl). Comparé à un groupe froid électrique (COP 4,10 à 2,58, minimums UE). Électricité : 0,2907 DT/kWh (STEG, prix moyen de vente 2025). Réseau : 0,468 kg CO₂/kWh (AIE 2023).</p>
+  <div class="foot"><span>ARGONAUTS · <b>prototype</b></span><span class="pg"></span></div>
+  <aside class="notes">[Ons · 20 s] « Notre prototype représente environ 550 dinars de composants, dont une centaine achetés pour le banc. À chaque cycle, 8,6 wattheures de chaleur deviennent 6 wattheures de froid. C'est petit, c'est une maquette. Mais le ratio, lui, passe à l'échelle : chaque kilowattheure de chaleur récupérée évite jusqu'à 0,27 kWh d'électricité et 0,13 kg de CO₂, et chaque kilowattheure est prouvé. »</aside>
 </section>
 
 <!-- 15 · TEST 1 -->
