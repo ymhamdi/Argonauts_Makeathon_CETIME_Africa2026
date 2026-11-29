@@ -408,6 +408,18 @@ class DashState:
                              "accepted": e.get("accepted", False)}, f"cfg:{e.get('ts')}")
             elif e.get("kind") == "tamper":
                 self.tamper_demo = e
+            elif e.get("kind") == "leak" and e.get("phase") in ("raised", "cleared"):
+                # node 1's leak sensor: the board's own SAFE stop, reported by its HIL bridge
+                site = e.get("site") or "site1"
+                key = f"leak:{site}"
+                a = {"type": "leak_detected", "state": e["phase"], "site": site, "machine": e.get("machine"),
+                     "ts": e.get("ts"), "severity": "critical" if e["phase"] == "raised" else "info",
+                     "source": "board"}
+                if e["phase"] == "raised":
+                    self.active[key] = a
+                else:
+                    self.active.pop(key, None)
+                self._alert(a, f"{key}:{e['phase']}:{e.get('ts')}")
         self._touch()
 
     # ------------------------------------------------------------------ derived views

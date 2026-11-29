@@ -247,6 +247,10 @@
       }
       case "config_rejected":
         return `Configuration refusée${a.file ? " (" + a.file.split(/[\\/]/).pop() + ")" : ""} : ${(a.reasons || [])[0] || "voir le terminal"}`;
+      case "leak_detected":
+        return a.state === "cleared"
+          ? `Fuite résorbée : le nœud ${(a.site || "site1").replace("site", "")} repart de lui-même`
+          : `Fuite détectée au nœud ${(a.site || "site1").replace("site", "")} (bac anti-fuite) : arrêt de sécurité, pompe et chauffage coupés`;
       default:
         return a.reason || a.type;
     }
@@ -263,7 +267,7 @@
     if (a.type === "security_reject") return "sécurité";
     if (a.type === "settlement_mismatch") return "règlement";
     if (a.type === "twin_divergence" || a.type === "twin_drift") return "jumeau";
-    if (a.type === "cutoff_tripped") return "sécurité matérielle";
+    if (a.type === "cutoff_tripped" || a.type === "leak_detected") return "sécurité matérielle";
     if (a.type === "config_rejected") return "contrat";
     if (a.type === "descaling") return "maintenance (IA)";
     return a.type;
@@ -394,7 +398,7 @@
         }
         grp = { items: [a], last: a.ts };
         ev.push({ ts: a.ts, kind: "reject", group: grp });
-      } else if (a.type === "cutoff_tripped") {
+      } else if (a.type === "cutoff_tripped" || a.type === "leak_detected") {
         ev.push({ ts: a.ts, kind: "safety", tone: a.state === "cleared" ? "ok" : "warning", text: alertText(a, contract), tech: a.machine });
       } else if (a.type === "descaling") {
         ev.push({ ts: a.ts, kind: "health", tone: a.state === "cleared" ? "ok" : "caution",

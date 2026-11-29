@@ -710,7 +710,7 @@
     const act = state.active || [];
     $("alert-active").innerHTML = act.length ? act.map((a) => alertLi(a, true)).join("") : `<li class="tone-muted"><span></span><span>aucune alerte active</span></li>`;
     const ev = state.demo_events || [];
-    const EV = { start: "démarrage de la pile", sim: "nœuds simulés lancés", tamper: "démo falsification", overclaim: "démo surdéclaration (site1)", netcut: "démo coupure réseau", divergence: "démo divergence du jumeau", drift: "démo dérive lente du jumeau", badconfig: "démo configuration invalide", step: "étape" };
+    const EV = { start: "démarrage de la pile", sim: "nœuds simulés lancés", tamper: "démo falsification", overclaim: "démo surdéclaration (site1)", netcut: "démo coupure réseau", divergence: "démo divergence du jumeau", drift: "démo dérive lente du jumeau", badconfig: "démo configuration invalide", step: "étape", leak: "fuite (nœud 1)" };
     $("demo-events").innerHTML = ev.length
       ? ev.map((e) => `<li><time>${S.time(e.ts)}</time><span>${esc(EV[e.kind] || e.kind)}${e.phase ? " : " + esc(e.phase) : ""}${e.detail ? ` <span class="muted">${esc(e.detail)}</span>` : ""}</span></li>`).join("")
       : `<li><span></span><span class="muted">aucune étape de démo lancée</span></li>`;

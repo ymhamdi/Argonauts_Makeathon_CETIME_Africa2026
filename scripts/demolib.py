@@ -197,7 +197,14 @@ def control(**changes: Any) -> dict:
     cur.update(changes)
     tmp = CONTROL.with_suffix(".tmp")
     tmp.write_text(json.dumps(cur), encoding="utf-8")
-    os.replace(tmp, CONTROL)
+    for i in range(40):     # Windows: the rename fails while a reader (a board process) has the file open
+        try:
+            os.replace(tmp, CONTROL)
+            break
+        except PermissionError:
+            if i == 39:
+                raise
+            time.sleep(0.05)
     return cur
 
 

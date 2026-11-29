@@ -218,6 +218,16 @@ def test_demo_events_badconfig_and_tamper(st):
     assert s["tamper_demo"]["tampered"] == "TAMPERED" and len(s["demo_events"]) == 2
 
 
+def test_demo_event_leak_raises_then_clears_a_critical_alert(st):
+    st.demo_events_update([{"ts": T0, "kind": "leak", "phase": "raised", "site": "site1", "machine": "tank_hot_1"}])
+    s = st.summary()
+    assert [(a["type"], a["state"], a["severity"]) for a in s["alerts"]] == [("leak_detected", "raised", "critical")]
+    assert [a["type"] for a in s["active"]] == ["leak_detected"]
+    st.demo_events_update([{"ts": T0 + 20000, "kind": "leak", "phase": "cleared", "site": "site1"}])
+    s = st.summary()
+    assert [a["state"] for a in s["alerts"]] == ["cleared", "raised"] and not s["active"]
+
+
 def test_summary_is_json_and_carries_no_secret(st, monkeypatch):
     st.handle("argonauts.site1.heater_1.verified", env("heater_1", {"P_heater": 1.0}, T0, 1))
     text = json.dumps({"state": st.summary(), "contract": W.contract_view(DEP, {"NATS_PASS_DASHBOARD": "s3cret",
