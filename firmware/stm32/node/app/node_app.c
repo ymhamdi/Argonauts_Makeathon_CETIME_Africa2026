@@ -11,6 +11,7 @@ void node_app_init(node_app *a, const ctl_config *cfg)
     memset(a, 0, sizeof *a);
     ctl_init(&a->ctl, cfg);
     up_decoder_init(&a->rx);
+    a->pump_test = NAN;
 }
 
 void node_app_fill_node1(const ctl_state *s, uint32_t t_ms, const node1_meas *m, up_tlm_node1 *t)
@@ -58,6 +59,9 @@ size_t node_app_tick_node1(node_app *a, uint32_t now_ms, const node1_meas *m, ui
     up_tlm_node1 t;
     uint8_t payload[UP_LEN_TLM_NODE1];
     node_app_fill_node1(&a->ctl, now_ms, m, &t);
+    if (!isnan(a->pump_test)) t.pump_duty = up_ratio_raw(a->pump_test); /* what the pump really gets */
+    if (a->force_off) t.heater_duty = t.pump_duty = up_ratio_raw(0.0); /* SAFE: what the outputs really do */
+    if (a->pump_held) t.pump_duty = up_ratio_raw(0.0);
     size_t n = up_frame_build(UP_TYPE_TLM_NODE1, a->tx_seq, payload, (uint8_t)up_pack_node1(&t, payload), out, cap);
     if (n) a->tx_seq++;
     return n;
@@ -70,6 +74,12 @@ size_t node_app_tick_node2(node_app *a, uint32_t now_ms, const node2_meas *m, ui
     up_tlm_node2 t;
     uint8_t payload[UP_LEN_TLM_NODE2];
     node_app_fill_node2(&a->ctl, now_ms, m, &t);
+    if (!isnan(a->pump_test)) t.pump_duty = up_ratio_raw(a->pump_test);
+    if (a->force_off) { /* SAFE: what the outputs really do */
+        t.chiller_duty = t.pump_duty = up_ratio_raw(0.0);
+        t.p_peltier = up_w_raw(0.0);
+    }
+    if (a->pump_held) t.pump_duty = up_ratio_raw(0.0);
     size_t n = up_frame_build(UP_TYPE_TLM_NODE2, a->tx_seq, payload, (uint8_t)up_pack_node2(&t, payload), out, cap);
     if (n) a->tx_seq++;
     return n;

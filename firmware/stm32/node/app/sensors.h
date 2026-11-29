@@ -44,6 +44,34 @@ bool ina226_calibrate(double r_shunt_ohm, double i_max_a, ina226_cal *out);
 double ina226_power_w(uint16_t power_reg, const ina226_cal *c); /* P = reg x 25 x current_LSB */
 double ina226_bus_v(uint16_t bus_reg);                            /* V = reg x 1.25 mV */
 
+/* ---------------------------------------------------------------- BME280 / BMP280 (I2C) */
+#define BME280_CHIP_ID 0x60
+#define BMP280_CHIP_ID 0x58 /* same board, no humidity */
+
+typedef struct {
+    uint16_t t1;
+    int16_t t2, t3;
+    uint16_t p1;
+    int16_t p2, p3, p4, p5, p6, p7, p8, p9;
+    uint8_t h1, h3;
+    int16_t h2, h4, h5;
+    int8_t h6;
+    bool has_humidity;
+} bme280_calib;
+
+typedef struct {
+    double t_c;  /* degC */
+    double p_pa; /* Pa */
+    double rh;   /* % (NAN on a BMP280) */
+} bme280_reading;
+
+/* calib_88: the 26 bytes at 0x88..0xA1; calib_e1: the 7 bytes at 0xE1..0xE7 (NULL on a BMP280). */
+void bme280_parse_calib(const uint8_t calib_88[26], const uint8_t *calib_e1, bme280_calib *out);
+/* raw: the 8 bytes at 0xF7..0xFE (press, temp, hum). Datasheet floating-point compensation.
+ * NAN for a skipped / not-yet-measured value (0x80000, 0x8000), a blank calibration (t1 = 0, p1 = 0)
+ * or a result outside the sensor's range (-40..85 degC, 300..1100 hPa); humidity clamped 0..100. */
+void bme280_compensate(const bme280_calib *c, const uint8_t raw[8], bme280_reading *out);
+
 /* ---------------------------------------------------------------- debounce (KSD301 status GPIO) */
 typedef struct {
     bool stable;

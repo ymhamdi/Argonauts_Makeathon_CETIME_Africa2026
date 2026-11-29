@@ -48,6 +48,12 @@ typedef struct {
     uint8_t tx_seq;  /* next STM32 -> ESP32 frame seq */
     up_decoder rx;   /* ESP32 -> STM32 */
     uint32_t acks_dropped; /* setpoint applied but its ack did not fit in the output buffer */
+    bool force_off;  /* hardware safety stop (SAFE: leak, KSD301): the platform drives every output at 0,
+                      * and the telemetry reports the duties actually applied (0), not the controller's */
+    bool pump_held;  /* the platform holds the pump at 0 (not armed: a bench build with no water in
+                      * the loop): the telemetry reports pump duty 0, the other outputs as usual */
+    double pump_test; /* bench pump test duty (0..1) the platform drives instead of the controller's,
+                       * NAN = none (node_app_init): the telemetry reports it. SAFE and pump_held win. */
 } node_app;
 
 void node_app_init(node_app *a, const ctl_config *cfg);
