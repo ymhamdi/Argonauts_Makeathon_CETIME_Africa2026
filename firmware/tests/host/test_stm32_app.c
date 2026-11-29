@@ -177,10 +177,78 @@ static void test_flow_ina_debounce(void)
     CHECK(debounce_update(&d, false, 19, 5));
 }
 
+static void put_le(uint8_t *b, int v)
+{
+    b[0] = (uint8_t)(v & 0xFF);
+    b[1] = (uint8_t)((v >> 8) & 0xFF);
+}
+
+static void put_adc20(uint8_t *b, uint32_t adc)
+{
+    b[0] = (uint8_t)(adc >> 12);
+    b[1] = (uint8_t)(adc >> 4);
+    b[2] = (uint8_t)((adc & 0x0F) << 4);
+}
+
+/* BME280 / BMP280: the BMP280 datasheet's worked example (section 3.12): adc_T 519888 ->
+ * t_fine 128422, 25.08 degC; adc_P 415148 -> 100653.27 Pa. Then humidity's packed calibration,
+ * the clamp and the "not measured" markers. */
+static void test_bme280(void)
+{
+    const int dig[12] = {27504, 26435, -1000, 36477, -10685, 3024, 2855, 140, -7, 15500, -14600, 6000};
+    uint8_t c88[26] = {0};
+    for (int i = 0; i < 12; i++) put_le(c88 + 2 * i, dig[i]);
+    c88[25] = 75; /* H1 */
+    bme280_calib cal;
+    bme280_parse_calib(c88, NULL, &cal); /* a BMP280 */
+    CHECK(cal.t1 == 27504 && cal.t3 == -1000 && cal.p1 == 36477 && cal.p6 == -7 && cal.p9 == 6000);
+    CHECK(!cal.has_humidity);
+    uint8_t raw[8] = {0};
+    put_adc20(raw, 415148);
+    put_adc20(raw + 3, 519888);
+    bme280_reading r;
+    bme280_compensate(&cal, raw, &r);
+    CHECK(fabs(r.t_c - 25.08) < 0.005);
+    CHECK(fabs(r.p_pa - 100653.27) < 0.5);
+    CHECK(isnan(r.rh)); /* BMP280: no humidity */
+
+    /* BME280: H4 / H5 are 12-bit values packed in 0xE4..0xE6 (E5 split in two nibbles) */
+    const uint8_t e1[7] = {0x6A, 0x01, 0x00, 0xFE, 0x35, 0x03, 0x1E}; /* H2 362, H3 0, H4 -27, H5 51, H6 30 */
+    bme280_parse_calib(c88, e1, &cal);
+    CHECK(cal.has_humidity && cal.h1 == 75 && cal.h2 == 362 && cal.h3 == 0);
+    CHECK_EQ_INT(cal.h4, -27);
+    CHECK_EQ_INT(cal.h5, 51);
+    CHECK_EQ_INT(cal.h6, 30);
+    const uint8_t e1_real[7] = {0x6A, 0x01, 0x00, 0x13, 0x28, 0x03, 0x1E}; /* H4 0x138 = 312, H5 50 */
+    bme280_parse_calib(c88, e1_real, &cal);
+    CHECK_EQ_INT(cal.h4, 312);
+    CHECK_EQ_INT(cal.h5, 50);
+    for (uint32_t adc_h = 0; adc_h < 0x8000; adc_h += 997) { /* any reading stays 0..100 % */
+        raw[6] = (uint8_t)(adc_h >> 8);
+        raw[7] = (uint8_t)adc_h;
+        bme280_compensate(&cal, raw, &r);
+        CHECK(r.rh >= 0.0 && r.rh <= 100.0);
+    }
+    raw[6] = 0x80; /* humidity skipped */
+    raw[7] = 0x00;
+    bme280_compensate(&cal, raw, &r);
+    CHECK(isnan(r.rh) && !isnan(r.t_c));
+
+    put_adc20(raw + 3, 0x80000); /* temperature not measured yet: everything missing */
+    bme280_compensate(&cal, raw, &r);
+    CHECK(isnan(r.t_c) && isnan(r.p_pa) && isnan(r.rh));
+    memset(c88, 0, sizeof c88); /* blank calibration (bus read failed as zeros) */
+    bme280_parse_calib(c88, e1, &cal);
+    put_adc20(raw + 3, 519888);
+    bme280_compensate(&cal, raw, &r);
+    CHECK(isnan(r.t_c) && isnan(r.p_pa));
+}
+
 int main(void)
 {
     test_doc_frames();
     test_ds18b20();
     test_flow_ina_debounce();
+    test_bme280();
     return test_summary("test_stm32_app");
 }

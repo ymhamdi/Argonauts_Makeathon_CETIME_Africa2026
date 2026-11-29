@@ -1,0 +1,4 @@
+# PlatformIO build output
+stm32/pio/.pio/
+# Python caches (host-test helpers, tools)
+__pycache__/

@@ -197,8 +197,10 @@ def cmd_start(a, R: L.Results) -> None:
     if not getattr(a, "no_dashboard", False):
         _start_dashboard(R)
     _event("start", detail=f"planner {kind}")
-    if L.pid_of("sim") or any(_kid_sending(KID[s]) for s in REAL_SITES):
+    if L.pid_of("sim") or L.pid_of("vboard"):
         _wait_ready(R)
+    elif _kid_sending(KID["site1"]):
+        R.info("node 1 is on; the planner needs every site: next `python scripts/demo.py hil` (it waits for READY)")
     else:
         R.info("no board sending yet: READY is printed by `demo.py sim` (or once the real boards send: demo.py status)")
 
@@ -596,8 +598,13 @@ def cmd_netcut(a, R: L.Results) -> None:
 
 
 # ============================================================================= divergence
+def _twin_running() -> bool:
+    """The twin is published by the simulator (demo.py sim) or by the boards' process (demo.py hil)."""
+    return "site3" in _sim_sites() or L.pid_of("vboard") is not None
+
+
 def cmd_divergence(a, R: L.Results) -> None:
-    if "site3" not in _sim_sites():
+    if not _twin_running():
         R.check(False, "twin (site3) running", "start it first: python scripts/demo.py sim")
         return
     obs = L.Observer()
@@ -625,7 +632,7 @@ def cmd_drift(a, R: L.Results) -> None:
     """A slow fault: the twin's hot tank is off by +offset degC, UNDER the 2 degC divergence
     threshold, so no twin_divergence; the CUSUM on |twin - measured| (site3 drift_cusum in
     site.json, docs/models.md section 4) accumulates and raises twin_drift, then clears."""
-    if "site3" not in _sim_sites():
+    if not _twin_running():
         R.check(False, "twin (site3) running", "start it first: python scripts/demo.py sim")
         return
     obs = L.Observer()
@@ -652,6 +659,255 @@ def cmd_drift(a, R: L.Results) -> None:
     down = obs.wait(lambda s, d: is_alert(s, d, "twin_drift", "cleared"), a.wait, mark)
     R.check(down is not None, "twin back to its normal error: twin_drift CLEARED",
             f"{time.time() - t0:.0f} s after the start" if down else f"not cleared in {a.wait:g} s")
+    obs.close()
+
+
+# ============================================================================= hil (real node 1)
+HIL_PORT = os.environ.get("ARGONAUTS_HIL_PORT", "COM3")
+
+
+def _verified_from(obs, kid: str, since: int, machine: str | None = None):
+    return [L.body(d) for _, s, d in obs.find(
+        lambda s, d: s.endswith(".verified") and isinstance(d, dict) and L.body(d)
+        and L.body(d).get("device") == kid and (machine is None or L.body(d).get("machine") == machine), since)]
+
+
+def cmd_hil(a, R: L.Results) -> None:
+    """Node 1 as built: its STM32 on the ST-Link port (HIL), its ESP32 signing over the WiFi;
+    site2 = the firmware's own C (fwnode); site3 = the twin. One rig for all of them."""
+    fw = L.ROOT / "firmware" / "tests" / "sil" / "build" / "fwnode"
+    if not R.check(fw.exists(), "fwnode built (site2 = the firmware's C)", "" if fw.exists() else
+                   "wsl -e sh firmware/tests/sil/build.sh"):
+        return
+    _save_real("site1,site2")                     # demo.py sim never signs as esp32-01 / esp32-02 now
+    if L.pid_of("sim") and set(_sim_sites()) & {"site1", "site2"}:
+        R.check(False, "simulator not playing site1/site2", "demo.py stop, then demo.py start, then demo.py hil")
+        return
+    if L.pid_of("sim") and not L.pid_of("vboard"):  # the twin moves into the boards' process (one rig)
+        L.control(stop=_sim_sites())
+        for _ in range(30):
+            if not L.pid_of("sim"):
+                break
+            time.sleep(0.5)
+        L.kill("sim")
+        L.control(stop=[])
+    obs = L.Observer()
+    mark = obs.mark()
+    if L.pid_of("vboard"):
+        R.info(f"boards already running (pid {L.pid_of('vboard')})")
+    else:
+        L.control(stop=[], cut=[], overclaim=0, twin_offset=0)
+        L.spawn("vboard", [PY, "firmware/tests/sil/virtual_board.py", "--sites", "site2", "--hil-site1", a.port,
+                           "--twin", "--control", str(L.CONTROL)], DEV_ENV)
+    deadline = time.time() + 45
+    while time.time() < deadline and not (_verified_from(obs, "esp32-01", mark) and _verified_from(obs, "esp32-02", mark)
+                                          and _verified_from(obs, "esp32-03", mark)):
+        time.sleep(0.5)
+    s1, s2 = _verified_from(obs, "esp32-01", mark), _verified_from(obs, "esp32-02", mark)
+    R.check(bool(s1), "node 1 (real ESP32 esp32-01) signs, the gateway verifies",
+            f"seq {s1[-1]['seq']}" if s1 else f"nothing verified from esp32-01: its WiFi / MQTT? log {L.STATE / 'vboard.log'}")
+    R.check(bool(s2), "site2 (esp32-02, firmware C) signs, the gateway verifies",
+            f"seq {s2[-1]['seq']}" if s2 else f"log {L.STATE / 'vboard.log'}")
+    s3 = _verified_from(obs, "esp32-03", mark)
+    R.check(bool(s3), "twin (site3, esp32-03) from the same rig, verified",
+            f"seq {s3[-1]['seq']}" if s3 else f"log {L.STATE / 'vboard.log'}")
+    obs.close()
+    if s1 and s2 and s3:
+        _wait_ready(R)
+
+
+# ============================================================================= scenario
+def _note(text: str, secs: int = 12) -> None:
+    """Node 1's LCD top line (16 characters, no accents) for `secs` s."""
+    if len(text) > 16:
+        print(f"  (LCD note cut to 16 characters: {text!r})", flush=True)
+    L.control(lcd_note={"id": int(time.time() * 1000), "secs": secs, "text": text[:16]})
+
+
+def _step(n: int, total: int, title: str, lcd: str, detail: str, cue: str = "") -> None:
+    print(f"\n----- {n}/{total}  {title}", flush=True)
+    if cue:
+        print(f"  >>> {cue}", flush=True)
+    _note(f"{n}/{total} {lcd}")
+    _event("step", phase=f"{n}/{total} {title}", detail=detail)
+
+
+def _set_plan(full: bool = False, **duties: float) -> bool:
+    """--set duties only (the keeper keeps the others), or full=True: the whole demo plan first."""
+    if full and subprocess.run([PY, "scripts/demo_planner.py", "--once"], cwd=L.ROOT, capture_output=True,
+                               text=True, timeout=60).returncode != 0:
+        return False
+    if not duties:
+        return True
+    args = [PY, "scripts/demo_planner.py", "--once"]
+    for m, v in duties.items():
+        args += ["--set", f"{m}={v:g}"]
+    return subprocess.run(args, cwd=L.ROOT, capture_output=True, text=True, timeout=60).returncode == 0
+
+
+def _wait_typed(prompt: str, phrase: str) -> None:
+    """Wait until the presenter types `phrase` (case and spaces ignored). Not a terminal
+    (a scripted run): go on after 3 s."""
+    if sys.stdin is None or not sys.stdin.isatty():
+        time.sleep(3)
+        return
+    want = " ".join(phrase.lower().split())
+    while True:
+        try:
+            got = input(prompt)
+        except EOFError:
+            return
+        if " ".join(got.lower().split()) == want:
+            return
+        print(f"  (tapez exactement : {phrase})", flush=True)
+
+
+def _wait_duty(obs, kid: str, machine: str, pred, timeout: float, since: int):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for b in reversed(_verified_from(obs, kid, since, machine)):
+            v = b["values"].get("duty")
+            if isinstance(v, (int, float)) and pred(v):
+                return v
+        time.sleep(0.5)
+    return None
+
+
+def cmd_scenario(a, R: L.Results) -> None:
+    """The node-1 scenario: one command, a fixed timeline. Every step shows on node 1's LCD
+    and in the dashboard's journal; each check prints PASS/FAIL like the other demos."""
+    try:                       # a console / log in a legacy code page must never stop the demo
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    if not L.pid_of("vboard"):
+        R.check(False, "node 1 + site2 running", "python scripts/demo.py hil")
+        return
+    skip = set((a.skip or "").split(","))
+    total = 8
+    t0 = time.time()
+    obs = L.Observer()
+
+    # 1. signed at the source ---------------------------------------------------------------
+    mark = obs.mark()
+    _step(1, total, "Mesures signées à la source", "SIGNATURE OK",
+          "nœud 1 : capteurs → STM32 → ESP32, chaque paquet signé Ed25519, vérifié par la passerelle")
+    got = obs.wait(lambda s, d: s.endswith(".verified") and isinstance(d, dict) and L.body(d)
+                   and L.body(d).get("device") == "esp32-01", 15, mark)
+    if R.check(got is not None, "node 1 packet verified (Ed25519, seq, clock)", ""):
+        b = L.body(got[2])
+        R.info(f"esp32-01 / {b['machine']}: seq {b['seq']}, values {json.dumps(b['values'])[:120]}")
+    time.sleep(a.fast)
+
+    # 2. the AI drives the board ------------------------------------------------------------
+    if "plan" not in skip:
+        _step(2, total, "Le MPC pilote la carte", "CHAUFFE OFF",
+              "pic tarifaire : le planificateur coupe la chauffe, la carte applique (LED chauffe éteinte)",
+              "regardez la LED « chauffe » : elle s'éteint")
+        mark = obs.mark()
+        _set_plan(heater_1=0.0)
+        v = _wait_duty(obs, "esp32-01", "heater_1", lambda x: x <= 0.01, 30, mark)
+        R.check(v is not None, "heater duty 0 applied by node 1's STM32", "keeper -> ESP32 -> STM32 -> signed duty")
+        time.sleep(a.fast)
+        _note(f"2/{total} CHAUFFE ON")
+        _event("step", phase=f"2/{total} Le MPC relance la chauffe", detail="heures creuses : chauffe à 90 %, le ballon remonte")
+        print("  >>> la LED « chauffe » se rallume, le ballon chauffe sur le tableau de bord", flush=True)
+        mark = obs.mark()
+        _set_plan(heater_1=0.9)
+        v = _wait_duty(obs, "esp32-01", "heater_1", lambda x: x >= 0.85, 30, mark)
+        R.check(v is not None, "heater duty 0.9 applied", f"duty {v}" if v is not None else "")
+        time.sleep(a.fast)
+
+    # 3. proof on Hedera ---------------------------------------------------------------------
+    _step(3, total, "Preuve ancrée sur Hedera", "ANCRE HEDERA",
+          "la période de mesures est scellée (racine de Merkle) et publiée sur Hedera")
+    mark = obs.mark()
+    _wait_anchored(obs, mark, 90, R, "this period's Merkle root anchored on Hedera",
+                   int(time.time()) // DEV_PERIOD_S * DEV_PERIOD_S)
+
+    # 4. fraud on the pipe meter -------------------------------------------------------------
+    if "overclaim" not in skip:
+        _step(4, total, "Fraude au compteur détectée", "COMPTEUR+30%",
+              "le compteur de sortie du nœud 1 annonce +30 % : le bilan avec le nœud 2 ne tient plus")
+        cmd_overclaim(argparse.Namespace(pct=a.pct), R)
+
+    # 5. attack on the network ---------------------------------------------------------------
+    if "tamper" not in skip:
+        _step(5, total, "Attaque : paquets rejoués et falsifiés", "ATTAQUE ?",
+              "rejeu, valeur modifiée, fausse signature : tout est rejeté, rien n'entre dans les données",
+              f"tapez « {a.attack_phrase} » pour lancer l'attaque")
+        _wait_typed(f"  >>> {a.attack_phrase} : ", a.attack_phrase)
+        _note(f"5/{total} ATTAQUE...", 20)
+        _event("step", phase=f"5/{total} Attaque lancée", detail="rejeu d'un vrai paquet, valeur modifiée, paquet forgé avec une fausse clé")
+        cmd_tamper(argparse.Namespace(), R)
+        _note(f"5/{total} ATTAQUE STOP", 12)
+        time.sleep(3)                             # on screen before the next step's note
+
+    # 6. the digital twin --------------------------------------------------------------------
+    if "divergence" not in skip:
+        _step(6, total, "Le jumeau numérique surveille", "JUMEAU ECART",
+              "le jumeau prédit le ballon ; un écart de +4 °C lève une alerte, puis disparaît")
+        cmd_divergence(argparse.Namespace(offset=a.offset), R)
+
+    # 7. local safety: the leak sensor -------------------------------------------------------
+    if "leak" not in skip:
+        _step(7, total, "Sécurité locale : fuite", "FUITE ?",
+              "fuite détectée par le nœud 1 : la carte coupe tout d'elle-même, sans réseau ni IA",
+              "touchez le capteur de fuite, puis appuyez sur ENTRÉE pour déclencher la fuite")
+        time.sleep(a.pause)                       # time to explain before the gesture
+        if sys.stdin is not None and sys.stdin.isatty():
+            try:
+                input("  >>> [ENTRÉE] = fuite ")
+            except EOFError:
+                pass
+        else:                                     # not a terminal (scripted run): start after a short wait
+            time.sleep(3)
+        mark = obs.mark()
+        L.control(leak={"id": int(time.time() * 1000), "secs": int(a.leak_secs)})
+        v = _wait_duty(obs, "esp32-01", "pump_1", lambda x: x <= 0.01, 30, mark)
+        if R.check(v is not None, "leak: node 1 in SAFE, every output off (pump duty 0)",
+                   "" if v is not None else "no SAFE in 30 s: is demo.py hil running?"):
+            _event("step", phase=f"7/{total} Fuite : arrêt de sécurité", detail="pompe et chauffe à 0, signalé dans les mesures signées")
+            print(f"  >>> essuyez le capteur : la carte repart toute seule (dans ~{a.leak_secs:g} s)", flush=True)
+            mark = obs.mark()
+            back = _wait_duty(obs, "esp32-01", "pump_1", lambda x: x > 0.05, a.leak_secs + 40, mark)
+            R.check(back is not None, "sensor dry: node 1 back to normal", f"pump duty {back}" if back is not None else "")
+            time.sleep(a.pause)                   # the recovery, on the dashboard, before step 8
+
+    # 8. the central brain goes down: the node keeps the plant safe on its own -------------
+    if "brain" not in skip:
+        _step(8, total, "Panne du cerveau central", "IA COUPEE",
+              "le contrôleur central s'arrête : sans consigne, le nœud 1 passe seul en mode autonome",
+              "LED verte : fixe = l'IA pilote ; elle va clignoter lentement = mode autonome")
+        mark = obs.mark()
+        L.kill("keeper")
+        R.info("setpoint keeper stopped: no keep-alive reaches the boards (local_fallback after 60 s)")
+        hb = lambda pred, t: obs.wait(lambda s, d: s.startswith("argonauts.site1.") and s.endswith(".heartbeat")  # noqa: E731
+                                      and isinstance(d, dict) and L.body(d) and pred(L.body(d)["values"]), t, mark)
+        down = hb(lambda v: v.get("mode") == "local_fallback", 90)
+        if R.check(down is not None, "node 1 in local_fallback on its own (its thermostat keeps the tank safe)",
+                   "" if down else "still remote after 90 s"):
+            _note(f"8/{total} AUTONOME", 15)
+            _event("step", phase=f"8/{total} Le nœud 1 tient seul", detail="mode autonome : thermostat local, LED verte en clignotement lent")
+        time.sleep(a.pause)
+        since = L.log_size("keeper")
+        mark = obs.mark()
+        L.spawn("keeper", [PY, "-m", "argogw.keeper"], DEV_ENV)
+        R.check(L.wait_log("keeper", "keeper connected to", 30, since), "setpoint keeper back", "")
+        # a restarted keeper holds no plan until the planner's next decision (<= 5 min): hand it
+        # the current plan now, so the boards get a keep-alive within 10 s
+        R.check(_set_plan(full=True, heater_1=0.9), "plan handed to the keeper again (every actuator)",
+                "the MPC's next decision replaces it")
+        _event("step", phase=f"8/{total} Le cerveau revient", detail="le contrôleur reprend la main au prochain keep-alive")
+        back = hb(lambda v: v.get("mode") == "remote", 60)
+        R.check(back is not None, "node 1 back in remote (LED green steady)", "")
+        if back is not None:
+            _note(f"8/{total} IA DE RETOUR", 10)
+            time.sleep(4)
+
+    _note("ARGONAUTS  OK", 20)
+    _event("step", phase="fin du scénario", detail=f"{time.time() - t0:.0f} s")
+    time.sleep(3)                                 # the bridge shows it before this process ends
     obs.close()
 
 
@@ -760,7 +1016,11 @@ def cmd_stop(a, R: L.Results) -> None:
         if not L.pid_of("sim"):
             break
         time.sleep(0.5)
-    for name in ("sim", *(f"sim-{s}" for s in SITES), "opcua", "dashboard", "planner", "keeper", "gateway"):
+    for _ in range(20):
+        if not L.pid_of("vboard"):
+            break
+        time.sleep(0.5)
+    for name in ("vboard", "sim", *(f"sim-{s}" for s in SITES), "opcua", "dashboard", "planner", "keeper", "gateway"):
         L.kill(name)
     L.control(stop=[])
     R.check(not any(L.pid_of(n) for n in SERVICES), "simulated nodes, OPC UA server, dashboard, planner, keeper and gateway stopped")
@@ -801,7 +1061,7 @@ def Results_for(step: str, a) -> L.Results:
 COMMANDS = {"start": cmd_start, "sim": cmd_sim, "tamper": cmd_tamper, "overclaim": cmd_overclaim,
             "netcut": cmd_netcut, "divergence": cmd_divergence, "badconfig": cmd_badconfig,
             "status": cmd_status, "stop": cmd_stop, "all": cmd_all, "aas": cmd_aas, "opcua": cmd_opcua,
-            "dashboard": cmd_dashboard, "drift": cmd_drift}
+            "dashboard": cmd_dashboard, "drift": cmd_drift, "hil": cmd_hil, "scenario": cmd_scenario}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -840,6 +1100,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--native-nats", action="store_true")
     p.add_argument("--planner", choices=("standin", "stand-in", "edge_ai", "none"), default="standin")
     p.add_argument("--real", metavar="SITES", default=None)
+    p = sp.add_parser("hil", help="node 1 as built (its STM32 on the ST-Link port) + site2 (firmware C) + twin")
+    p.add_argument("--port", default=HIL_PORT, help=f"node 1's ST-Link COM port (default {HIL_PORT})")
+    p = sp.add_parser("scenario", help="the node-1 scenario: LCD + dashboard journal, 8 steps")
+    p.add_argument("--skip", help="comma list of steps to skip: plan, overclaim, tamper, divergence, leak, brain")
+    p.add_argument("--pct", type=float, default=30.0, help="meter over-claim of step 4 (%%)")
+    p.add_argument("--offset", type=float, default=4.0, help="twin bias of step 6 (degC)")
+    p.add_argument("--fast", type=float, default=2.0, help="seconds left to talk after steps 1-6")
+    p.add_argument("--attack-phrase", default="attacking mr hosni",
+                   help="step 5: the attack starts when this is typed (case and spaces ignored)")
+    p.add_argument("--pause", type=float, default=12.0, help="seconds left to talk in steps 7 and 8")
+    p.add_argument("--leak-secs", type=float, default=15.0,
+                   help="step 7: how long the leak lasts (s); the alarm (sound/yalatif.mp3) rings meanwhile")
     sp.add_parser("aas")
     sp.add_parser("opcua")
     sp.add_parser("dashboard").add_argument("action", nargs="?", choices=("start", "stop"), default="start")

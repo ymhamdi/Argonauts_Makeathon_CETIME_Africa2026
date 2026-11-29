@@ -4,6 +4,7 @@
 #                 bad frames dropped and counted, resync
 #   test_window   firmware/esp32/node/main/window.c: the 5 s window on fixed cases, Q_cold example
 #   test_control  firmware/stm32/node/app/control.c: modes, interlocks, clipping, ack statuses
+#   test_platform_logic  status_led.c (node 1 LEDs), relay_window.c (node 2 relay), node_app SAFE force_off
 #   fuzz_setpoint the ESP32 setpoint JSON parser on 300 000 mutated keeper messages (rebuild it
 #                 with -fsanitize=address,undefined to catch memory errors: see its header)
 #   check_window  window.c against security/argosec/window.py on random windows (Python)
@@ -43,6 +44,7 @@ $CC $FLAGS "$HERE/test_stm32_app.c" "$UP" "$CTL" "$APP" "$SENS" -o "$OUT/test_st
 $CC $FLAGS "$HERE/test_esp32_app.c" "$UP" "$LOGIC" -o "$OUT/test_esp32_app$EXE" -lm
 $CC $FLAGS "$HERE/fuzz_setpoint.c" "$UP" "$LOGIC" -o "$OUT/fuzz_setpoint$EXE" -lm
 $CC $FLAGS -I"$FW/config" "$HERE/test_board_config.c" "$SENS" -o "$OUT/test_board_config$EXE" -lm
+$CC $FLAGS "$HERE/test_platform_logic.c" "$UP" "$CTL" "$APP" "$FW/stm32/node/app/status_led.c" "$FW/stm32/node/app/relay_window.c" -o "$OUT/test_platform_logic$EXE" -lm
 $CC $FLAGS "$HERE/host_window.c" "$UP" "$WIN" -o "$OUT/host_window$EXE" -lm
 echo "built in $OUT"
 
@@ -55,6 +57,7 @@ fail=0
 "$OUT/test_esp32_app$EXE" || fail=1
 "$OUT/fuzz_setpoint$EXE" 300000 || fail=1
 "$OUT/test_board_config$EXE" || fail=1
+"$OUT/test_platform_logic$EXE" || fail=1
 $PY "$HERE/gen_uart_vectors.py" --check || fail=1
 $PY "$HERE/check_window.py" "$OUT/host_window$EXE" --windows 600 || fail=1
 $PY "$HERE/check_fake_stm32.py" "$OUT/host_window$EXE" || fail=1

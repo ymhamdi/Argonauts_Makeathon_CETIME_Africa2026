@@ -411,7 +411,7 @@ permissions protect it); the STM32 clipping is what keeps the rig safe.
 | Question | Answer |
 |---|---|
 | `P_pump` | No power sensor on the pumps for now: `P_pump` is **optional, estimated** (`P_nominal × duty`, or `0xFFFF` → `null`), never blocking. Cheap upgrade later: INA219/INA226 current sensor on the pump driver line (current × known supply voltage); then set its kind to `measured` in `site.json`. |
-| `T_amb` | Exactly **one DS18B20 per node** (per site, not per machine): `ambient_N.T_amb`, required. It feeds the tank loss term `UA_loss·(T − T_amb)` and the RLS estimate of `UA_loss`. |
+| `T_amb` | Exactly **one ambient sensor per node** (per site, not per machine): `ambient_N.T_amb`, required. Node 1 as built uses its BME280 (dry shelf), or a DS18B20 at `ambient_1.T_amb` if the BME280 does not answer. It feeds the tank loss term `UA_loss·(T − T_amb)` and the RLS estimate of `UA_loss`. |
 | `cutoff_tripped` | GPIO on the line after the KSD301, debounced in firmware (a few ms). A digital **status** bit (kind `status`), not a measurement; logging/alerts only. The KSD301 alone enforces the cutoff. |
 | Flowmeters | Exactly **2** YF-S201, one per end of `pipe_12` (§4.1). `pump_1.flow_rate` = flowmeter 1 (`shared_sensor`), `pump_2.flow_rate` none (optional, `null`). Range from 1.0 L/min (`flow_range_min`): below it, `below_range` and `unmetered` settlement periods. |
 | Hot tank | **4 DS18B20 layers**: `T_top`, `T_upper`, `T_lower`, `T_bot` (contract v4). Volume 2 L to measure (`to_measure`). |
